@@ -13,7 +13,11 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{net::UnixStream, process::ExitStatusExt},
+        unix::{
+            fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+            net::UnixStream,
+            process::ExitStatusExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -59,14 +63,38 @@ fn regular(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// The engine verifies a private, user-owned machine directory. QEMU may
+// truncate the pid or serial file and unlink old socket paths on startup.
+fn checked_path(dir: &Path, name: &str, socket: bool) -> io::Result<PathBuf> {
+    let path = dir.join(name);
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+        Ok(md) => {
+            let kind_ok = if socket { md.file_type().is_socket() } else { md.is_file() };
+            if !kind_ok || md.uid() != dir.metadata()?.uid() || md.nlink() != 1 {
+                return Err(io::Error::other(format!("Unexpected session entry {name}. Check the machine directory.")));
+            }
+        }
+    }
+    Ok(path)
+}
+
 fn lock(dir: &Path, name: &str) -> Result<File, String> {
-    let file = File::options().write(true).create(true).truncate(false).open(dir.join(name)).map_err(text)?;
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .truncate(false)
+        .open(checked_path(dir, name, false).map_err(text)?)
+        .map_err(text)?;
     file.try_lock().map_err(|_| "Another client is using this console or control channel".to_owned())?;
     Ok(file)
 }
 
 // Open relative to a directory fd so long library paths don't exceed sockaddr_un.
 fn socket(dir: &Path, name: &str) -> io::Result<UnixStream> {
+    checked_path(dir, name, true)?;
     let base = File::open(dir)?;
     let stream = UnixStream::connect(format!("/proc/self/fd/{}/{name}", base.as_raw_fd()))?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -155,7 +183,13 @@ impl Instance {
         args.split(|b| *b == 0).any(|s| s == name.as_bytes())
     }
     pub fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
-        if self.running() { Ok(None) } else { Ok(Some(ExitStatus::from_raw(0))) }
+        if self.running() {
+            return Ok(None);
+        }
+        // QEMU removes the pid file on orderly termination. A stale file
+        // (e.g. a killed process) cannot confirm a clean guest shutdown.
+        let interrupted = self.dir.join("qemu.pid").try_exists()?;
+        Ok(Some(ExitStatus::from_raw(i32::from(interrupted) << 8)))
     }
     fn monitor(&self, channel: &str) -> io::Result<Monitor> {
         if !self.running() {
@@ -210,8 +244,8 @@ impl Instance {
         Ok(())
     }
     pub fn state(&self) -> Result<String, String> {
-        if !self.running() {
-            return Ok("off".into());
+        if let Some(exit) = self.try_wait().map_err(text)? {
+            return Ok(if exit.success() { "off" } else { "interrupted" }.into());
         }
         let _lock = lock(&self.dir, "command.lock")?;
         let mut stream = self.monitor("commands").map_err(text)?;
@@ -361,6 +395,14 @@ pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
         add_devices(&mut cmd, plan.devices)?;
     }
     let _guard = lock(plan.dir, "startup.lock")?;
+    for name in ["display", "commands", "monitor"] {
+        checked_path(plan.dir, name, true).map_err(text)?;
+    }
+    checked_path(plan.dir, "qemu.pid", false).map_err(text)?;
+    checked_path(plan.dir, "runtime.json", false).map_err(text)?;
+    if run.guided {
+        checked_path(plan.dir, "install.log", false).map_err(text)?;
+    }
     let mut file = tempfile::NamedTempFile::new_in(plan.dir).map_err(text)?;
     serde_json::to_writer(file.as_file_mut(), &run).map_err(text)?;
     file.as_file().sync_all().map_err(text)?;
@@ -387,4 +429,36 @@ fn forwarding_only_listens_on_loopback() {
     assert_eq!(nat(&[]).unwrap(), "user,id=nat0");
     let rules = ["tcp:2222:22".parse().unwrap(), "udp:4000:9000".parse().unwrap()];
     assert_eq!(nat(&rules).unwrap(), "user,id=nat0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:127.0.0.1:4000-:9000");
+}
+
+#[test]
+fn session_files_reject_links_and_unexpected_socket_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let original = dir.join("original");
+    fs::write(&original, "preserve me").unwrap();
+    std::os::unix::fs::symlink(&original, dir.join("startup.lock")).unwrap();
+    fs::hard_link(&original, dir.join("qemu.pid")).unwrap();
+    assert!(lock(dir, "startup.lock").is_err());
+    assert!(checked_path(dir, "qemu.pid", false).is_err());
+    fs::write(dir.join("display"), "unrelated file").unwrap();
+    assert!(checked_path(dir, "display", true).is_err());
+    assert_eq!(fs::read_to_string(original).unwrap(), "preserve me");
+}
+
+#[test]
+fn stale_pid_is_not_an_orderly_exit_or_permission_to_control() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let id = MachineId::new_v4();
+    fs::write(
+        dir.join("runtime.json"),
+        json!({"id":id,"token":MachineId::new_v4(),"guided":false,"optical":false}).to_string(),
+    )
+    .unwrap();
+    let session = Instance::load(dir, id).unwrap();
+    assert_eq!(session.state().unwrap(), "off");
+    fs::write(dir.join("qemu.pid"), std::process::id().to_string()).unwrap();
+    assert_eq!(session.state().unwrap(), "interrupted");
+    assert!(session.quit().is_err());
 }

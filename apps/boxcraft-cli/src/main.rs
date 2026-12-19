@@ -234,15 +234,18 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             }
             let mut password = Zeroizing::new(String::new());
             std::io::stdin().lock().take(131).read_to_string(&mut password)?;
+            let line = password.strip_suffix("\r\n").or_else(|| password.strip_suffix('\n')).unwrap_or(&password);
+            if line.contains(['\r', '\n']) || line.len() > 128 {
+                return Err("Supply exactly one password line of at most 128 characters".into());
+            }
             let mut last = String::new();
-            let _session =
-                manager.install(id, &iso, &user, &hostname, password.trim_end_matches(['\r', '\n']), &mut |phase| {
-                    if phase != last {
-                        eprintln!("{phase}");
-                        last = phase.to_owned()
-                    }
-                    true
-                })?;
+            let _session = manager.install(id, &iso, &user, &hostname, line, &mut |phase| {
+                if phase != last {
+                    eprintln!("{phase}");
+                    last = phase.to_owned()
+                }
+                true
+            })?;
             json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id)})
         }
         Command::Status { id } => {
