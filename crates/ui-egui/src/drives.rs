@@ -1,0 +1,411 @@
+//! Manager-side disk operations. Keep file transfers, image tools and VM startup off the frame loop.
+use super::*;
+use crate::install::{Account, Review};
+use boxcraft_engine::{Firmware, LiveSession, Machine, SnapshotAction};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+};
+use std::time::Instant;
+
+pub(super) enum Page {
+    Forwarding(network::Rules),
+    Install(Review),
+    Snapshots(Snapshots),
+    Clone(String),
+}
+
+pub(super) enum Request {
+    Allocate,
+    Recover,
+    Clone(String),
+    Start { installer: Option<PathBuf>, devices: Passthrough },
+    Install { iso: PathBuf, account: Account },
+    Connect,
+    List,
+    Snapshot(SnapshotAction, String),
+}
+
+enum Outcome {
+    Allocated,
+    Recovered,
+    Cloned(MachineId),
+    Console(LiveSession),
+    Snapshots(Vec<String>),
+}
+
+type ResultOfJob = Result<Outcome, String>;
+
+pub(super) struct Job {
+    machine: Machine,
+    phase: Arc<Mutex<String>>,
+    cancel: Option<Arc<AtomicBool>>,
+    result: Receiver<ResultOfJob>,
+}
+
+impl Job {
+    fn launch(library: PathBuf, machine: Machine, request: Request) -> Self {
+        let text = match &request {
+            Request::Allocate => "Creating a virtual disk…",
+            Request::Recover => "Checking the disk before recovery…",
+            Request::Clone(_) => "Copying the virtual disk. Large disks may take a few minutes.",
+            Request::Start { .. } => "Starting the machine…",
+            Request::Install { .. } => "Preparing guided setup…",
+            Request::Connect => "Connecting to the running machine…",
+            Request::List => "Reading disk snapshots…",
+            Request::Snapshot(..) => "Updating disk snapshots…",
+        };
+        let phase = Arc::new(Mutex::new(text.to_owned()));
+        let cancel = matches!(request, Request::Install { .. }).then(|| Arc::new(AtomicBool::new(false)));
+        let (sender, result) = mpsc::channel();
+        let message = Arc::clone(&phase);
+        let stop = cancel.clone();
+        let expected = machine.clone();
+        std::thread::spawn(move || {
+            let update = &mut |step: &str| {
+                if let Ok(mut phase) = message.lock() {
+                    *phase = step.to_owned();
+                }
+                !stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire))
+            };
+            let result = run(&expected, &library, request, update);
+            let _ = sender.send(result);
+        });
+        Self { machine, phase, cancel, result }
+    }
+
+    pub fn show(&self, ui: &mut Ui) {
+        heading(ui, &self.machine.config.name);
+        ui.add_space(12.);
+        if let Ok(phase) = self.phase.lock() {
+            Text::new(phase.clone()).role(TypeRole::Title).show(ui);
+        }
+        if let Some(flag) = &self.cancel {
+            if flag.load(Ordering::Acquire) {
+                caption(ui, "Cancellation requested. Waiting for the current step.");
+            } else {
+                caption(ui, "You can cancel preparation before the installer starts.");
+                if action(ui, "Cancel preparation", "x_circle", Variant::SECONDARY) {
+                    flag.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.cancel {
+            flag.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn run(
+    expected: &Machine,
+    path: &std::path::Path,
+    request: Request,
+    progress: &mut dyn FnMut(&str) -> bool,
+) -> ResultOfJob {
+    let mut manager = Manager::open(Some(path.to_owned())).map_err(|e| e.to_string())?;
+    let id = expected.id;
+    if manager.get(id).map_err(|e| e.to_string())? != expected {
+        return Err("Machine settings changed. Review them and try again.".into());
+    }
+    match request {
+        Request::Allocate => manager.allocate_disk(id).map(|_| Outcome::Allocated),
+        Request::Recover => manager.recover_disk(id).map(|_| Outcome::Recovered),
+        Request::Clone(name) => manager.clone_machine(id, name).map(Outcome::Cloned),
+        Request::Start { installer, devices } => {
+            if expected.disk.is_none() {
+                let iso = installer.as_ref().ok_or("Select installer media first.")?;
+                if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
+                    return Err("Choose a regular .iso file before creating the disk.".into());
+                }
+                manager.allocate_disk(id)?;
+            }
+            manager.start(id, installer.as_deref(), &devices).map(Outcome::Console)
+        }
+        Request::Install { iso, account } => {
+            manager.install(id, &iso, &account.user, &account.host, &account.password, progress).map(Outcome::Console)
+        }
+        Request::Connect => manager.reconnect(id).map(Outcome::Console),
+        Request::List => manager.snapshots(id).map(Outcome::Snapshots),
+        Request::Snapshot(operation, name) => {
+            manager.snapshot(id, &name, operation)?;
+            manager.snapshots(id).map(Outcome::Snapshots)
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn busy(&self) -> bool {
+        self.editor.is_some() || self.catalog.is_some() || self.page.is_some() || self.job.is_some()
+    }
+
+    pub(super) fn status(&self, id: MachineId) -> &'static str {
+        if let Some(r) = self.session.as_ref().filter(|r| r.id == id) {
+            return r.status();
+        }
+        if self.job.as_ref().is_some_and(|job| job.machine.id == id) {
+            return "Working";
+        }
+        if self.background.contains(&id) { "In background" } else { "Powered off" }
+    }
+
+    pub(super) fn review(&mut self, id: MachineId) {
+        if let Ok(machine) = self.manager.get(id) {
+            self.message.clear();
+            self.page = Some(Page::Install(Review::new(machine, self.media.get(&id).cloned())));
+        }
+    }
+
+    pub(super) fn begin(&mut self, id: MachineId, request: Request) {
+        if self.session.is_some() || self.job.is_some() {
+            self.message = "Finish or detach the current session first.".into();
+            return;
+        }
+        if let Ok(machine) = self.manager.get(id) {
+            self.message.clear();
+            self.job = Some(Job::launch(self.manager.path().to_owned(), machine.clone(), request));
+        }
+    }
+
+    pub(super) fn storage_page(&mut self, ui: &mut Ui) {
+        if let Some(job) = &self.job {
+            job.show(ui);
+            return;
+        }
+        let Some(id) = self.selection else { return };
+        let Ok(m) = self.manager.get(id) else { return };
+        let response = match &mut self.page {
+            Some(Page::Forwarding(rules)) => rules.show(ui, m),
+            Some(Page::Install(review)) => review.show(ui, m, self.manager.path()),
+            Some(Page::Snapshots(view)) => view.show(ui, &m.config.name),
+            Some(Page::Clone(name)) => clone_view(ui, name, m, &self.manager),
+            None => return,
+        };
+        match response {
+            Response::SaveRules(rules) => match self.manager.set_forwards(id, rules) {
+                Ok(()) => {
+                    self.page = None;
+                    self.message = "Port forwarding rules saved.".into();
+                }
+                Err(error) => self.message = error.to_string(),
+            },
+            Response::Run(request) => self.begin(id, request),
+            Response::Back => self.select(Some(id)),
+            Response::None => {}
+        }
+    }
+
+    pub(super) fn poll_storage(&mut self, ctx: &Context) {
+        if let Some(job) = self.job.as_ref() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.message = "Wait for the current operation or cancel preparation before closing.".into();
+            }
+            let outcome = match job.result.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err("The operation stopped unexpectedly.".into()),
+                Ok(result) => result,
+            };
+            let id = job.machine.id;
+            let name = job.machine.config.name.clone();
+            self.job = None;
+            let reload = self.manager.reload();
+            self.next_probe = None;
+            self.page = None;
+            self.devices = None;
+            self.selected_devices = Passthrough::default();
+            self.message = match outcome {
+                Ok(Outcome::Allocated) if self.media.contains_key(&id) => {
+                    "Disk created. Choose Boot installer to install an operating system.".into()
+                }
+                Ok(Outcome::Allocated) => "Disk created. Choose an ISO to install an operating system.".into(),
+                Ok(Outcome::Recovered) => "Existing disk recovered. The machine is powered off.".into(),
+                Ok(Outcome::Cloned(copy)) => {
+                    if self.manager.get(copy).is_ok() {
+                        self.filter.clear();
+                        self.select(Some(copy));
+                    }
+                    "Independent copy created. The original machine is unchanged.".into()
+                }
+                Ok(Outcome::Console(session)) => {
+                    self.session = Some(Running::new(id, name, session));
+                    String::new()
+                }
+                Ok(Outcome::Snapshots(names)) => {
+                    self.page = Some(Page::Snapshots(Snapshots { names, ..Default::default() }));
+                    String::new()
+                }
+                Err(error) => error,
+            };
+            if let Err(error) = reload {
+                self.message = format!("{}  Reload failed. {error}", self.message);
+            } else if self.manager.get(id).is_err() {
+                self.page = None;
+                self.selection = self.manager.machines().first().map(|m| m.id);
+            }
+        }
+        if self.next_probe.is_none_or(|when| Instant::now() >= when) {
+            self.background.clear();
+            for m in self.manager.machines().iter().filter(|m| m.disk.is_some()) {
+                if !self.session.as_ref().is_some_and(|r| r.id == m.id) && self.manager.is_running(m.id) {
+                    self.background.insert(m.id);
+                }
+            }
+            self.next_probe = Some(Instant::now() + Duration::from_secs(2));
+        }
+        if self.manager.machines().iter().any(|m| m.disk.is_some()) {
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+    }
+}
+
+pub(super) enum Response {
+    Back,
+    SaveRules(Vec<boxcraft_engine::Forward>),
+    Run(Request),
+    None,
+}
+
+#[derive(Default)]
+pub(super) struct Snapshots {
+    names: Vec<String>,
+    proposal: String,
+    confirm: Option<(SnapshotAction, String)>,
+}
+
+impl Snapshots {
+    fn show(&mut self, ui: &mut Ui, machine: &str) -> Response {
+        heading(ui, &format!("{machine}   ·   Snapshots"));
+        caption(ui, "Each snapshot records the powered-off disk. Memory and machine settings are excluded.");
+        ui.add_space(12.);
+        if let Some((operation, name)) = &self.confirm {
+            let restore = matches!(operation, SnapshotAction::Restore);
+            let prompt = if restore {
+                format!("Restore “{name}”? Changes made to this disk after that snapshot will be lost.")
+            } else {
+                format!("Delete “{name}”? This snapshot cannot be recovered. The current disk stays unchanged.")
+            };
+            Text::new(prompt).show(ui);
+            let mut result = Response::None;
+            ui.horizontal_wrapped(|ui| {
+                if Button::new("Cancel").show(ui).clicked() {
+                    self.confirm = None;
+                }
+                if action(ui, if restore { "Restore disk" } else { "Delete snapshot" }, "warning", Variant::DANGER)
+                    && let Some((op, name)) = self.confirm.take()
+                {
+                    result = Response::Run(Request::Snapshot(op, name));
+                }
+            });
+            return result;
+        }
+        let mut result = Response::None;
+        ui.horizontal_wrapped(|ui| {
+            if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
+                result = Response::Back;
+            }
+            if action(ui, "Refresh", "refresh", Variant::SECONDARY) {
+                result = Response::Run(Request::List);
+            }
+        });
+        ui.separator();
+        section(ui, "New snapshot");
+        ui.horizontal_wrapped(|ui| {
+            ui.allocate_ui(egui::vec2((ui.available_width() - 140.).max(190.), 32.), |ui| {
+                TextField::new("Snapshot name", Bind::bound(&mut self.proposal))
+                    .placeholder("Before updates")
+                    .sizing(Sizing::Fill)
+                    .show(ui);
+            });
+            if Button::new("Create")
+                .icon(IconId::new("plus"))
+                .variant(Variant::PRIMARY)
+                .enabled(!self.proposal.trim().is_empty())
+                .show(ui)
+                .clicked()
+            {
+                result = Response::Run(Request::Snapshot(SnapshotAction::Create, self.proposal.trim().to_owned()));
+            }
+        });
+        caption(ui, "Start with a letter. Use up to 64 letters, numbers, spaces, dots, dashes or underscores.");
+        ui.add_space(12.);
+        section(ui, "Disk snapshots");
+        if self.names.is_empty() {
+            caption(ui, "No snapshots yet.");
+        }
+        for name in &self.names {
+            ui.separator();
+            ui.push_id(name, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 244.).max(150.));
+                        Text::new(name.clone()).show(ui);
+                    });
+                    if action(ui, "Restore", "refresh", Variant::SECONDARY) {
+                        self.confirm = Some((SnapshotAction::Restore, name.clone()));
+                    }
+                    if action(ui, "Delete", "trash", Variant::GHOST) {
+                        self.confirm = Some((SnapshotAction::Delete, name.clone()));
+                    }
+                });
+            });
+        }
+        result
+    }
+}
+
+pub(super) fn snapshots_supported(machine: &Machine) -> bool {
+    machine.disk.as_ref().is_some_and(|d| d.firmware == Firmware::Bios)
+}
+
+fn clone_view(ui: &mut Ui, name: &mut String, source: &Machine, manager: &Manager) -> Response {
+    heading(ui, &format!("Clone   ·   {}", source.config.name));
+    caption(
+        ui,
+        "Copy the current disk and machine settings. Snapshots and port forwarding rules stay with the original.",
+    );
+    ui.add_space(12.);
+    section(ui, "Name of copy");
+    ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
+        TextField::new("Name of copy", Bind::bound(name)).placeholder("New machine name").sizing(Sizing::Fill).show(ui);
+    });
+    ui.add_space(12.);
+    section(ui, "Full clone");
+    Text::new(format!(
+        "{} GiB QCOW2   ·   {} MiB memory   ·   {} virtual CPUs",
+        source.config.disk_gib, source.config.memory_mib, source.config.cpus
+    ))
+    .show(ui);
+    caption(
+        ui,
+        "The copy receives a new machine ID. Guest accounts, passwords and hostnames are copied with the disk.",
+    );
+    let suggestion = name.trim();
+    let duplicate = manager.machines().iter().any(|m| m.config.name.to_lowercase() == suggestion.to_lowercase());
+    if duplicate {
+        caption(ui, "Choose a name that isn’t already in your library.");
+    }
+    let mut result = Response::None;
+    ui.add_space(12.);
+    ui.horizontal_wrapped(|ui| {
+        if Button::new("Create full clone")
+            .icon(IconId::new("drive"))
+            .variant(Variant::PRIMARY)
+            .enabled(!duplicate && !suggestion.is_empty())
+            .show(ui)
+            .clicked()
+        {
+            result = Response::Run(Request::Clone(suggestion.to_owned()));
+        }
+        if Button::new("Cancel").show(ui).clicked() {
+            result = Response::Back;
+        }
+    });
+    result
+}

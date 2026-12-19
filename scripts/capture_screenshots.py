@@ -100,6 +100,7 @@ class Desktop:
         self.wait("BoxCraft window", focus, 15)
         time.sleep(0.5)
         self.click(196, 60)  # Download ISO
+        self.wait("catalog search field", lambda f: f.getpixel((929, 190))[0] > 54 and not blue(f, 749, 54))
         self.move(984, 525)
         if guest == "debian":
             self.save("catalog")
@@ -157,7 +158,18 @@ class Desktop:
 
     def stop(self):
         self.click(873, 64)
-        self.click(556, 63)  # Power off now
+        # The warning and the Cancel button change width with the theme and font.
+        # Locate the destructive action on the confirmation row.
+        def confirm(frame):
+            row = frame.crop((0, 52, 990, 75))
+            red, _, blue_channel = row.split()
+            area = ImageChops.subtract(red, blue_channel).point(lambda value: 255 if value > 55 else 0).getbbox()
+            if not area or area[2] - area[0] < 55:
+                return False
+            self.click((area[0] + area[2]) // 2, 63)
+            return True
+
+        self.wait("Power off now", confirm, 8)
         self.wait("powered-off manager", lambda f: blue(f, 739, 54))
 
 

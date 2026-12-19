@@ -1,4 +1,5 @@
 use super::*;
+use crate::viewer::{self, Choice, View};
 use boxcraft_engine::{Control, Frame, LiveSession, Notice};
 use egui::{Color32, Event as Input, Key, TextureHandle, TextureOptions, ViewportCommand};
 use std::collections::BTreeSet;
@@ -15,6 +16,7 @@ pub(super) struct Running {
     pressed: BTreeSet<u32>,
     pointer: (u16, u16, u8),
     captured: bool,
+    menu_open: bool,
     fullscreen: bool,
     started: Instant,
     confirm: Option<Control>,
@@ -38,6 +40,7 @@ impl Running {
             pressed: BTreeSet::new(),
             pointer: (0, 0, 0),
             captured: false,
+            menu_open: false,
             fullscreen: false,
             started: Instant::now(),
             confirm: None,
@@ -51,20 +54,23 @@ impl Running {
         self.status
     }
     fn send(&mut self, action: Control) {
-        if let Some(console) = self.session.console()
-            && let Err(e) = console.send(action)
-        {
+        self.dispatch(action);
+    }
+    fn dispatch(&mut self, action: Control) -> bool {
+        let Some(console) = self.session.console() else { return false };
+        if let Err(e) = console.send(action) {
             self.info = e;
+            return false;
         }
+        true
     }
     fn release(&mut self) {
         self.captured = false;
-        for key in std::mem::take(&mut self.pressed) {
-            self.send(Control::Key(key, false));
+        for key in self.pressed.clone() {
+            self.key(key, false);
         }
-        if self.pointer.2 != 0 {
+        if self.pointer.2 != 0 && self.dispatch(Control::Pointer(self.pointer.0, self.pointer.1, 0)) {
             self.pointer.2 = 0;
-            self.send(Control::Pointer(self.pointer.0, self.pointer.1, 0));
         }
     }
     fn toggle_fullscreen(&mut self, ctx: &Context) {
@@ -108,15 +114,17 @@ impl Running {
         {
             let _ = self.session.force_stop();
         }
-        if ctx.input(|i| i.viewport().close_requested()) {
+        if !self.exit_after_stop && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.visible = true;
             self.closing = true;
             self.confirm = None;
             self.release();
         }
-        if self.captured
-            && (self.status != "Running" || ctx.input(|i| !i.focused || i.modifiers.ctrl && i.modifiers.alt))
+        // If the bounded queue fills, retry releases before processing fresh input.
+        if (!self.captured && (!self.pressed.is_empty() || self.pointer.2 != 0))
+            || (self.captured
+                && (self.status != "Running" || ctx.input(|i| !i.focused || i.modifiers.ctrl && i.modifiers.alt)))
         {
             self.release();
         }
@@ -150,11 +158,37 @@ impl Running {
             Err(e) => e.to_string(),
         };
     }
-    pub fn show(&mut self, ui: &mut Ui, dir: PathBuf) {
+    fn menu_choice(&mut self, choice: Choice, view: &mut View) {
+        match choice {
+            Choice::Fit => view.set_size(false),
+            Choice::Actual | Choice::Center => view.set_size(true),
+            Choice::Eject => self.send(Control::Eject),
+            Choice::Network(on) => self.send(Control::Link(on)),
+            Choice::Keys(keys) if self.pressed.is_empty() => {
+                for (sym, down) in viewer::sequence(keys) {
+                    if !self.key(sym, down) {
+                        self.release();
+                        break;
+                    }
+                }
+            }
+            Choice::Keys(_) => {}
+        }
+    }
+    pub fn show(&mut self, ui: &mut Ui, dir: PathBuf, view: &mut View) {
         let paused = self.status == "Paused";
         let ready = self.status == "Running";
+        let persistent = self.session.persistent();
+        let mode = if self.session.installing() {
+            "Guided install"
+        } else if persistent {
+            "Virtual disk"
+        } else {
+            "Live ISO"
+        };
         let elapsed = self.started.elapsed().as_secs();
-        if !self.captured && ui.input(|i| i.key_pressed(Key::F11)) {
+        let mut block_input = self.menu_open;
+        if !self.captured && !self.menu_open && ui.input(|i| i.key_pressed(Key::F11)) {
             self.toggle_fullscreen(ui.ctx());
         }
         Panel::top("session_header").resizable(false).show(ui, |ui| {
@@ -169,20 +203,47 @@ impl Running {
                     Text::new(self.name.clone()).role(TypeRole::Heading).show(ui);
                     Badge::new(self.status).show(ui);
                     caption(ui, &format!("{:02}:{:02}:{:02}", elapsed / 3600, (elapsed / 60) % 60, elapsed % 60));
+                    ui.separator();
+                    let (open, choice) = view.menus(
+                        ui,
+                        viewer::Options {
+                            active: ready && self.confirm.is_none() && !self.closing,
+                            captured: self.captured,
+                            optical: self.session.can_eject(),
+                            network: self.session.has_network(),
+                        },
+                    );
+                    self.menu_open = open;
+                    block_input |= open || choice.is_some();
+                    if block_input {
+                        self.release();
+                    }
+                    if let Some(choice) = choice {
+                        self.menu_choice(choice, view);
+                    }
                 });
                 ui.add_space(5.);
                 if self.closing || self.confirm.is_some() {
                     let reset = self.confirm == Some(Control::Reset);
-                    let label = if self.closing {
+                    let label = if self.closing && persistent {
+                        "Close BoxCraft? Cutting power can damage the guest disk."
+                    } else if self.closing {
                         "Close BoxCraft and power off this guest? All live changes will be lost."
                     } else if reset {
                         "Reset the guest now? Unsaved work will be lost."
+                    } else if persistent {
+                        "Cut power? Unsaved work will be lost and the guest disk may be damaged."
                     } else {
                         "Cut power to this guest? All live changes will be lost."
                     };
                     ui.horizontal_wrapped(|ui| {
                         Icon::new(IconId::new("warning").into()).show(ui);
                         Text::new(label).show(ui);
+                        if self.closing && persistent && action(ui, "Keep running", "play", Variant::PRIMARY) {
+                            self.closing = false;
+                            self.exit_after_stop = true;
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                        }
                         if action(ui, "Cancel", "x_circle", Variant::SECONDARY) {
                             self.closing = false;
                             self.confirm = None;
@@ -248,6 +309,8 @@ impl Running {
                         "Input paused  ·  Resume to interact"
                     } else if self.captured {
                         "Guest has input  ·  Ctrl+Alt to release"
+                    } else if view.actual() {
+                        "Click to enter   ·   Middle-drag to pan"
                     } else {
                         "Click the display to send input"
                     })
@@ -257,9 +320,11 @@ impl Running {
                         caption(
                             ui,
                             &format!(
-                                "{} × {}    ·    KVM    ·    Live ISO    ·    {}",
+                                "{} × {}    ·    {}    ·    KVM    ·    {mode}    ·    {}    ·    {}",
                                 frame.width,
                                 frame.height,
+                                if view.actual() { "Actual size" } else { "Fit" },
+                                if self.session.has_network() { "NAT" } else { "Offline" },
                                 if self.captured {
                                     "US keyboard"
                                 } else if self.fullscreen {
@@ -285,31 +350,35 @@ impl Running {
             };
             let area = ui.available_rect_before_wrap();
             let size = texture.size_vec2();
-            let scale = (area.width() / size.x).min(area.height() / size.y);
-            let rect = egui::Rect::from_center_size(area.center(), size * scale);
-            ui.painter().image(
+            let available = !block_input && self.confirm.is_none() && !self.closing;
+            let pan = view.pan_delta(ui, !self.captured && available && ui.rect_contains_pointer(area));
+            let rect = view.rect(area, size, ui.ctx().pixels_per_point(), pan.unwrap_or_default());
+            ui.painter().with_clip_rect(area).image(
                 texture.id(),
                 rect,
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
             if paused {
-                ui.painter().rect_filled(rect, 0., Color32::from_black_alpha(125));
+                ui.painter().rect_filled(rect.intersect(area), 0., Color32::from_black_alpha(125));
                 ui.add_space((area.height() * 0.5 - 17.).max(0.));
-                ui.vertical_centered(|ui| {
-                    if action(ui, "Resume guest", "play", Variant::PRIMARY) {
-                        self.send(Control::Resume);
-                    }
-                });
-            } else if ready && self.confirm.is_none() && !self.closing {
-                self.input(ui, rect, size);
+                if self.confirm.is_none() && !self.closing {
+                    ui.vertical_centered(|ui| {
+                        if action(ui, "Resume guest", "play", Variant::PRIMARY) {
+                            self.send(Control::Resume);
+                        }
+                    });
+                }
+            } else if ready && available && pan.is_none() {
+                self.input(ui, area, rect, size);
             }
         });
     }
-    fn input(&mut self, ui: &mut Ui, rect: egui::Rect, size: egui::Vec2) {
+    fn input(&mut self, ui: &mut Ui, area: egui::Rect, rect: egui::Rect, size: egui::Vec2) {
+        let visible = rect.intersect(area);
         let (position, down, mods) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed(), i.modifiers));
         if down {
-            if position.is_some_and(|p| rect.contains(p)) {
+            if position.is_some_and(|p| visible.contains(p)) {
                 self.captured = true;
             } else {
                 self.release();
@@ -336,7 +405,7 @@ impl Running {
                         self.key(sym, pressed);
                     }
                 }
-                Input::PointerMoved(p) => self.point(p, rect, size, self.pointer.2),
+                Input::PointerMoved(p) => self.point(visible.clamp(p), rect, size, self.pointer.2),
                 Input::PointerButton { pos, button, pressed, .. } => {
                     let mask = match button {
                         egui::PointerButton::Primary => 1,
@@ -345,7 +414,7 @@ impl Running {
                         _ => 0,
                     };
                     let buttons = if pressed { self.pointer.2 | mask } else { self.pointer.2 & !mask };
-                    self.point(pos, rect, size, buttons);
+                    self.point(visible.clamp(pos), rect, size, buttons);
                 }
                 Input::MouseWheel { delta, .. } if delta.y != 0. => {
                     let (x, y, b) = self.pointer;
@@ -356,16 +425,25 @@ impl Running {
             }
         }
     }
-    fn key(&mut self, sym: u32, down: bool) {
-        let changed = if down { self.pressed.insert(sym) } else { self.pressed.remove(&sym) };
-        if changed {
-            self.send(Control::Key(sym, down));
+    fn key(&mut self, sym: u32, down: bool) -> bool {
+        if self.pressed.contains(&sym) == down {
+            return true;
         }
+        if !self.dispatch(Control::Key(sym, down)) {
+            return false;
+        }
+        if down {
+            self.pressed.insert(sym);
+        } else {
+            self.pressed.remove(&sym);
+        }
+        true
     }
     fn point(&mut self, p: egui::Pos2, rect: egui::Rect, size: egui::Vec2, buttons: u8) {
         let (x, y) = guest_position(p, rect, size);
-        self.pointer = (x, y, buttons);
-        self.send(Control::Pointer(x, y, buttons));
+        if self.dispatch(Control::Pointer(x, y, buttons)) {
+            self.pointer = (x, y, buttons);
+        }
     }
 }
 // Use the image rectangle, excluding letterboxing. Clamp drags that end outside the guest.
@@ -382,6 +460,17 @@ fn scaled_pointer_matches_visible_guest() {
     assert_eq!(guest_position(rect.center(), rect, size), (640, 400));
     assert_eq!(guest_position(rect.max, rect, size), (1279, 799));
     assert_eq!(guest_position(egui::pos2(13., 690.), rect, size), (0, 799));
+}
+
+#[test]
+fn actual_pixels_translate_from_the_panned_viewport() {
+    let area = egui::Rect::from_min_size(egui::pos2(0., 80.), egui::vec2(640., 320.));
+    let size = egui::vec2(1920., 1080.);
+    let mut view = View::default();
+    view.set_size(true);
+    let rect = view.rect(area, size, 2., egui::vec2(-40., 20.));
+    assert_eq!(guest_position(area.center(), rect, size), (1040, 500));
+    assert_eq!(guest_position(area.min, rect, size), (400, 180));
 }
 
 fn control(ui: &mut Ui, name: &'static str, icon: &'static str, enabled: bool) -> bool {

@@ -1,8 +1,12 @@
 //! The native Craft manager. Media selections live only in this window.
 mod console;
 mod download;
+mod drives;
 mod editor;
+mod install;
 mod manager;
+mod network;
+mod viewer;
 use boxcraft_engine::{Device, Passthrough};
 use console::Running;
 
@@ -25,6 +29,8 @@ use craft_ui::text::TextField;
 use editor::{Editor, Event};
 use egui::{Context, Panel, ScrollArea, Ui};
 
+const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
 enum Pick {
     Installer(Option<MachineId>),
     Appliance,
@@ -43,10 +49,15 @@ pub struct Desktop {
     dialogs: Dialogs<Pick>,
     preview: Option<(PathBuf, Appliance)>,
     session: Option<Running>,
+    views: HashMap<MachineId, viewer::View>,
     catalog: Option<download::Catalog>,
     devices: Option<Vec<Device>>,
     selected_devices: Passthrough,
     about: bool,
+    page: Option<drives::Page>,
+    job: Option<drives::Job>,
+    background: std::collections::HashSet<MachineId>,
+    next_probe: Option<std::time::Instant>,
 }
 
 impl Desktop {
@@ -77,10 +88,15 @@ impl Desktop {
             media: HashMap::new(),
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
             session: None,
+            views: HashMap::new(),
             catalog: None,
             devices: None,
             selected_devices: Passthrough::default(),
             about: false,
+            page: None,
+            job: None,
+            background: Default::default(),
+            next_probe: None,
             preview: None,
         };
         if let Some(iso) = installer {
@@ -92,6 +108,7 @@ impl Desktop {
 
     fn select(&mut self, id: Option<MachineId>) {
         self.preview = None;
+        self.page = None;
         self.selection = id;
         self.editor = None;
         self.devices = None;
@@ -108,12 +125,14 @@ impl Desktop {
             return;
         }
         self.host = Host::probe();
+        self.next_probe = None;
         let selection = self
             .selection
             .filter(|id| self.manager.get(*id).is_ok())
             .or_else(|| self.manager.machines().first().map(|m| m.id));
         self.select(selection);
         self.media.retain(|id, _| self.manager.get(*id).is_ok());
+        self.views.retain(|id, _| self.manager.get(*id).is_ok());
         self.message = "Library reloaded".into();
     }
 
@@ -143,8 +162,7 @@ impl Desktop {
                 let selected = self.preview.is_none()
                     && self.editor.as_ref().is_none_or(|e| e.id.is_some())
                     && Some(machine.id) == self.selection;
-                let status =
-                    self.session.as_ref().filter(|r| r.id == machine.id).map_or("Powered off", Running::status);
+                let status = self.status(machine.id);
                 if selected {
                     let bounds =
                         egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(ui.available_width(), 44.));
@@ -157,7 +175,7 @@ impl Desktop {
                             .icon(IconId::new(if status == "Powered off" { "monitor" } else { "play_filled" }).into())
                             .state(craft_ui::contract::RowState { selected, ..Default::default() })
                             .id_salt(machine.id.as_u128())
-                            .enabled(self.editor.is_none() && self.catalog.is_none())
+                            .enabled(!self.busy())
                             .sizing(Sizing::Fill)
                             .show(ui)
                     })
@@ -250,7 +268,9 @@ impl Desktop {
     fn body(&mut self, ui: &mut Ui) {
         ui.set_max_width(ui.available_width().min(920.));
         ui.spacing_mut().item_spacing.y = 7.;
-        if let Some(catalog) = &mut self.catalog {
+        if self.page.is_some() || self.job.is_some() {
+            self.storage_page(ui);
+        } else if let Some(catalog) = &mut self.catalog {
             match catalog.show(ui, self.manager.path().with_file_name("Media")) {
                 Some(download::Event::Close) => self.catalog = None,
                 Some(download::Event::Use(path)) => {
@@ -301,15 +321,21 @@ impl Desktop {
                 caption(ui, "Showing the first 128 systems. Use the CLI to list all systems.");
             }
         } else if let Some(editor) = &mut self.editor {
-            let event = ui.push_id(editor.id, |ui| editor.show(ui, true)).inner;
+            let can_install =
+                PERSISTENT_HOST && self.session.is_none() && matches!(self.host.status, Status::Available { .. });
+            let event = ui.push_id(editor.id, |ui| editor.show(ui, can_install)).inner;
             match event {
                 Some(Event::Catalog) => self.catalog = Some(Default::default()),
                 Some(Event::ChooseIso) => self.choose_iso(None),
-                Some(Event::Save) => {
-                    if let Err(err) = self.save() {
-                        self.message = err;
+                Some(event @ (Event::Save | Event::Install)) => match self.save() {
+                    Err(err) => self.message = err,
+                    Ok(()) if matches!(event, Event::Install) => {
+                        if let Some(id) = self.selection {
+                            self.review(id);
+                        }
                     }
-                }
+                    Ok(()) => {}
+                },
                 Some(Event::Cancel) => self.select(self.selection),
                 None => {}
             }
@@ -345,6 +371,7 @@ impl ShellApp for Desktop {
                 _ => {}
             }
         }
+        self.poll_storage(ctx);
         if let Some(active) = &mut self.session {
             active.update(ctx);
             match active.session.try_wait() {
@@ -353,15 +380,27 @@ impl ShellApp for Desktop {
                     return;
                 }
                 Ok(Some(status)) if status.success() || active.stopping.is_some() => {
-                    self.message = "Live session ended".into()
+                    self.message = if active.session.installing() {
+                        if self.manager.install_finished(active.id) {
+                            self.media.remove(&active.id);
+                            "Installer finished. Choose Start from disk to check the guest login.".into()
+                        } else {
+                            "Installation stopped before completion. The disk has been kept.".into()
+                        }
+                    } else if active.session.persistent() {
+                        "Machine powered off. Changes are saved on the virtual disk.".into()
+                    } else {
+                        "Live session ended".into()
+                    }
                 }
                 Ok(Some(status)) => {
-                    self.message = format!("Live console ended ({status}). Check firmware, device access and media.")
+                    self.message = format!("Console ended ({status}). Check firmware, device access and media.")
                 }
                 Err(err) => self.message = err.to_string(),
             }
             active.finished(ctx);
             self.session = None;
+            self.next_probe = None;
         }
     }
 
@@ -369,7 +408,8 @@ impl ShellApp for Desktop {
         if let Some(running) = &mut self.session
             && running.visible
         {
-            running.show(ui, self.manager.path().with_file_name("Screenshots"));
+            let view = self.views.entry(running.id).or_default();
+            running.show(ui, self.manager.path().with_file_name("Screenshots"), view);
             return;
         }
         Panel::top("toolbar").resizable(false).show(ui, |ui| self.toolbar(ui));

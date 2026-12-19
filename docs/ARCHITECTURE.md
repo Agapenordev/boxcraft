@@ -6,36 +6,48 @@ Follow the workspace, command and dependency boundaries used by [CADCraft](https
 
 | Package | Boundary | Inputs and outputs |
 | --- | --- | --- |
-| boxcraft-model | L0, no filesystem or host calls | Definition, UUID, network intent and library invariants |
-| boxcraft-host | L1, native adapter | Host discovery, explicit VM check, native launch, device inventory, QMP and RFB |
-| boxcraft-io | L1, persistence and formats | Locked atomic inventory, verified catalog downloads, bounded ISO label and appliance descriptor readers |
-| boxcraft-engine | L2, common operations | Manager, setup suggestions, creation, updates, removal and live launch |
-| boxcraft-cli | L3, headless client | Arguments and JSON, read-only JSON-RPC over stdio |
-| boxcraft-ui-egui | L4, desktop interaction | Selection, editing, suite theme, native picker, catalog and embedded guest controls |
+| boxcraft-model | L0, no filesystem or host calls | Definitions, machine and disk identities, forwarding rules and library invariants |
+| boxcraft-host | L1, native adapter | Accelerator probes, device inventory, live launch, managed QEMU, QMP and RFB |
+| boxcraft-io | L1, persistence and formats | Atomic inventory, disk leases, qemu-img, downloads, ISO and appliance readers, private installer staging |
+| boxcraft-engine | L2, common operations | Manager, setup plans, disk operations, network preferences, installation, guest lifecycle and capture |
+| boxcraft-mcp | L3, automation | MCP tool schemas, resources, grants and bounded stdio via craft-mcp-server |
+| boxcraft-cli | L3, headless client | Commands, JSON, read-only JSON-RPC and the MCP server entry point |
+| boxcraft-ui-egui | L4, desktop interaction | Manager, settings, catalog, install review, worker jobs, snapshots, forwarding and guest controls |
 | boxcraft | L5, app entry | Native window, library and optional setup media |
 | xtask | Build tooling | Layer rules and scope ledger checks |
 
-All packages forbid unsafe code. Native calls cross audited dependency APIs. The UI never builds a hypervisor command. Keep the headless dependency tree free of UI toolkits. `cargo xtask layers` uses craft-xtask to enforce those boundaries.
+All packages forbid unsafe code. Native calls cross dependency APIs. The UI never builds a hypervisor command. Keep the headless dependency tree free of UI toolkits. `cargo xtask layers` uses craft-xtask to enforce those boundaries and permits the CLI to invoke the MCP adapter at the same layer.
 
 ## Native execution
 
 | Host | Today | Intended provider boundary |
 | --- | --- | --- |
-| Linux x86-64 | [KVM](https://docs.kernel.org/virt/kvm/api.html) API check, empty VM probe, real QEMU/KVM live boot | KVM provides CPU virtualization. A [QEMU](https://www.qemu.org/docs/master/system/invocation.html) process supplies firmware, machine model, optical drive and display transport. Evaluate libvirt for persistent resources, access control and reconnect. |
+| Linux x86-64 | [KVM](https://docs.kernel.org/virt/kvm/api.html) API check, empty VM probe, live and persistent QEMU guests | KVM provides CPU virtualization. [QEMU](https://www.qemu.org/docs/master/system/invocation.html) supplies the machine model, devices and display transport. Compare libvirt with the direct QEMU implementation for resource management, access control and reconnect. |
 | Linux arm64 | KVM probe and empty VM check implemented, untested here | Probe GIC, IPA limits, guest firmware and supported device profiles before enabling a native Arm boot path. |
 | Windows | Hyper-V probe, diskless creation and experimental live boot | [Hyper-V management](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/powershell) for managed VMs and switches. [Windows Hypervisor Platform](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform) for a separate process-owned machine model where useful. Report the actual mode. |
 | macOS | Swift provider, native EFI probe and live boot pending Mac validation | Prefer [Virtualization.framework](https://developer.apple.com/documentation/virtualization) for supported configurations. Evaluate [Hypervisor.framework](https://developer.apple.com/documentation/hypervisor) when a lower-level VMM is justified. Verify entitlements, architecture and restore-image eligibility. |
 | FreeBSD | Planned status only | Evaluate bhyve and the platform device APIs. Keep unsupported-host diagnostics explicit. |
 
-Linux host discovery checks KVM API 12. The separate check command creates an empty VM and releases its descriptor. Live boot uses QEMU with KVM, Q35 for modern x86-64 or a legacy PC with long mode masked for x86. The CLI uses GTK. The desktop uses private QMP and RFB connections to the child and does not listen on a TCP port. See [host setup and limitations](HOSTS.md) and [console controls](CONSOLE.md).
+Linux host discovery checks KVM API 12. The separate check command creates an empty VM and releases its descriptor. Both Linux launch paths use Q35 for x86-64 or a legacy PC with long mode masked for x86. The 32-bit profile requires BIOS. UEFI on a managed disk requires raw OVMF code and a private writable variables file. See [host setup and limitations](HOSTS.md).
 
-## Inventory v1
+### Session ownership and display
+
+| Mode | Owner and lifetime | Input, display and control |
+| --- | --- | --- |
+| Live ISO | The client starts QEMU with read-only optical media, no disk and no virtual NIC. Returning to the manager retains the session. Closing the embedded session ends it. | The live CLI uses GTK. The desktop starts the child paused, negotiates QMP over stdio and RFB over a private Unix socket, then resumes it. |
+| Managed disk | QEMU runs in the background with its own image lock. Detaching a viewer or exiting the CLI leaves the guest running. Manual installation requests one optical boot before returning to disk priority. | Private Unix sockets serve a single attached viewer, a QMP event monitor and a separate QMP command channel. Status and power requests can run while the desktop owns the display. |
+
+The machine directory holds `runtime.json` and `qemu.pid`. Reconnect checks the machine UUID, an invocation-specific token in the process arguments and QMP's reported name. The viewer reads the current state before accepting input. Dropping the viewer releases its lease. A CLI or MCP capture temporarily needs that same lease. A paused VM keeps its disk open and its RAM resident.
+
+The [embedded viewer](CONSOLE.md) receives raw RFB 3.8 rectangles and DesktopSize updates. It bounds the canvas to 8,192 pixels per dimension and 16,777,216 pixels in total. The display worker replaces the last frame, and the UI maps pointer events through the same fitted or panned rectangle used to draw it. Menu actions, focus changes and Ctrl+Alt release held input. PNG captures use the guest frame directly. Neither QMP nor RFB opens a TCP listener.
+
+## Inventory v2
 
 The default file is `library.boxcraft.json` in the user's local data directory from `ProjectDirs("ai", "storyteller", "BoxCraft")`. Both clients accept `--library PATH`. Use a private, trusted local directory. A missing file opens an empty inventory. An invalid document, unknown version or unknown field fails closed.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "library": {
     "machines": [{
       "id": "75aba790-1d19-42f9-ae20-da92bc59fd15",
@@ -45,28 +57,57 @@ The default file is `library.boxcraft.json` in the user's local data directory f
         "cpus": 2,
         "memory_mib": 4096,
         "disk_gib": 40,
-        "network": "disconnected",
-        "architecture": "native",
-        "firmware": "auto"
-      }
+        "network": "nat",
+        "architecture": "x86_64",
+        "firmware": "bios"
+      },
+      "disk": {
+        "id": "e891432b-7319-4e9e-855c-3e1807b18d74",
+        "gib": 40,
+        "architecture": "x86_64",
+        "firmware": "bios"
+      },
+      "forwards": [{"protocol": "tcp", "host_port": 2222, "guest_port": 22}]
     }]
   }
 }
 ```
 
-The format stores requested resources only. No media paths, passwords or runtime state. UUIDs are non-nil and unique, names are unique after lowercasing and labels have at most 80 characters. Limit the document to 2 MiB and 1,024 machines. Apply a change to a copy, validate, lock a stable sibling `.lock` file, reread and compare with the original inventory, then replace via craft-atomic. The OS releases the advisory lock on close. Keep the lock file in place. Reload after conflicts or I/O failures, including an uncertain final flush. This scheme coordinates BoxCraft writers on a local filesystem. It cannot serialize arbitrary external editors.
+This example describes an already allocated guest. A new definition omits `disk` and empty `forwards`. Version 1 libraries without disks upgrade on the next successful save. Media paths, passwords and running state stay outside the inventory. Allocation resolves firmware and architecture and fixes both values and capacity on the machine and disk. Machine IDs and disk IDs must each be unique and non-nil. Names are unique after lowercasing. Limit labels to 80 characters and the document to 2 MiB and 1,024 machines.
+
+Apply a change to a copy, validate, lock a stable sibling `.lock` file, reread and compare with the original inventory, then replace via craft-atomic. Keep the lock file in place. Reload after conflicts or I/O failures, including an uncertain final flush. This scheme coordinates BoxCraft writers on a local filesystem. It cannot serialize arbitrary external editors.
+
+### Storage transactions
+
+1. Under the inventory lock, check free space and create a private staging directory beside the destination. Create a sparse standalone QCOW2 v3, any UEFI variables and `spec.json`. Flush and publish the directory with a no-replace rename before committing the inventory.
+2. An interrupted allocation may leave a complete directory beside a diskless definition. Explicit recovery validates the matching machine, disk profile, firmware and image. Removing a definition keeps the files. See [storage and recovery](STORAGE.md).
+3. Before boot, edits or offline operations, exclusively lock `spec.json`, inspect the image without bypassing QEMU locks and recheck the inventory. QEMU holds its own image lock after startup. Reject backing files, external data, conflicting owners and unexpected snapshots.
+4. Powered-off BIOS snapshots use internal disk checkpoints. Full clones convert the current sectors into a new standalone image and compare the result before registration. They get separate firmware variables where applicable, new identities and empty forwarding rules. Guest accounts and keys still exist in the copied sectors.
+
+### Network boundaries
+
+Disconnected is the default. Disk boots can opt into one e1000 adapter with a machine-derived MAC and QEMU user-mode NAT. Each of up to 32 TCP or UDP mappings binds to `127.0.0.1` on host port 1024 or higher. Reject duplicate protocol and host port pairs. A runtime cable request changes link state for that session. Saving Disconnected retains inactive rules. Host-only and bridged settings remain intent and block ordinary disk launch. Guided installation and live ISO runs omit the virtual NIC regardless of saved preferences.
 
 ## Protocols and formats
 
 - `boxcraft-cli rpc` accepts newline-delimited JSON-RPC 2.0 from its parent. `machine.list` reloads the library and `host.info` probes host availability. Omit params or send an empty array or object. No writes, dynamic path arguments, shell execution or network listener. Limit each line to 65,536 bytes and batches to four items. Oversized lines receive an error and close the session.
-- `plan` reads a bounded primary volume descriptor and falls back to the file name. A suggestion is never execution permission. See [guided setup](GUIDED-SETUP.md).
+- [`boxcraft-cli mcp`](MCP.md) exposes the selected library and bundled installer catalog over stdio. The server accepts one request per line up to 64 KiB. Capture and writes require independent launch flags. Grants apply to the entire selected library. No tool accepts arbitrary host paths, credentials, media attachments or passthrough requests.
+- `plan` reads bounded ISO volume and El Torito boot data and falls back to the filename for OS suggestions. An image hint never authorizes provisioning.
 - `inspect` reads up to 4 MiB plus one TAR header. For OVA the first member must be a regular OVF descriptor inside that prefix. Canonicalize OVF namespaces, reject DTDs, limit XML depth, nodes and attributes. Never extract, follow references or assert archive integrity. Full import requires separate manifest verification, path containment, disk-chain validation, quota checks and an explicit conversion plan.
 
-## Persistent design
+## Guided installation
+
+The [Ubuntu Server recipe](GUIDED-SETUP.md) accepts the pinned 24.04.5 amd64 ISO on a diskless x86-64 BIOS definition. It validates the account and host, copies the source into a private directory under `/var/tmp`, checks size and SHA-256 and extracts the installer kernel and initrd with xorriso. OpenSSL reads the password over stdin. A temporary NoCloud seed under `/dev/shm` carries the password hash. The engine allocates the disk only after preparation.
+
+The installer runs offline with read-only source and seed drives. The client removes the staging directories on normal return from launch or preparation failure. A serial marker and observed process exit inform the setup status. First login and cleanup after abrupt client termination require separate checks. Failed installations keep their disk, and retries cannot silently repartition it.
+
+## Longer-term design
 
 Separate a portable **definition**, a host-specific **plan** and a leased **session**. A provider should report capability, limit, provenance and reason for each requested feature. Preflight the plan against host architecture, firmware, memory, free space, network grants, file ownership, secrets and device support. Show differences and require review after relevant changes. Use native management APIs or a supervised process with structured control. Never concatenate user-supplied shell text.
 
 Keep the UI unprivileged. A future local service owns running sessions and performs narrow operations through authenticated IPC. Separate privileged network and device helpers by capability. Bind actions to machine ID, revision, caller and allowed operation. Check authorization again at execution time. Guest-originated requests, imported descriptors and remote responses remain untrusted. Avoid broad file access and arbitrary process launch from automation.
+
+The following lifecycle targets include future saved-state, migration and recovery work.
 
 | Start state | Request | Success | Recovery |
 | --- | --- | --- | --- |

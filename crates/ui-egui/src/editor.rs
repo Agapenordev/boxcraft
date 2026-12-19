@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub struct Editor {
     pub id: Option<MachineId>,
     pub iso: Option<PathBuf>,
+    pub fixed_disk: bool,
     hint: String,
     expanded: bool,
     suggested: Definition,
@@ -28,6 +29,7 @@ pub enum Event {
     ChooseIso,
     Catalog,
     Save,
+    Install,
     Cancel,
 }
 
@@ -36,6 +38,7 @@ impl Editor {
         Self {
             id,
             iso: None,
+            fixed_disk: false,
             hint: String::new(),
             expanded: true,
             suggested: config.clone(),
@@ -83,8 +86,18 @@ impl Editor {
             || self.disk != next.disk_gib.to_string();
         self.suggested = next;
         self.iso = Some(iso);
-        self.hint =
-            format!("{} · {}\n{}", plan.source, plan.architecture.unwrap_or("Architecture unknown"), plan.guidance);
+        let modes = match plan.boot.map(|m| (m.bios, m.uefi)) {
+            Some((true, true)) => " · BIOS and UEFI",
+            Some((true, false)) => " · BIOS",
+            Some((false, true)) => " · UEFI",
+            _ => "",
+        };
+        self.hint = format!(
+            "{} · {}{modes}\n{}",
+            plan.source,
+            plan.architecture.unwrap_or("Architecture unknown"),
+            plan.guidance
+        );
     }
 
     pub fn definition(&self) -> Result<Definition, String> {
@@ -102,7 +115,7 @@ impl Editor {
         Ok(definition)
     }
 
-    pub fn show(&mut self, ui: &mut Ui, can_cancel: bool) -> Option<Event> {
+    pub fn show(&mut self, ui: &mut Ui, can_install: bool) -> Option<Event> {
         let mut event = None;
         let new = self.id.is_none();
         heading(ui, if new { "New virtual machine" } else { "Edit virtual machine" });
@@ -149,13 +162,25 @@ impl Editor {
         }
 
         ui.add_space(18.);
-        caption(ui, "Disk and network settings are saved for later. Live sessions use neither.");
+        caption(
+            ui,
+            if new && can_install && self.iso.is_some() {
+                "Create machine saves settings only. Install OS also opens a disk review."
+            } else if self.fixed_disk {
+                "CPU, memory and network changes apply at the next disk boot."
+            } else {
+                "Live ISO sessions run without a writable disk or a network adapter."
+            },
+        );
         ui.add_space(8.);
         ui.horizontal(|ui| {
             if action(ui, if new { "Create machine" } else { "Save changes" }, "save", Variant::PRIMARY) {
                 event = Some(Event::Save);
             }
-            if can_cancel && Button::new("Cancel").show(ui).clicked() {
+            if new && can_install && self.iso.is_some() && action(ui, "Install OS…", "drive", Variant::SECONDARY) {
+                event = Some(Event::Install);
+            }
+            if Button::new("Cancel").show(ui).clicked() {
                 event = Some(Event::Cancel);
             }
         });
@@ -163,17 +188,31 @@ impl Editor {
     }
 
     fn hardware(&mut self, ui: &mut Ui) {
-        choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
-        choices(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label);
+        if self.fixed_disk {
+            Text::new(format!(
+                "{}   ·   {}   ·   {} GiB disk",
+                self.architecture.label(),
+                self.firmware.label(),
+                self.disk
+            ))
+            .show(ui);
+            caption(ui, "Architecture, firmware and capacity are fixed for this disk.");
+        } else {
+            choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
+            choices(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label);
+        }
         field(ui, "Virtual CPUs", &mut self.cpus, "Count");
         field(ui, "Memory (MiB)", &mut self.memory, "MiB");
-        field(ui, "Disk (GiB)", &mut self.disk, "GiB");
+        if !self.fixed_disk {
+            field(ui, "Disk (GiB)", &mut self.disk, "GiB");
+        }
         ui.horizontal_wrapped(|ui| {
             field_label(ui, "Network");
             for mode in Network::ALL {
                 if Button::new(mode.label())
                     .variant(if self.network == mode { Variant::PRIMARY } else { Variant::SECONDARY })
                     .selected(self.network == mode)
+                    .enabled(!super::PERSISTENT_HOST || matches!(mode, Network::Disconnected | Network::Nat))
                     .show(ui)
                     .clicked()
                 {

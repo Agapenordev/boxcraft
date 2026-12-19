@@ -24,8 +24,8 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. Reject a second stale writer and preserve the original file. | M0 | Working |
 | LIB02 | V W2 W4 | Search names and guest labels, select and view details. Sorting, favorites, recents and inventory scanning remain. | M1 | Partial |
 | LIB03 | V W2 W4 26a | Groups, nested folders, folder notes, metadata, creation and last-start times. Move a VM between groups without moving its disk. | M2 | Planned |
-| LIB04 | V W2 W4 | Live preview and manager return implemented for one embedded session. Add tabs, thumbnails, shortcuts, status and batch operations. Reorder consoles and reopen a detached session. | M2 | Partial |
-| LIB05 | V W3 W4 W6 | Register and unregister existing machines, relocate, copy or delete files. Moving preserves identity, copying generates new UUID and MAC. | M1 | Planned |
+| LIB04 | V W2 W4 | The manager previews one attached console and shows background disk guests. Detach and reconnect to the selected guest. Add tabs, detachable windows, reordered thumbnails, shortcuts and batch operations. | M2 | Partial |
+| LIB05 | V W3 W4 W6 | Forget a definition without deleting files. A full clone receives fresh IDs and a derived MAC (SNAP05). Add registration of existing machines, relocation with stable identity and explicit file deletion. | M1 | Partial |
 | LIB06 | W4 | Group startup order, delays, power actions, team conversion. Resume a failed group without starting running members twice. | M3 | Planned |
 | LIB07 | V W10 | Global defaults for working folders, screenshots, exit behavior, compatibility, display, taskbar previews, themes and hotkeys. Search settings across categories. Per-VM overrides survive restart. | M2 | Planned |
 | LIB08 | V W10 W11 | RAM reservation, overcommit policy, swap and page settings, priority by focus, background jobs. Reject unsafe launch plans with a resource explanation. | M2 | Planned |
@@ -34,11 +34,11 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 
 | ID | Reference | Behavior and acceptance example | Stage | Status |
 | --- | --- | --- | --- | --- |
-| VM01 | V W3 W12 | Typical and custom creation, OS detection, architecture, storage choice and final review. The compact hardware summary expands for editing. Preserve overrides across mode changes. | M1 | Partial |
-| VM02 | V W3 | [Guided setup](GUIDED-SETUP.md), manual and deferred install. ISO label and filename suggestions work. Finish the first unattended guest and remove temporary secrets. | M1 | Partial |
-| VM11 | Craft | [ISO catalog](CATALOG.md) with pinned downloads, integrity checks, local reuse and guided setup. Verify an archived FreeDOS image and keep an existing destination intact. | M0 | Working |
+| VM01 | V W3 W12 | Typical and custom creation, OS detection and editable hardware summary. Review a blank disk, a manual installer or a guided install before writing. Verify that switching modes preserves hardware overrides. | M1 | Partial |
+| VM02 | V W3 | [Guided setup](GUIDED-SETUP.md) can stage and launch the pinned Ubuntu Server 24.04.5 amd64 installer offline on a fresh BIOS disk. Manual and deferred paths remain available. Verify first login, cleanup and recovery across interruptions. | M1 | Partial |
+| VM11 | Craft | [ISO catalog](CATALOG.md) with pinned downloads, integrity checks, local reuse and setup suggestions. Verify an archived FreeDOS image and keep an existing destination intact. | M0 | Working |
 | VM10 | V W3 | Complete the unattended recipe matrix with edition, locale, product key, account and tools setup from image, physical media or network. | M2 | Planned |
-| VM03 | V W3 W11 | Windows 11 and UEFI suggestions. Secure Boot, vTPM and guest VBS pending. Reboot through setup without losing keys or firmware variables. | M2 | Partial |
+| VM03 | V W3 W11 | Windows 11 suggestions and persistent UEFI variables on Linux. Secure Boot, vTPM and guest VBS pending. Reboot through setup without losing keys or firmware variables. | M2 | Partial |
 | VM04 | V W3 W6 25 | Versioned virtual hardware, including version 22 input and older profiles. Preview loss on downgrade and allow a reversible upgrade. | M3 | Planned |
 | VM05 | V W3 W6 | Read-only OVF and descriptor-first OVA preview. Count systems, disks and networks without resolving external files. | M0 | Working |
 | VM06 | V W3 W6 | Import and export OVF and OVA, validate manifests, certificates, licenses, product metadata, vTPM placeholders and multi-VM mappings. Round-trip a two-VM appliance. | M2 | Planned |
@@ -46,46 +46,50 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | VM08 | V W3 W6 25 | Read and migrate VBOX, VMX, metadata and disk chains. Keep unknown keys and report unconvertible settings, snapshots and suspended states. | M2 | Planned |
 | VM09 | V W3 W12 | Physical-to-virtual migration, partitions and physical disk installation. Require exclusion, ownership checks, backup and explicit confirmation. | M4 | Planned |
 | RUN01 | V W4 | Linux x86-64 KVM boots BIOS or UEFI optical media with an embedded desktop display or external CLI console. Guest changes are disposable. | M0 | Working |
-| RUN02 | V W4 W11 | ACPI request, reset and confirmed power-off for embedded sessions. Add firmware entry and guest-aware restart. Confirm data-loss actions and match observed state. | M1 | Partial |
-| RUN03 | V W4 W5 | Pause and resume CPUs in the embedded console. Suspend to disk and restore CPU, devices and memory pending. Reject incompatible host modes. | M2 | Partial |
-| RUN04 | V W4 W10 | Return to the library with the embedded guest running. Add headless runs, autostart, startup delay and reconnect after a crash. Cancel close on a paused guest without probing running-only APIs. | M2 | Partial |
+| RUN02 | V W4 W11 | Request ACPI shutdown, reset or power-off in the console and control disk guests from the CLI. Confirm destructive actions and check observed state. Add firmware entry and guest-aware restart. | M1 | Partial |
+| RUN03 | V W4 W5 | Pause and resume CPUs in the console or on a detached disk guest. Suspend to disk and restore CPU, devices and memory pending. Reject incompatible host modes. | M2 | Partial |
+| RUN04 | V W4 W10 | Return to the manager during a live boot or leave a persistent guest running across client restarts (RUN07). Cancel close on a paused guest. Add autostart, startup delay and recovery after supervisor failure. | M2 | Partial |
 | RUN05 | V W4 W11 | Soft and hard button preferences, guest power scripts, autologin, time sync and host sleep. A failed script leaves a recoverable state. | M3 | Planned |
-| RUN06 | V W4 W6 | Detect stale locks and unexpected exits. Offer logs and recover a stopped machine without touching unrelated sessions. | M1 | Planned |
+| RUN06 | V W4 W6 | Check QEMU instance identity and reject active image writers. Recover an interrupted allocation (DISK07). Add unexpected-exit diagnostics, logs and repair without touching unrelated sessions. | M1 | Partial |
+| RUN07 | Craft | Start a Linux disk guest headlessly and reconnect to its private console. Refuse a second writer while paused. Capture the paused frame after detaching, then resume from a new CLI process. | M1 | Working |
 
 ## Snapshots, disks and hardware
 
 | ID | Reference | Behavior and acceptance example | Stage | Status |
 | --- | --- | --- | --- | --- |
-| SNAP01 | V W4 | Snapshot tree with names, descriptions, previews, disk-only or live state. Branch, revert and delete an ancestor without losing descendants. | M2 | Planned |
+| SNAP01 | V W4 | Named offline BIOS snapshots are available (SNAP04). Add a tree, descriptions, previews, UEFI and live state. Branch, revert and delete an ancestor without losing descendants. | M2 | Partial |
 | SNAP02 | W4 W10 W11 | Timed snapshots, retention, background operations, power-off policies, exclusions and low-space recovery. Prune only eligible checkpoints. | M3 | Planned |
-| SNAP03 | V W3 | Full and linked clones from current state or a snapshot, template protection and independent identities. Prevent removal of referenced parents. | M2 | Planned |
-| DISK01 | V W3 W7 W12 | New, existing, split, fixed and sparse volumes, independent persistent and disposable writes. Reboot an installed guest from its disk. | M1 | Planned |
-| DISK02 | V W7 | VDI, VMDK variants and legacy chains, VHD, VHDX, QCOW2, raw and host-native images. Convert a sparse chain and compare logical sectors. | M2 | Planned |
-| DISK03 | V W6 W7 W12 | Media registry, attach, detach, move, relink, inspect, clone, lock and identify backing files. Detect cyclic or missing parents before attach. | M1 | Planned |
+| SNAP03 | V W3 | Full clones from the current powered-off disk are available (SNAP05). Add linked clones, snapshot sources and template protection. Prevent removal of referenced parents. | M2 | Partial |
+| SNAP04 | V W4 | Create, list, restore and delete [offline BIOS disk snapshots](STORAGE.md). Restore a known sector after overwriting it and reject changes on an active guest. | M1 | Working |
+| SNAP05 | V W3 | Clone a powered-off managed disk independently. Compare guest-visible sectors and verify separate UEFI variables, new identities, no inherited port rules and no snapshot history. | M1 | Working |
+| DISK01 | V W3 W7 W12 | Create a new sparse persistent volume (DISK07), boot an installer once and reboot from the disk. Add existing, split and fixed volumes and independent disposable writes. | M1 | Partial |
+| DISK02 | V W7 | Standalone QCOW2 v3 images only. Add VDI, VMDK variants and legacy chains, VHD, VHDX, raw and host-native images. Convert a sparse chain and compare logical sectors. | M2 | Partial |
+| DISK03 | V W6 W7 W12 | Lease and validate each managed disk and reject backing files. Add a media registry, attach, detach, move, relink, inspect and clone actions. Detect cyclic or missing parents before attach. | M1 | Partial |
 | DISK04 | V W6 W7 W12 | Expand, compact, trim, zero, defragment, check, repair a copy and reclaim host space. Keep the source after interrupted maintenance. | M3 | Planned |
-| DISK05 | V W7 W12 | IDE, SATA, SCSI controller variants, SAS, NVMe, virtio, bus addressing, cache and I/O limits. Detect duplicate slots and honor flush. | M2 | Planned |
+| DISK05 | V W7 W12 | Fixed QEMU disk and optical slots on the PC or Q35 machine. Add controller selection, IDE, SATA, SCSI variants, SAS, NVMe, virtio, editable bus addresses, cache and I/O limits. Detect duplicate slots and honor flush. | M2 | Partial |
 | DISK06 | V W7 | Read-only mounts, disk mapping, iSCSI, immutable, multiattach, shareable and write-through modes. Reject conflicting writers. | M3 | Planned |
+| DISK07 | Craft | Allocate one private sparse QCOW2 image per machine. Never replace an existing directory. Recover a completed allocation after a failed inventory commit and reject mismatched metadata. | M1 | Working |
 | DEV01 | V W1 W7 W12 | SMP topology, cores and sockets, CPU profiles, feature masks, limits, nested virtualization, PMU, IOMMU and paravirtual interfaces. Verify guest-visible topology. | M2 | Planned |
 | DEV02 | V W7 W12 | RAM allocation, hot-add, ballooning, shared pages and NUMA. Exercise pressure and verify requested versus committed RAM. | M3 | Planned |
-| DEV03 | V W3 W11 | Legacy PC BIOS for 32-bit x86 and DOS, BIOS or UEFI for x86-64 on Linux. Chipset, boot order, APIC, RTC, watchdog and persistent NVRAM options pending. | M1 | Partial |
-| DEV04 | V W7 W12 | ISO is available for live boot. Add optical and floppy devices, physical drives, legacy mode, connect at power-on, hot eject and change media. | M1 | Partial |
+| DEV03 | V W3 W11 | Legacy PC BIOS for 32-bit x86 and DOS, BIOS or UEFI for x86-64 on Linux. Verify private persistent UEFI variables. Add chipset, boot order, APIC, RTC, watchdog and NVRAM options. | M1 | Partial |
+| DEV04 | V W7 W12 | Read-only live and installer ISOs. Request ejection of manual installation media and verify disk boot. Add physical drives, floppy devices, legacy mode, connect at power-on and media swap. | M1 | Partial |
 | DEV05 | V W4 W7 W10 25 | Explicit single-session Linux USB attachment for eligible devices, pending hardware validation. USB through 3.2, filters, auto-connect, HID, isochronous traffic, sharing and arbitration pending. | M3 | Partial |
 | DEV06 | V W4 W7 W12 | Smart cards, Bluetooth workflows, webcams, tablet sensors and host device permissions. Revoke a shared device without stopping the VM. | M3 | Planned |
 | DEV07 | V W6 W7 W12 | Serial and parallel ports to devices, files, pipes or sockets, speed and debug settings, generic SCSI and hardware passthrough. Prevent dual ownership. | M3 | Planned |
 | DEV08 | V W6 W12 | Sound card models, ALSA and native output, input permission, hotplug and mute. Guest capture respects microphone denial. | M2 | Planned |
 | DEV10 | Craft | Experimental VFIO attachment for an already isolated, pre-bound spare GPU. Validate DMA isolation, reset, permission failures and handback on physical hardware. | M3 | Partial |
-| DEV09 | V W7 W12 | Add, remove, connect and reconnect hardware, including guest-safe hotplug and pending cold edits. Roll back a rejected device change. | M2 | Planned |
+| DEV09 | V W7 W12 | Toggle the NAT cable and request ejection of a manual installer at runtime. Add guest-safe hotplug, removal, reconnection and pending cold edits. Roll back a rejected change. | M2 | Partial |
 
 ## Console and guest integration
 
 | ID | Reference | Behavior and acceptance example | Stage | Status |
 | --- | --- | --- | --- | --- |
-| VIEW01 | V W4 W6 | Embedded KVM console with aspect fit and full screen. Add native resize, scaling policies, stretch, exclusive input, color depth and high DPI. | M1 | Partial |
+| VIEW01 | V W4 W6 | [Embedded console](CONSOLE.md) with aspect fit, actual pixels, pan, recenter and full screen. Verify pointer alignment after panning at fractional host scale. Add guest resize, stretch, exclusive input, color depth and broader high-DPI coverage. | M1 | Partial |
 | VIEW02 | V W4 W10 | Multiple displays, multiple VMs per display, resolution layouts, host topology changes and fullscreen toolbar. Recover after unplugging a monitor. | M2 | Planned |
 | VIEW03 | V W4 W6 W12 | Configurable GPU, VRAM, 2D and 3D acceleration, Direct3D and OpenGL workload targets and software fallback. Show the effective renderer. | M3 | Planned |
-| VIEW04 | V W4 W7 W10 | Click to capture, Ctrl+Alt release, basic keyboard and pointer, Ctrl+Alt+Del. Test layouts, scan codes, remote X, relative input and hotkeys. | M1 | Partial |
+| VIEW04 | V W4 W7 W10 | Click to capture, Ctrl+Alt to release, US keyboard, pointer and guest key combinations including Ctrl+Alt+Del and Ctrl+Alt+F1–F12. Verify release on focus loss. Add layouts, scan codes, remote X, relative input and custom hotkeys. | M1 | Partial |
 | VIEW05 | V W4 W6 | Seamless application windows including historical Unity workflows. Launch, switch and close guest apps from the host. | M3 | Planned |
-| VIEW06 | V W4 | Guest PNG capture and live preview implemented. Add clipboard, audio/video recording, monitor selection, quality and size limits. Play back a finalized capture. | M2 | Partial |
+| VIEW06 | V W4 | Save PNGs from the viewer or a detached guest, including while paused. Show a live preview. Add clipboard, audio/video recording, monitor selection, quality and size limits. Play back a finalized recording. | M2 | Partial |
 | GUEST01 | V W3 W11 | Guest tools install, upgrade, start, repair, disable and uninstall. Negotiate versions and present a fallback for unsupported guests. | M2 | Planned |
 | GUEST02 | V W4 W11 | Bidirectional and one-way clipboard and drag/drop for text, images and files. Enforce disabled directions, quotas and cancellation. | M2 | Planned |
 | GUEST03 | V W4 W10 | Persistent or temporary shared folders, read-only mounts, automount, drive letters, links and other-user shares. Prevent escape from exported roots. | M2 | Planned |
@@ -96,13 +100,14 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 
 | ID | Reference | Behavior and acceptance example | Stage | Status |
 | --- | --- | --- | --- | --- |
-| NET01 | V W8 W12 | Adapter models, multiple NICs, MAC generation, link state, host changes, promiscuous policy and jumbo frames. Mode is currently metadata only. | M1 | Partial |
-| NET02 | V W8 W13 | NAT per machine and shared, DNS proxy, port mappings, IPv6, source ports, NetLogon and PXE. Test port conflicts and limit listen addresses. | M1 | Planned |
+| NET01 | V W8 W12 | A disk guest can use one e1000 adapter with a MAC derived from its machine UUID. Toggle its link without changing the saved mode. Add adapter models, multiple NICs, host changes, promiscuous policy and jumbo frames. | M1 | Partial |
+| NET02 | V W8 W13 | Per-machine user-mode NAT with local TCP and UDP mappings (NET08). Test host port conflicts and guest reachability. Add shared NAT, DNS proxy settings, IPv6, source port controls, NetLogon and PXE. | M1 | Partial |
 | NET03 | V W8 W13 | Bridging, wired and wireless uplinks, automatic selection and exclusion list. Reconnect after host interface changes. | M2 | Planned |
 | NET04 | V W8 W13 | Host-only, internal, custom switches and isolated LAN segments, host adapters and routing. Prove no unintended outside route. | M2 | Planned |
 | NET05 | V W8 W13 | Visual network editor with create, rename, remove, reset, import and export, DHCP ranges, DDNS, subnets and reservations. Reject overlapping pools. | M2 | Planned |
 | NET06 | V W8 | Per-direction bandwidth, latency and loss simulation, packet capture and inspection. Compare guest throughput and loss with configured values. | M3 | Planned |
 | NET07 | V W8 | UDP tunnels, VDE, cloud networks, custom lab topologies, Samba and file sharing on isolated hosts. Restore a saved two-subnet lab. | M4 | Planned |
+| NET08 | V W8 W13 | Save up to 32 loopback TCP or UDP rules for NAT. Reject duplicate protocol and host port pairs, preserve inactive rules while disconnected and generate only IPv4 loopback bindings. | M1 | Working |
 | SEC01 | V W6 W11 | Full and partial VM encryption, change or remove passphrase, unattended unlock policies and native secret storage. No secrets in inventory or logs. | M3 | Planned |
 | SEC02 | V W7 W11 | TPM 2.0 add, remove, reset, clone and migration, firmware signatures and key custody. Validate guest recovery after restore. | M2 | Planned |
 | SEC03 | W6 W9 W11 26a | Restricted machines, expiration and policy controls, isolation, saved login cleanup and recognizable credential entries. Deny prohibited commands through all clients. | M3 | Planned |
@@ -119,10 +124,11 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | --- | --- | --- | --- | --- |
 | API01 | Craft | Machine CRUD, host report, check, live launch and appliance preview via CLI. Invalid commands fail with nonzero exit. | M0 | Working |
 | API02 | Craft | Bounded read-only JSON-RPC over stdio. Return inventory and host info, reject unknown methods and ignore notifications. | M0 | Working |
-| API03 | V W16 | Cover vmrun and VBoxManage workflows including power, snapshots, clones, guest commands, devices, shares, files, variables and screen capture. Run a lab entirely headless. | M3 | Planned |
+| API03 | V W16 | CLI power, snapshots, full clones, link control, installer ejection and PNG capture for disk guests. Complete vmrun and VBoxManage workflows including guest commands, devices, shares, files and variables. Run a lab entirely headless. | M3 | Partial |
 | API04 | W17 W18 25 | Startup flags and shortcuts, UI suppression, vmcli device and config operations, dictTool-style preferences and VMX edits. Change one key without dropping unknowns. | M3 | Planned |
 | API05 | V W19 | Authenticated local REST service, inventory, hardware, network, port forwarding and encrypted power actions. Verify authorization and bind defaults. | M3 | Planned |
-| API06 | Craft | Local IPC, control protocol, MCP tools and resources with scoped file roots and explicit action grants. Deny ungranted guest and host operations. | M3 | Planned |
+| API06 | Craft | [MCP tools and resources](MCP.md) run locally with library-wide grants (API07). Add authenticated local IPC, control protocol, scoped file roots and per-action grants. Deny ungranted guest and host operations. | M3 | Partial |
+| API07 | Craft | Serve a single library over MCP stdio with read-only defaults. Exercise all four combinations of write and screenshot grants. Reject file paths, unconfirmed destructive operations and batches. | M1 | Working |
 | OPS01 | W14 W11 | Logs, debug levels, diagnostics, redacted support bundles from desktop and CLI, help and support links. Preview contents before any transfer. | M2 | Planned |
 | OPS02 | V W6 | Serial debugging, remote guest debug, tracing, metrics, activity overview, performance tuning and troubleshooting mode. Remove debug endpoints on stop. | M3 | Planned |
 | OPS03 | W15 | Container engine lifecycle, registry authentication, pull, build, push, inspect, run, exec, logs, networking, storage and cleanup. Run an isolated local image. | M4 | Planned |

@@ -1,4 +1,5 @@
 use super::*;
+use crate::drives::{Request, snapshots_supported};
 use boxcraft_engine::{boot_desktop, compatibility};
 use craft_ui::menu::{MenuBar, MenuItem, MenuTitle};
 
@@ -12,6 +13,14 @@ enum Command {
     Remove,
     About,
     Start,
+    StartDisk,
+    Install,
+    Snapshots,
+    Clone,
+    Forwarding,
+    Connect,
+    Detach,
+    Eject,
     Media,
     Console,
 }
@@ -42,10 +51,53 @@ impl Desktop {
                 if let Some(id) = selected
                     && let Ok(m) = self.manager.get(id)
                 {
-                    self.editor = Some(Editor::new(Some(id), m.config.clone()));
+                    let mut editor = Editor::new(Some(id), m.config.clone());
+                    editor.fixed_disk = m.disk.is_some();
+                    self.editor = Some(editor);
                 }
             }
             Command::Media => self.choose_iso(selected),
+            Command::Forwarding => {
+                if let Some(id) = selected
+                    && let Ok(m) = self.manager.get(id)
+                {
+                    self.page = Some(drives::Page::Forwarding(network::Rules::new(&m.forwards)));
+                }
+            }
+            Command::Clone => {
+                if let Some(id) = selected
+                    && let Ok(m) = self.manager.get(id)
+                {
+                    let prefix: String = m.config.name.chars().take(75).collect();
+                    self.page = Some(drives::Page::Clone(format!("{prefix} copy")));
+                }
+            }
+            Command::Detach => {
+                if let Some(active) = &self.session
+                    && active.session.persistent()
+                {
+                    self.background.insert(active.id);
+                    self.session = None;
+                    self.next_probe = None;
+                    self.message = "Console detached. Reconnect from the machine list.".into();
+                }
+            }
+            Command::Install | Command::Snapshots | Command::StartDisk | Command::Connect | Command::Eject => {
+                let Some(id) = selected else { return };
+                match cmd {
+                    Command::Install => self.review(id),
+                    Command::Snapshots => self.begin(id, Request::List),
+                    Command::StartDisk => {
+                        self.begin(id, Request::Start { installer: None, devices: self.selected_devices.clone() })
+                    }
+                    Command::Connect => self.begin(id, Request::Connect),
+                    Command::Eject => {
+                        self.media.remove(&id);
+                        self.message = "ISO selection cleared.".into();
+                    }
+                    _ => unreachable!(),
+                }
+            }
             Command::Start => {
                 if let Some(id) = selected
                     && let Ok(m) = self.manager.get(id)
@@ -72,15 +124,29 @@ impl Desktop {
 
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         use Command::*;
-        let available = self.editor.is_none() && self.catalog.is_none();
+        let available = !self.busy();
         let selected = available && self.selection.is_some() && self.preview.is_none() && !self.about;
         let active = self.session.as_ref().is_some_and(|r| Some(r.id) == self.selection);
-        let idle = selected && !active;
+        let machine = self.selection.and_then(|id| self.manager.get(id).ok());
+        let background = self.selection.is_some_and(|id| self.background.contains(&id));
+        let disk = machine.is_some_and(|m| m.disk.is_some());
+        let idle = selected && !active && !background;
+        let media = self.selection.is_some_and(|id| self.media.contains_key(&id));
         let console = self.session.as_ref().is_some_and(|r| r.session.console().is_some());
         let start = idle
             && self.session.is_none()
-            && self.selection.is_some_and(|id| self.media.contains_key(&id))
             && matches!(self.host.status, Status::Available { .. } | Status::NativeReady);
+        let manage = idle && self.session.is_none() && PERSISTENT_HOST;
+        let connect = selected && background && self.session.is_none();
+        let (primary_label, primary_action, primary_enabled) = if console {
+            ("Show console", Console, true)
+        } else if background {
+            ("Reconnect", Connect, connect)
+        } else if disk {
+            ("Start from disk", StartDisk, start && PERSISTENT_HOST)
+        } else {
+            ("Start live ISO", Start, start && media)
+        };
         let pick = std::cell::Cell::new(None);
         let item = |ui: &mut Ui, label: &'static str, cmd: Command, enabled: bool| {
             if MenuItem::new(label).enabled(enabled).show(ui).ran {
@@ -104,7 +170,25 @@ impl Desktop {
                         item(ui, "New…", New, available);
                         item(ui, "Settings…", Settings, idle);
                         item(ui, "Choose ISO…", Media, idle);
-                        item(ui, "Start live ISO", Start, start);
+                        item(ui, "Clear ISO", Eject, idle && media);
+                        item(ui, "Start live ISO", Start, start && media);
+                        item(ui, "Start from disk", StartDisk, start && disk && PERSISTENT_HOST);
+                        item(
+                            ui,
+                            if disk {
+                                "Boot installer…"
+                            } else if media {
+                                "Install OS…"
+                            } else {
+                                "Create disk…"
+                            },
+                            Install,
+                            manage && (!disk || media),
+                        );
+                        item(ui, "Snapshots…", Snapshots, manage && machine.is_some_and(snapshots_supported));
+                        item(ui, "Clone…", Clone, manage && disk);
+                        item(ui, "Port forwarding…", Forwarding, idle && PERSISTENT_HOST);
+                        item(ui, "Reconnect", Connect, connect);
                         item(ui, "Show console", Console, console);
                         item(ui, "Remove…", Remove, idle);
                     }),
@@ -128,14 +212,14 @@ impl Desktop {
                     pick.set(Some(cmd))
                 }
             }
-            if Button::new(if console { "Show console" } else { "Start live ISO" })
+            if Button::new(primary_label)
                 .icon(IconId::new("play_filled"))
                 .variant(Variant::PRIMARY)
-                .enabled(start || console)
+                .enabled(primary_enabled)
                 .show(ui)
                 .clicked()
             {
-                pick.set(Some(if console { Console } else { Start }));
+                pick.set(Some(primary_action));
             }
         });
         ui.add_space(5.);
@@ -180,22 +264,36 @@ impl Desktop {
     pub(super) fn details(&mut self, ui: &mut Ui, id: MachineId) {
         let Ok(m) = self.manager.get(id) else { return };
         let cfg = m.config.clone();
+        let attached = m.disk.is_some();
+        let snapshots = snapshots_supported(m);
+        let background = self.background.contains(&id);
         let running = self.session.as_ref().filter(|s| s.id == id);
         ui.horizontal_wrapped(|ui| {
             heading(ui, &cfg.name);
-            Badge::new(running.map_or("Powered off", Running::status)).show(ui);
+            Badge::new(self.status(id)).show(ui);
         });
         let path = self.media.get(&id);
         let file = path.and_then(|p| p.file_name()).map(|p| p.to_string_lossy().into_owned()).unwrap_or("Empty".into());
+        let has_iso = path.is_some();
         let firmware = compatibility(&cfg);
         let fw = firmware.as_ref().map_or(cfg.firmware.label(), |f| f.label());
         if self.confirm_remove {
             Text::new("Remove this definition? Files on disk will be kept.").show(ui);
+            if attached && let Ok(dir) = self.manager.disk_dir(id) {
+                caption(
+                    ui,
+                    &format!(
+                        "The disk and snapshots will remain in {}. Save this path before removing the definition.",
+                        dir.display()
+                    ),
+                );
+            }
             ui.horizontal(|ui| {
                 if action(ui, "Remove definition", "trash", Variant::DANGER) {
                     match self.manager.remove(id) {
                         Ok(()) => {
                             self.media.remove(&id);
+                            self.views.remove(&id);
                             self.select(self.manager.machines().first().map(|m| m.id));
                         }
                         Err(e) => self.message = e.to_string(),
@@ -209,6 +307,12 @@ impl Desktop {
         }
         let width = ui.available_width();
         let column = if width >= 570. { (width * 0.6).floor() } else { width };
+        let network = if m.forwards.is_empty() {
+            cfg.network.label().to_owned()
+        } else {
+            let noun = if m.forwards.len() == 1 { "rule" } else { "rules" };
+            format!("{}   ·   {} {noun}", cfg.network.label(), m.forwards.len())
+        };
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(column);
@@ -228,18 +332,32 @@ impl Desktop {
                         ("Firmware", fw),
                     ],
                 );
-                group(
-                    ui,
-                    "Storage",
-                    "drive",
-                    &[("Optical drive", &file), ("Planned disk", &format!("{} GiB", cfg.disk_gib))],
-                );
-                group(
-                    ui,
-                    "Network",
-                    "network",
-                    &[("Planned mode", cfg.network.label()), ("Live session", "Disconnected")],
-                );
+                if attached {
+                    group(
+                        ui,
+                        "Storage",
+                        "drive",
+                        &[("Virtual disk", &format!("{} GiB QCOW2", cfg.disk_gib)), ("Selected ISO", &file)],
+                    );
+                    if running.is_some_and(|r| !r.session.has_network()) {
+                        group(ui, "Network", "network", &[("This session", "Offline   ·   Rules inactive")]);
+                    } else {
+                        group(ui, "Network", "network", &[("Disk boot", &network)]);
+                    }
+                } else {
+                    group(
+                        ui,
+                        "Storage",
+                        "drive",
+                        &[("Optical drive", &file), ("Planned disk", &format!("{} GiB", cfg.disk_gib))],
+                    );
+                    group(
+                        ui,
+                        "Network",
+                        "network",
+                        &[("Planned mode", &network), ("Live session", "Offline   ·   Rules inactive")],
+                    );
+                }
             });
             if width >= 570. {
                 ui.vertical(|ui| {
@@ -253,40 +371,116 @@ impl Desktop {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(size.y * 0.35);
                                 Icon::new(IconId::new("monitor").into()).show(ui);
-                                Text::new(running.map_or("Powered off", Running::status)).show(ui);
+                                Text::new(self.status(id)).show(ui);
                             });
                         });
                     }
                     ui.add_space(10.);
-                    section(ui, "Live session");
-                    caption(ui, "Read-only ISO. No writable guest disk or network. Changes are lost at power off.");
+                    if attached && running.is_none_or(|r| r.session.persistent()) {
+                        section(ui, "Persistent storage");
+                        if let Some(state) = self.manager.install_state(id) {
+                            caption(ui, &state);
+                        }
+                        caption(ui, "Start from disk keeps changes and leaves the ISO out.");
+                    } else {
+                        section(ui, "Live session");
+                        caption(ui, "Read-only ISO. No writable guest disk or network. Changes are lost at power off.");
+                    }
                 });
             }
         });
         if let Some(r) = running {
             if r.session.console().is_some() {
-                if action(ui, "Show console", "monitor", Variant::PRIMARY) {
-                    self.execute(Command::Console);
-                }
+                let persistent = r.session.persistent();
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "Show console", "monitor", Variant::PRIMARY) {
+                        self.execute(Command::Console);
+                    }
+                    if persistent && action(ui, "Detach console", "arrow_left_fixed", Variant::SECONDARY) {
+                        self.execute(Command::Detach);
+                    }
+                });
             } else {
                 caption(ui, "The native console opens separately. Close it to end the session.");
+            }
+            return;
+        }
+        if background {
+            if self.session.is_none() {
+                if action(ui, "Reconnect", "monitor", Variant::PRIMARY) {
+                    self.execute(Command::Connect);
+                }
+            } else {
+                caption(ui, "Finish or detach the open session to reconnect.");
             }
             return;
         }
         if let Err(reason) = firmware {
             caption(ui, &reason);
         }
-        if path.is_none() {
-            caption(ui, "Choose an ISO to start a temporary session.");
+        if !has_iso && !attached {
+            caption(ui, "Choose an ISO to install a guest or start a live session.");
         }
         if width < 570. {
-            caption(ui, "Live boot has no writable disk or network. Changes are discarded.")
+            if attached {
+                if let Some(state) = self.manager.install_state(id) {
+                    caption(ui, &state);
+                }
+                caption(ui, "Start from disk leaves the ISO out.");
+            } else {
+                caption(ui, "Live boot has no writable disk or network. Changes are discarded.");
+            }
+        }
+        if PERSISTENT_HOST && self.session.is_none() {
+            let pending = !attached && self.manager.disk_dir(id).is_ok_and(|dir| dir.join("spec.json").is_file());
+            if pending {
+                caption(
+                    ui,
+                    "An earlier disk creation was interrupted. Recover the existing disk to reattach it without starting the machine.",
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                if pending {
+                    if action(ui, "Recover disk", "drive", Variant::PRIMARY) {
+                        self.begin(id, Request::Recover);
+                    }
+                } else if !attached || has_iso {
+                    let title = if attached {
+                        "Boot installer…"
+                    } else if has_iso {
+                        "Install OS…"
+                    } else {
+                        "Create disk…"
+                    };
+                    if action(ui, title, "drive", if attached { Variant::SECONDARY } else { Variant::PRIMARY }) {
+                        self.execute(Command::Install);
+                    }
+                }
+                if snapshots && action(ui, "Snapshots", "camera", Variant::SECONDARY) {
+                    self.execute(Command::Snapshots);
+                }
+                if attached && action(ui, "Clone…", "cube", Variant::SECONDARY) {
+                    self.execute(Command::Clone);
+                }
+                if attached && has_iso && action(ui, "Start live ISO", "play_filled", Variant::SECONDARY) {
+                    self.execute(Command::Start);
+                }
+            });
+            if attached && !snapshots {
+                caption(ui, "Disk snapshots currently require BIOS firmware.");
+            }
         }
         ui.horizontal_wrapped(|ui| {
+            if PERSISTENT_HOST && action(ui, "Port forwarding…", "network", Variant::SECONDARY) {
+                self.execute(Command::Forwarding);
+            }
             if cfg!(all(target_os = "linux", target_arch = "x86_64"))
                 && action(ui, "USB & GPU", "settings", Variant::SECONDARY)
             {
                 self.devices = Some(boxcraft_engine::devices());
+            }
+            if has_iso && action(ui, "Clear ISO", "x_circle", Variant::GHOST) {
+                self.execute(Command::Eject);
             }
             if action(ui, "Remove", "trash", Variant::GHOST) {
                 self.confirm_remove = true;
