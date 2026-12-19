@@ -1,6 +1,8 @@
 //! The on-disk inventory and read-only appliance previews.
 mod appliance;
 pub mod catalog;
+pub mod guided;
+pub mod storage;
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -12,7 +14,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_LIBRARY: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Error)]
@@ -35,6 +37,8 @@ pub enum Error {
     Xml(#[from] craft_xml::Error),
     #[error("{0}")]
     Appliance(&'static str),
+    #[error("{0}")]
+    Disk(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -64,17 +68,45 @@ pub fn load(path: &Path) -> Result<Library, Error> {
         return Err(Error::Size);
     }
     let doc: Document = serde_json::from_slice(&bytes)?;
-    if doc.version != VERSION {
+    // Version 1 has no disk metadata. Upgrade only on a successful save.
+    if doc.version != VERSION && !(doc.version == 1 && doc.library.machines.iter().all(|m| m.disk.is_none())) {
         return Err(Error::Version(doc.version));
     }
     doc.library.validate()?;
     Ok(doc.library)
 }
 
+/// Release the advisory lock explicitly. A concurrent child process can briefly
+/// inherit the descriptor between fork and exec even when close-on-exec is set.
+#[derive(Debug)]
+struct Locked(File);
+
+impl Locked {
+    fn try_new(file: File) -> io::Result<Self> {
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Serialize writers on a stable sibling file, since atomic replacement changes
 /// the inventory's inode. Compare inside the lock so a stale window cannot
 /// overwrite a newer CLI edit.
 pub fn save(path: &Path, previous: &Library, next: &Library) -> Result<(), Error> {
+    save_prepared(path, previous, next, || Ok(()))
+}
+
+fn save_prepared(
+    path: &Path,
+    previous: &Library,
+    next: &Library,
+    prepare: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
     next.validate()?;
     let bytes = serde_json::to_vec_pretty(&Document { version: VERSION, library: next.clone() })?;
     if bytes.len() > MAX_LIBRARY {
@@ -86,10 +118,11 @@ pub fn save(path: &Path, previous: &Library, next: &Library) -> Result<(), Error
     let mut lock_name = path.as_os_str().to_owned();
     lock_name.push(".lock");
     let lock = File::options().create(true).truncate(false).write(true).open(lock_name)?;
-    lock.try_lock().map_err(io::Error::from)?;
+    let _guard = Locked::try_new(lock)?;
     if load(path)? != *previous {
         return Err(Error::Conflict);
     }
+    prepare()?;
     craft_atomic::atomic_write(path, &bytes)?;
     Ok(())
 }

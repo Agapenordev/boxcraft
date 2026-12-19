@@ -13,7 +13,9 @@ workspace = true
 boxcraft-engine.workspace = true
 clap.workspace = true
 craft-jsonrpc.workspace = true
+craft-png.workspace = true
 serde_json.workspace = true
+zeroize = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

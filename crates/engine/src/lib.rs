@@ -1,5 +1,9 @@
 //! Shared operations for interactive and headless clients.
+mod persistent;
 mod setup;
+mod storage;
+pub use boxcraft_io::storage::{DiskLease, SnapshotAction};
+pub use boxcraft_model::Disk;
 pub use setup::{SetupPlan, plan_install};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -9,6 +13,7 @@ pub use boxcraft_host::{
     check_vm_creation, compatibility, devices,
 };
 pub use boxcraft_io::catalog;
+pub use boxcraft_io::guided;
 pub use boxcraft_io::{Appliance, inspect};
 use boxcraft_model::Library;
 pub use boxcraft_model::{Architecture, Definition, Firmware, Machine, MachineId, Network};
@@ -19,6 +24,8 @@ pub enum Error {
     Storage(#[from] boxcraft_io::Error),
     #[error("No machine with ID {0}. Reload to see current definitions.")]
     Missing(MachineId),
+    #[error("{0}")]
+    ManagedDisk(String),
 }
 
 pub struct Manager {
@@ -53,13 +60,14 @@ impl Manager {
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
         let id = MachineId::new_v4();
         let mut next = self.library.clone();
-        next.machines.push(Machine { id, config });
+        next.machines.push(Machine { id, config, disk: None });
         self.commit(next)?;
         Ok(id)
     }
 
     pub fn update(&mut self, id: MachineId, config: Definition) -> Result<(), Error> {
         let mut next = self.library.clone();
+        let _lease = self.edit_guard(id)?;
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
         machine.config = config;
         self.commit(next)
@@ -71,7 +79,7 @@ impl Manager {
     }
 
     pub fn remove(&mut self, id: MachineId) -> Result<(), Error> {
-        self.get(id)?;
+        let _lease = self.edit_guard(id)?;
         let mut next = self.library.clone();
         next.machines.retain(|m| m.id != id);
         self.commit(next)

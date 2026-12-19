@@ -5,30 +5,70 @@ use std::process::{Child, ExitStatus};
 use super::Passthrough;
 use boxcraft_model::{Architecture, Definition, Firmware};
 
-pub struct LiveSession(pub(crate) Child, pub(crate) Option<super::Console>);
+pub struct LiveSession {
+    pub(crate) process: Process,
+    pub(crate) console: Option<super::Console>,
+}
+
+pub(crate) enum Process {
+    Local(Child),
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Managed(super::managed::Instance),
+}
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
-        if self.1.is_some() && self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+        match &mut self.process {
+            Process::Local(child) if self.console.is_some() => {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    return;
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            _ => {}
         }
     }
 }
 
 impl LiveSession {
+    pub(crate) fn local(child: Child, console: Option<super::Console>) -> Self {
+        Self { process: Process::Local(child), console }
+    }
+    pub fn persistent(&self) -> bool {
+        !matches!(self.process, Process::Local(_))
+    }
+    pub fn installing(&self) -> bool {
+        match &self.process {
+            Process::Local(_) => false,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Process::Managed(runtime) => runtime.guided,
+        }
+    }
     pub fn console(&self) -> Option<&super::Console> {
-        self.1.as_ref()
+        self.console.as_ref()
     }
     pub fn force_stop(&mut self) -> std::io::Result<()> {
-        self.0.kill()
+        match &mut self.process {
+            Process::Local(child) => child.kill(),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Process::Managed(runtime) => runtime.quit(),
+        }
     }
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.0.try_wait()
+        match &mut self.process {
+            Process::Local(child) => child.try_wait(),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Process::Managed(runtime) => runtime.try_wait(),
+        }
     }
-
     pub fn wait(mut self) -> std::io::Result<ExitStatus> {
-        self.0.wait()
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 
@@ -103,7 +143,7 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .map(|child| LiveSession(child, None))
+        .map(|child| LiveSession::local(child, None))
         .map_err(|e| format!("Cannot open the native VM console ({e})"))
 }
 
@@ -146,15 +186,7 @@ fn launch(
                 .arg(format!("if=pflash,format=raw,unit=1,snapshot=on,file={vars}"));
         }
     }
-    if let Some(usb) = &devices.usb {
-        let parts: Vec<_> = usb.split(':').collect();
-        let [bus, addr, vendor, product] = parts[..] else { return Err("Invalid USB selection".into()) };
-        cmd.args(["-device", "qemu-xhci,id=usb", "-device"])
-            .arg(format!("usb-host,bus=usb.0,hostbus={bus},hostaddr={addr},vendorid=0x{vendor},productid=0x{product}"));
-    }
-    if let Some(pci) = &devices.gpu {
-        cmd.arg("-device").arg(format!("vfio-pci,host={pci}"));
-    }
+    add_devices(&mut cmd, devices)?;
     if embedded {
         if config.architecture.resolved() != Architecture::X86 {
             cmd.args(["-device", "qemu-xhci,id=pointer", "-device", "usb-tablet,bus=pointer.0"]);
@@ -162,7 +194,7 @@ fn launch(
         return super::console::qemu::launch(cmd).map_err(|e| format!("Cannot start embedded QEMU ({e})"));
     }
     cmd.spawn()
-        .map(|child| LiveSession(child, None))
+        .map(|child| LiveSession::local(child, None))
         .map_err(|e| format!("Cannot start QEMU. Install qemu-system-x86_64 and GTK ({e})"))
 }
 
@@ -225,4 +257,18 @@ fn firmware_and_architecture_match_the_linux_guest() {
     assert_eq!(compatibility(&config), Ok(Firmware::Uefi));
     config.architecture = Architecture::Aarch64;
     assert!(compatibility(&config).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn add_devices(cmd: &mut std::process::Command, devices: &Passthrough) -> Result<(), String> {
+    if let Some(usb) = &devices.usb {
+        let parts: Vec<_> = usb.split(':').collect();
+        let [bus, addr, vendor, product] = parts[..] else { return Err("Invalid USB selection".into()) };
+        cmd.args(["-device", "qemu-xhci,id=usb", "-device"])
+            .arg(format!("usb-host,bus=usb.0,hostbus={bus},hostaddr={addr},vendorid=0x{vendor},productid=0x{product}"));
+    }
+    if let Some(pci) = &devices.gpu {
+        cmd.arg("-device").arg(format!("vfio-pci,host={pci}"));
+    }
+    Ok(())
 }

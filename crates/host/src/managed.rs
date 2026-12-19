@@ -1,0 +1,334 @@
+//! Reconnectable Linux guests. QEMU owns the write lock, two private QMP sockets
+//! and a display socket. A process ID is never sufficient authority to send control.
+use crate::{
+    Control, Host, LiveSession, Notice, Passthrough, Status,
+    console::qemu,
+    live::{Process, add_devices},
+};
+use boxcraft_model::{Architecture, Definition, MachineId, Network};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::ExitStatusExt},
+    },
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    time::Duration,
+};
+
+pub struct Setup<'a> {
+    pub kernel: &'a Path,
+    pub initrd: &'a Path,
+    pub seed: &'a Path,
+}
+pub struct Boot<'a> {
+    pub id: MachineId,
+    pub config: &'a Definition,
+    pub dir: &'a Path,
+    pub image: &'a Path,
+    pub efi: Option<&'a (PathBuf, PathBuf)>,
+    pub devices: &'a Passthrough,
+    pub optical: Option<&'a Path>,
+    pub setup: Option<Setup<'a>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Instance {
+    #[serde(skip)]
+    dir: PathBuf,
+    token: MachineId,
+    id: MachineId,
+    pub guided: bool,
+    pub optical: bool,
+}
+
+fn text(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+fn regular(path: &Path) -> io::Result<()> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::Error::other("Expected a regular file"));
+    }
+    Ok(())
+}
+
+fn lock(dir: &Path, name: &str) -> Result<File, String> {
+    let file = File::options().write(true).create(true).truncate(false).open(dir.join(name)).map_err(text)?;
+    file.try_lock().map_err(|_| "Another client is using this console or control channel".to_owned())?;
+    Ok(file)
+}
+
+// Open relative to a directory fd so long library paths don't exceed sockaddr_un.
+fn socket(dir: &Path, name: &str) -> io::Result<UnixStream> {
+    let base = File::open(dir)?;
+    let stream = UnixStream::connect(format!("/proc/self/fd/{}/{name}", base.as_raw_fd()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    Ok(stream)
+}
+
+// Closing just the cloned writer leaves the monitor occupied by the blocking reader.
+struct Writer(UnixStream);
+impl Write for Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+type Monitor = BufReader<UnixStream>;
+
+fn read_message(reader: &mut Monitor) -> io::Result<Value> {
+    let mut bytes = Vec::new();
+    reader.take(1024 * 1024).read_until(b'\n', &mut bytes)?;
+    if !bytes.ends_with(b"\n") {
+        return Err(io::Error::other("Incomplete QMP response"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn request(reader: &mut Monitor, name: &str) -> io::Result<Value> {
+    writeln!(reader.get_mut(), "{}", json!({"execute":name}))?;
+    loop {
+        let msg = read_message(reader)?;
+        if let Some(err) = msg["error"]["desc"].as_str() {
+            return Err(io::Error::other(err.to_owned()));
+        }
+        if let Some(value) = msg.get("return") {
+            return Ok(value.clone());
+        }
+    }
+}
+
+impl Instance {
+    pub fn load(dir: &Path, id: MachineId) -> Result<Self, String> {
+        let path = dir.join("runtime.json");
+        regular(&path).map_err(|_| "No managed session found")?;
+        let mut run: Self = serde_json::from_reader(File::open(path).map_err(text)?.take(4096)).map_err(text)?;
+        if run.id != id {
+            return Err("The session belongs to a different machine".into());
+        }
+        run.dir = dir.to_path_buf();
+        Ok(run)
+    }
+    pub fn installed(&self) -> bool {
+        let marker = self.dir.join("install.log");
+        if regular(&marker).is_err() {
+            return false;
+        }
+        let Ok(log) = File::open(marker) else { return false };
+        let mut data = Vec::new();
+        log.take(65536).read_to_end(&mut data).is_ok()
+            && data.split(|b| *b == b'\n').any(|line| line.trim_ascii() == b"BOXCRAFT_INSTALLED")
+    }
+    fn name(&self) -> String {
+        format!("BoxCraft-{}", self.token)
+    }
+    pub fn running(&self) -> bool {
+        let pid = self.dir.join("qemu.pid");
+        if regular(&pid).is_err() {
+            return false;
+        }
+        let Some(pid) = fs::read_to_string(pid).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
+        let Ok(args) = fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+        let name = self.name();
+        args.split(|b| *b == 0).any(|s| s == name.as_bytes())
+    }
+    pub fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
+        if self.running() { Ok(None) } else { Ok(Some(ExitStatus::from_raw(0))) }
+    }
+    fn monitor(&self, channel: &str) -> io::Result<Monitor> {
+        if !self.running() {
+            return Err(io::Error::other("Machine is not running"));
+        }
+        let mut reader = BufReader::new(socket(&self.dir, channel)?);
+        if read_message(&mut reader)?.get("QMP").is_none() {
+            return Err(io::Error::other("No QMP greeting"));
+        }
+        request(&mut reader, "qmp_capabilities")?;
+        if request(&mut reader, "query-name")?["name"] != self.name() {
+            return Err(io::Error::other("QEMU session identity mismatch"));
+        }
+        Ok(reader)
+    }
+    pub fn control(&self, action: Control) -> Result<(), String> {
+        let _lock = lock(&self.dir, "command.lock")?;
+        let mut stream = self.monitor("commands").map_err(text)?;
+        request(
+            &mut stream,
+            match action {
+                Control::Pause => "stop",
+                Control::Resume => "cont",
+                Control::Shutdown => "system_powerdown",
+                Control::Reset => "system_reset",
+                Control::PowerOff => "quit",
+                _ => return Err("Use the console to send guest input".into()),
+            },
+        )
+        .map_err(text)?;
+        Ok(())
+    }
+    pub fn state(&self) -> Result<String, String> {
+        if !self.running() {
+            return Ok("off".into());
+        }
+        let _lock = lock(&self.dir, "command.lock")?;
+        let mut stream = self.monitor("commands").map_err(text)?;
+        let state = request(&mut stream, "query-status").map_err(text)?;
+        Ok(state["status"].as_str().unwrap_or("unknown").into())
+    }
+    pub fn quit(&self) -> io::Result<()> {
+        self.control(Control::PowerOff).map_err(io::Error::other)
+    }
+    pub fn attach(self) -> Result<LiveSession, String> {
+        let guard = lock(&self.dir, "console.lock")?;
+        let mut stream = self.monitor("monitor").map_err(text)?;
+        let status = request(&mut stream, "query-status").map_err(text)?;
+        let notice = match status["status"].as_str() {
+            Some("running") => Notice::Running,
+            Some("paused") => Notice::Paused,
+            Some("io-error") => Notice::Error("Guest stopped after an I/O error. Check disk space.".into()),
+            _ => Notice::Message(format!("Guest state {}", status["status"])),
+        };
+        stream.get_ref().set_read_timeout(None).map_err(text)?;
+        let writer = stream.get_ref().try_clone().map_err(text)?;
+        let display = socket(&self.dir, "display").map_err(text)?;
+        let console = qemu::attach(Writer(writer), stream, move || Ok(display), guard, Some(notice));
+        Ok(LiveSession { process: Process::Managed(self), console: Some(console) })
+    }
+}
+
+pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
+    cfg.validate().map_err(text)?;
+    crate::compatibility(cfg)?;
+    if !guided && !matches!(cfg.network, Network::Disconnected | Network::Nat) {
+        return Err("Choose Disconnected or NAT before starting a disk guest".into());
+    }
+    match Host::probe().status {
+        Status::Available { max_vcpus, .. } if usize::from(cfg.cpus) <= max_vcpus => Ok(()),
+        Status::Available { max_vcpus, .. } => Err(format!("KVM allows up to {max_vcpus} virtual CPUs")),
+        Status::Unavailable { reason } => Err(reason),
+        _ => Err("KVM unavailable".into()),
+    }
+}
+
+fn optical(cmd: &mut Command, path: &Path, index: u8) -> Result<(), String> {
+    let file = path.canonicalize().map_err(text)?;
+    regular(&file).map_err(text)?;
+    if !file.extension().is_some_and(|s| s.eq_ignore_ascii_case("iso")) {
+        return Err("Choose an ISO image".into());
+    }
+    let name = file.to_str().ok_or("Use UTF-8 paths")?.replace(',', ",,");
+    cmd.arg("-drive").arg(format!("if=ide,index={index},media=cdrom,readonly=on,format=raw,file={name}"));
+    Ok(())
+}
+
+pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
+    let cfg = plan.config;
+    preflight(cfg, plan.setup.is_some())?;
+    if Instance::load(plan.dir, plan.id).is_ok_and(|run| run.running()) {
+        return Err("This machine is already running. Reconnect to its console.".into());
+    }
+    let run = Instance {
+        dir: plan.dir.into(),
+        token: MachineId::new_v4(),
+        id: plan.id,
+        guided: plan.setup.is_some(),
+        optical: plan.optical.is_some(),
+    };
+    let mut cmd = Command::new("qemu-system-x86_64");
+    let legacy = cfg.architecture.resolved() == Architecture::X86;
+    cmd.current_dir(plan.dir)
+        .args(["-no-user-config", "-nodefaults", "-daemonize", "-pidfile"])
+        .arg(plan.dir.join("qemu.pid"))
+        .args([
+            "-name",
+            &run.name(),
+            "-uuid",
+            &plan.id.to_string(),
+            "-accel",
+            "kvm",
+            "-machine",
+            if legacy { "pc" } else { "q35" },
+            "-cpu",
+            if legacy { "host,-lm" } else { "host" },
+            "-smp",
+            &cfg.cpus.to_string(),
+            "-m",
+            &format!("{}M", cfg.memory_mib),
+            "-display",
+            "none",
+            "-device",
+            "VGA",
+            "-qmp",
+            "unix:monitor,server=on,wait=off",
+            "-qmp",
+            "unix:commands,server=on,wait=off",
+            "-vnc",
+            "unix:display",
+            "-boot",
+            if plan.optical.is_some() { "order=c,once=d,menu=on" } else { "order=c,menu=on" },
+        ])
+        .arg("-blockdev")
+        .arg(
+            json!({"driver":"qcow2","node-name":"system","backing":null,
+            "file":{"driver":"file","filename":plan.image.to_str().ok_or("Use UTF-8 disk paths")?,"locking":"on"}})
+            .to_string(),
+        )
+        .args(["-device", "ide-hd,bus=ide.0,unit=0,drive=system"]);
+    if !legacy {
+        cmd.args(["-device", "qemu-xhci,id=pointer", "-device", "usb-tablet,bus=pointer.0"]);
+    }
+    if let Some((code, vars)) = plan.efi {
+        for (n, file, mode) in [(0, code, "on"), (1, vars, "off")] {
+            cmd.arg("-drive").arg(format!(
+                "if=pflash,unit={n},format=raw,readonly={mode},file={}",
+                file.to_str().ok_or("Use UTF-8 paths")?.replace(',', ",,")
+            ));
+        }
+    }
+    if let Some(path) = plan.optical {
+        optical(&mut cmd, path, 2)?;
+    }
+    if !run.guided && cfg.network == Network::Nat {
+        let b = run.id.as_bytes();
+        cmd.arg("-nic").arg(format!("user,model=e1000,mac=52:54:00:{:02x}:{:02x}:{:02x}", b[13], b[14], b[15]));
+    } else {
+        cmd.args(["-nic", "none"]);
+    }
+    if let Some(setup) = plan.setup {
+        optical(&mut cmd, setup.seed, 3)?;
+        cmd.arg("-kernel").arg(setup.kernel).arg("-initrd").arg(setup.initrd).args([
+            "-append",
+            "autoinstall console=tty0 ---",
+            "-serial",
+            "file:install.log",
+            "-no-reboot",
+        ]);
+    } else if !plan.devices.is_empty() {
+        plan.devices.validate(&crate::devices())?;
+        add_devices(&mut cmd, plan.devices)?;
+    }
+    let _guard = lock(plan.dir, "startup.lock")?;
+    let mut file = tempfile::NamedTempFile::new_in(plan.dir).map_err(text)?;
+    serde_json::to_writer(file.as_file_mut(), &run).map_err(text)?;
+    file.as_file().sync_all().map_err(text)?;
+    file.persist(plan.dir.join("runtime.json")).map_err(text)?;
+    let output = cmd.stdin(Stdio::null()).output().map_err(|e| format!("Cannot start QEMU ({e})"))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("QEMU startup failed. {}", error.trim().chars().take(550).collect::<String>()));
+    }
+    run.attach().map_err(|err| format!("Guest launched. Reconnect to the console. {err}"))
+}

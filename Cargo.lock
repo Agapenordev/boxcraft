@@ -611,8 +611,10 @@ dependencies = [
  "boxcraft-engine",
  "clap",
  "craft-jsonrpc",
+ "craft-png",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -648,12 +650,14 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "directories",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -677,6 +681,7 @@ dependencies = [
  "craft-ui",
  "eframe",
  "egui",
+ "zeroize",
 ]
 
 [[package]]

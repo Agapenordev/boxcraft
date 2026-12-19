@@ -4,7 +4,28 @@ mod rpc;
 use boxcraft_engine::{
     Architecture, Definition, Firmware, Host, MachineId, Manager, Network, check_vm_creation, inspect, plan_install,
 };
-use clap::{Args, Parser, Subcommand};
+use boxcraft_engine::{Control, SnapshotAction};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::io::{IsTerminal, Read};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Power {
+    Pause,
+    Resume,
+    Shutdown,
+    Reset,
+    Off,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Snapshot {
+    List,
+    Create,
+    Restore,
+    Delete,
+}
+
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -36,6 +57,54 @@ enum Command {
         usb: Option<String>,
         #[arg(long)]
         gpu: Option<String>,
+    },
+    /// Allocate a new sparse disk. Optionally recover a previously interrupted allocation.
+    Disk {
+        id: MachineId,
+        #[arg(long)]
+        recover: bool,
+    },
+    /// Start in the background. Optionally boot a manual installer once with the writable disk attached.
+    Start {
+        id: MachineId,
+        #[arg(long)]
+        installer: Option<PathBuf>,
+        #[arg(long)]
+        usb: Option<String>,
+        #[arg(long)]
+        gpu: Option<String>,
+    },
+    /// Install the catalog Ubuntu Server image unattended onto a new disk. Read one password line from a pipe.
+    Install {
+        id: MachineId,
+        iso: PathBuf,
+        #[arg(long)]
+        user: String,
+        #[arg(long)]
+        hostname: String,
+        #[arg(long, required = true)]
+        password_stdin: bool,
+    },
+    /// Query the persistent session and last installer state.
+    Status { id: MachineId },
+    /// Send a power command to a disk guest. Off and reset require --confirm.
+    Power {
+        id: MachineId,
+        action: Power,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Make an independent, powered-off copy of a disk guest without snapshot history.
+    Clone { id: MachineId, name: String },
+    /// Save a guest PNG. Close or detach any other console client first.
+    Capture { id: MachineId, file: PathBuf },
+    /// Work with offline BIOS disk snapshots. Restore and delete require --confirm.
+    Snapshot {
+        id: MachineId,
+        action: Snapshot,
+        name: Option<String>,
+        #[arg(long)]
+        confirm: bool,
     },
     /// List Linux USB and display devices and reasons for blocked assignments.
     Devices,
@@ -117,6 +186,96 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Catalog => json!(boxcraft_engine::catalog::IMAGES),
         Command::Download { id, directory } => {
             json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
+        }
+        Command::Disk { id, recover } => {
+            let mut manager = open()?;
+            let disk = if recover { manager.recover_disk(id)? } else { manager.allocate_disk(id)? };
+            json!({"disk":disk,"directory":manager.disk_dir(id)?})
+        }
+        Command::Start { id, installer, usb, gpu } => {
+            let manager = open()?;
+            let _session = manager.start(id, installer.as_deref(), &boxcraft_engine::Passthrough { usb, gpu })?;
+            json!({"id":id,"state":manager.machine_state(id)?,"boot":if installer.is_some(){"installer"}else{"disk"}})
+        }
+        Command::Install { id, iso, user, hostname, password_stdin } => {
+            let mut manager = open()?;
+            if !password_stdin || std::io::stdin().is_terminal() {
+                return Err("Supply one password line through a pipe with --password-stdin".into());
+            }
+            let mut password = Zeroizing::new(String::new());
+            std::io::stdin().lock().take(131).read_to_string(&mut password)?;
+            let mut last = String::new();
+            let _session =
+                manager.install(id, &iso, &user, &hostname, password.trim_end_matches(['\r', '\n']), &mut |phase| {
+                    if phase != last {
+                        eprintln!("{phase}");
+                        last = phase.to_owned()
+                    }
+                    true
+                })?;
+            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id)})
+        }
+        Command::Status { id } => {
+            let manager = open()?;
+            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"disk":manager.get(id)?.disk})
+        }
+        Command::Power { id, action, confirm } => {
+            let control = match action {
+                Power::Pause => Control::Pause,
+                Power::Resume => Control::Resume,
+                Power::Shutdown => Control::Shutdown,
+                Power::Off if confirm => Control::PowerOff,
+                Power::Reset if confirm => Control::Reset,
+                _ => return Err("Unsaved changes may be lost. Add --confirm to continue.".into()),
+            };
+            open()?.control(id, control)?;
+            json!({"id":id,"requested":format!("{control:?}")})
+        }
+        Command::Clone { id, name } => {
+            let mut manager = open()?;
+            let copy = manager.clone_machine(id, name)?;
+            json!(manager.get(copy)?)
+        }
+        Command::Capture { id, file } => {
+            let session = open()?.reconnect(id)?;
+            let console = session.console().ok_or("Missing display")?;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            let frame = loop {
+                if let Some(f) = console.frame() {
+                    break f;
+                }
+                if let Some(boxcraft_engine::Notice::Error(reason)) = console.next_event() {
+                    return Err(reason.into());
+                }
+                if std::time::Instant::now() > until {
+                    return Err("Timed out waiting for display".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            };
+            let dest = std::fs::File::create_new(&file)?;
+            craft_png::write_8bit(
+                dest,
+                frame.width as u32,
+                frame.height as u32,
+                craft_png::Layout::Rgba,
+                &frame.pixels,
+            )?;
+            json!({"file":file,"width":frame.width,"height":frame.height})
+        }
+        Command::Snapshot { id, action, name, confirm } => {
+            let manager = open()?;
+            if !matches!(action, Snapshot::List) {
+                let op = match action {
+                    Snapshot::Create => SnapshotAction::Create,
+                    Snapshot::Restore if confirm => SnapshotAction::Restore,
+                    Snapshot::Delete if confirm => SnapshotAction::Delete,
+                    _ => return Err("This operation discards data. Add --confirm to continue.".into()),
+                };
+                manager.snapshot(id, name.as_deref().ok_or("Enter a snapshot name")?, op)?;
+            } else if name.is_some() {
+                return Err("List does not take a snapshot name".into());
+            }
+            json!({"snapshots":manager.snapshots(id)?})
         }
         Command::Devices => json!(boxcraft_engine::devices()),
         Command::Live { id, iso, usb, gpu } => {

@@ -28,7 +28,7 @@ pub struct Image {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type Progress<'a> = dyn FnMut(&'static str, u64, u64) -> bool + 'a;
 
-fn transfer(
+pub(crate) fn transfer(
     mut source: impl Read,
     mut target: impl Write,
     size: u64,

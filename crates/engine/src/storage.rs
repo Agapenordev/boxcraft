@@ -1,0 +1,82 @@
+//! Explicit permanent allocation. Live ISO sessions never call this module.
+use super::{Disk, DiskLease, Error, MachineId, Manager, SnapshotAction, compatibility};
+use boxcraft_io::storage;
+use std::path::PathBuf;
+
+impl Manager {
+    pub fn disk_dir(&self, id: MachineId) -> Result<PathBuf, String> {
+        self.get(id).map_err(|e| e.to_string())?;
+        storage::directory(&self.path, id).map_err(|e| e.to_string())
+    }
+
+    /// Copy the current disk contents. Snapshots and runtime identity stay with the source.
+    pub fn clone_machine(&mut self, id: MachineId, name: String) -> Result<MachineId, String> {
+        let source = self.lease(id)?;
+        let mut machine = self.get(id).map_err(|e| e.to_string())?.clone();
+        let new_id = MachineId::new_v4();
+        machine.id = new_id;
+        machine.config.name = name;
+        machine.disk = Some(Disk { id: MachineId::new_v4(), ..source.disk.clone() });
+        let mut next = self.library.clone();
+        next.machines.push(machine);
+        storage::copy_disk(&self.path, &self.library, &next, new_id, &source).map_err(|e| e.to_string())?;
+        self.library = next;
+        Ok(new_id)
+    }
+
+    pub fn allocate_disk(&mut self, id: MachineId) -> Result<Disk, String> {
+        self.attach_disk(id, false)
+    }
+
+    /// Complete a pending commit, never used as a fallback during installation.
+    pub fn recover_disk(&mut self, id: MachineId) -> Result<Disk, String> {
+        self.attach_disk(id, true)
+    }
+
+    fn attach_disk(&mut self, id: MachineId, recover: bool) -> Result<Disk, String> {
+        let mut next = self.library.clone();
+        let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::Missing(id).to_string())?;
+        if machine.disk.is_some() {
+            return Err("This machine already has a disk".into());
+        }
+        let cfg = &mut machine.config;
+        cfg.firmware = compatibility(cfg)?;
+        cfg.architecture = cfg.architecture.resolved();
+        let planned =
+            Disk { id: MachineId::new_v4(), gib: cfg.disk_gib, firmware: cfg.firmware, architecture: cfg.architecture };
+        let pending = recover.then(|| storage::lease(&self.path, machine)).transpose().map_err(|e| e.to_string())?;
+        let disk = pending.as_ref().map_or(planned, |p| p.disk.clone());
+        machine.disk = Some(disk.clone());
+        if recover {
+            self.commit(next).map_err(|e| e.to_string())?;
+        } else {
+            storage::allocate(&self.path, &self.library, &next, id).map_err(|e| e.to_string())?;
+            self.library = next;
+        }
+        Ok(disk)
+    }
+
+    pub fn lease(&self, id: MachineId) -> Result<DiskLease, String> {
+        let machine = self.get(id).map_err(|e| e.to_string())?;
+        if machine.disk.is_none() {
+            return Err("No disk is attached".into());
+        }
+        let lease = storage::lease(&self.path, machine).map_err(|e| e.to_string())?;
+        if boxcraft_io::load(&self.path).map_err(|e| e.to_string())? != self.library {
+            return Err(boxcraft_io::Error::Conflict.to_string());
+        }
+        Ok(lease)
+    }
+
+    pub(super) fn edit_guard(&self, id: MachineId) -> Result<Option<DiskLease>, Error> {
+        self.get(id)?.disk.as_ref().map(|_| self.lease(id).map_err(Error::ManagedDisk)).transpose()
+    }
+
+    pub fn snapshots(&self, id: MachineId) -> Result<Vec<String>, String> {
+        self.lease(id)?.snapshots().map_err(|e| e.to_string())
+    }
+
+    pub fn snapshot(&self, id: MachineId, name: &str, action: SnapshotAction) -> Result<(), String> {
+        self.lease(id)?.snapshot(name, action).map_err(|e| e.to_string())
+    }
+}

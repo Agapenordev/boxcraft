@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+zeroize = "1.9"
 boxcraft-model.workspace = true
 craft-atomic.workspace = true
 craft-tar.workspace = true
@@ -23,3 +24,6 @@ craft-zip.workspace = true
 sha2.workspace = true
 ureq.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }

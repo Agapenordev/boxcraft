@@ -100,3 +100,6 @@ mod platform {
         Err(format!("VM creation check is unavailable on {OS}"))
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod managed;

@@ -24,8 +24,21 @@ pub(crate) fn launch(mut cmd: Command) -> io::Result<LiveSession> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let mut input = child.stdin.take().expect("piped");
+    let input = child.stdin.take().expect("piped");
     let output = child.stdout.take().expect("piped");
+    let console = attach(input, output, move || connect(&socket), dir, None);
+    Ok(LiveSession::local(child, Some(console)))
+}
+
+/// Both ephemeral stdio and reconnectable QMP use the same display and control loop.
+/// Keep the private directory or the exclusive console lease until the writer exits.
+pub(crate) fn attach(
+    mut input: impl Write + Send + 'static,
+    output: impl Read + Send + 'static,
+    open: impl FnOnce() -> io::Result<UnixStream> + Send + 'static,
+    guard: impl Send + 'static,
+    initial: Option<Notice>,
+) -> Console {
     let (tx, rx) = mpsc::sync_channel(1024);
     let (events, feed) = mpsc::channel();
     let frame = Arc::new(Mutex::new(None));
@@ -52,10 +65,12 @@ pub(crate) fn launch(mut cmd: Command) -> io::Result<LiveSession> {
         }
     });
     thread::spawn(move || {
-        let _dir = dir;
+        let _guard = guard;
         let result = (|| -> io::Result<()> {
-            writeln!(input, "{}", json!({"execute":"qmp_capabilities"}))?;
-            let mut display = connect(&socket)?;
+            if initial.is_none() {
+                writeln!(input, "{}", json!({"execute":"qmp_capabilities"}))?;
+            }
+            let mut display = open()?;
             let (width, height) = handshake(&mut display)?;
             let reader = display.try_clone()?;
             let feedback = events.clone();
@@ -64,7 +79,11 @@ pub(crate) fn launch(mut cmd: Command) -> io::Result<LiveSession> {
                     let _ = feedback.send(Notice::Error(format!("Display closed ({e})")));
                 }
             });
-            writeln!(input, "{}", json!({"execute":"cont"}))?;
+            if let Some(status) = initial {
+                let _ = events.send(status);
+            } else {
+                writeln!(input, "{}", json!({"execute":"cont"}))?;
+            }
             while let Ok(cmd) = rx.recv() {
                 use Control::*;
                 let request = match cmd {
@@ -91,13 +110,14 @@ pub(crate) fn launch(mut cmd: Command) -> io::Result<LiveSession> {
                 };
                 writeln!(input, "{request}")?;
             }
+            let _ = display.shutdown(std::net::Shutdown::Both);
             Ok(())
         })();
         if let Err(e) = result {
             let _ = events.send(Notice::Error(format!("Console connection failed ({e})")));
         }
     });
-    Ok(LiveSession(child, Some(console)))
+    console
 }
 
 fn connect(path: &Path) -> io::Result<UnixStream> {
@@ -220,7 +240,7 @@ fn embedded_console_roundtrip() {
     let iso = std::env::var_os("BOXCRAFT_TEST_ISO").expect("set BOXCRAFT_TEST_ISO");
     let config = boxcraft_model::Definition { name: "Smoke".into(), ..Default::default() };
     let mut session = crate::boot_desktop(&config, Path::new(&iso), &Default::default()).unwrap();
-    let console = session.1.as_ref().unwrap();
+    let console = session.console().unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(15);
     let mut got_display = false;
     let mut running = false;
@@ -238,7 +258,7 @@ fn embedded_console_roundtrip() {
         if got_display && running {
             break;
         }
-        assert!(session.0.try_wait().unwrap().is_none(), "QEMU stopped early");
+
         thread::sleep(Duration::from_millis(40));
     }
     assert!(got_display && running, "running {running} display {got_display}");

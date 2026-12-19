@@ -1,3 +1,4 @@
+mod storage;
 use boxcraft_engine::{Definition, Manager, plan_install};
 use std::fs;
 
@@ -42,7 +43,7 @@ fn damaged_or_newer_inventory_is_preserved() {
     let path = dir.path().join("library.json");
     let mut desktop = Manager::open(Some(path.clone())).unwrap();
     for contents in [
-        r#"{"version":2,"library":{"machines":[]}}"#,
+        r#"{"version":3,"library":{"machines":[]}}"#,
         "broken",
         r#"{"version":1,"library":{"machines":[],"unknown":1}}"#,
     ] {

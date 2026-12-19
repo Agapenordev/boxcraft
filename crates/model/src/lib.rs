@@ -1,4 +1,4 @@
-//! Host-independent VM intent. Definitions never imply allocated resources.
+//! Host-independent VM intent and explicit managed disk identities.
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,10 @@ pub enum Invalid {
     Disk,
     #[error("A machine with this name already exists")]
     Duplicate,
+    #[error("Missing, duplicate or invalid managed disk identity")]
+    DiskIdentity,
+    #[error("An attached disk fixes capacity, architecture and firmware")]
+    DiskProfile,
     #[error("Missing or duplicate machine ID")]
     Identity,
     #[error("The library already contains 1024 machines")]
@@ -146,9 +150,41 @@ impl Definition {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Disk {
+    pub id: MachineId,
+    pub gib: u32,
+    pub architecture: Architecture,
+    pub firmware: Firmware,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Machine {
     pub id: MachineId,
     pub config: Definition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<Disk>,
+}
+
+impl Machine {
+    /// A disk keeps its boot profile even when the library is opened on another host.
+    pub fn validate_disk(&self) -> Result<(), Invalid> {
+        let Some(disk) = &self.disk else { return Ok(()) };
+        if disk.id.is_nil() {
+            return Err(Invalid::DiskIdentity);
+        }
+        if self.config.disk_gib != disk.gib
+            || self.config.architecture != disk.architecture
+            || self.config.firmware != disk.firmware
+            || !matches!(
+                (disk.architecture, disk.firmware),
+                (Architecture::X86, Firmware::Bios) | (Architecture::X86_64, Firmware::Bios | Firmware::Uefi)
+            )
+        {
+            return Err(Invalid::DiskProfile);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -164,8 +200,13 @@ impl Library {
         }
         let mut names = HashSet::new();
         let mut ids = HashSet::new();
+        let mut disks = HashSet::new();
         for machine in &self.machines {
             machine.config.validate()?;
+            machine.validate_disk()?;
+            if machine.disk.as_ref().is_some_and(|d| !disks.insert(d.id)) {
+                return Err(Invalid::DiskIdentity);
+            }
             if machine.id.is_nil() || !ids.insert(machine.id) {
                 return Err(Invalid::Identity);
             }

@@ -18,3 +18,4 @@ craft-behavior.workspace = true
 craft-theme.workspace = true
 craft-dialogs.workspace = true
 eframe.workspace = true
+zeroize = "1.9"

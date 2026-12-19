@@ -234,6 +234,7 @@ mod tests {
             config: Definition { name: guest.into(), guest: guest.into(), cpus, ..Definition::default() },
             source: "ISO filename",
             volume: None,
+            boot: None,
             architecture: None,
             guidance: "",
         };

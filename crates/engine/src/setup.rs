@@ -8,6 +8,7 @@ pub struct SetupPlan {
     pub config: Definition,
     pub volume: Option<String>,
     pub source: &'static str,
+    pub boot: Option<crate::guided::BootModes>,
     pub architecture: Option<&'static str>,
     pub guidance: &'static str,
 }
@@ -56,6 +57,7 @@ fn architecture(hint: &str) -> Option<&'static str> {
 
 pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
     let volume = boxcraft_io::volume_id(path)?;
+    let boot = crate::guided::boot_modes(path);
     let filename = path.file_stem().unwrap_or_default().to_string_lossy();
     let (preset, source) = if let Some(preset) = volume.as_deref().and_then(profile) {
         (Some(preset), "ISO volume label")
@@ -95,5 +97,5 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         architecture: architecture.and_then(|a| a.parse().ok()).unwrap_or_default(),
         ..defaults
     };
-    Ok(SetupPlan { config, volume, source, architecture, guidance })
+    Ok(SetupPlan { config, volume, source, architecture, boot, guidance })
 }
