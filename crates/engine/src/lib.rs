@@ -15,6 +15,7 @@ pub use boxcraft_host::{
 };
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;
+pub use boxcraft_io::osinfo;
 pub use boxcraft_io::{Appliance, inspect};
 use boxcraft_model::Library;
 pub use boxcraft_model::{Architecture, Definition, Firmware, Machine, MachineId, Network};

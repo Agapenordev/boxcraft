@@ -36,6 +36,7 @@ const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_6
 enum Pick {
     Installer(Option<MachineId>),
     Appliance,
+    Osinfo,
 }
 
 pub struct Desktop {
@@ -278,6 +279,9 @@ impl Desktop {
         } else if let Some(catalog) = &mut self.catalog {
             match catalog.show(ui, self.manager.path().with_file_name("Media")) {
                 Some(download::Event::Close) => self.catalog = None,
+                Some(download::Event::BrowseOsinfo) => {
+                    self.dialogs.ask(FileDialog::folder().title("Choose the extracted osinfo-db folder"), Pick::Osinfo);
+                }
                 Some(download::Event::Use(path)) => {
                     self.catalog = None;
                     if self.editor.is_none() {
@@ -369,6 +373,11 @@ impl ShellApp for Desktop {
                         match pick {
                             Pick::Installer(id) => self.attach(id, path),
                             Pick::Appliance => self.preview_appliance(path),
+                            Pick::Osinfo => {
+                                if let Some(catalog) = &mut self.catalog {
+                                    catalog.browse_osinfo(path, ctx.clone());
+                                }
+                            }
                         }
                     }
                 }

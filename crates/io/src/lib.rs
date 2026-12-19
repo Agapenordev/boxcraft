@@ -2,6 +2,7 @@
 mod appliance;
 pub mod catalog;
 pub mod guided;
+pub mod osinfo;
 pub mod storage;
 
 use std::fs::{self, File};

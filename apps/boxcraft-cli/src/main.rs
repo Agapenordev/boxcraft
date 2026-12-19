@@ -150,7 +150,11 @@ enum Command {
     /// List Linux USB and display devices and reasons for blocked assignments.
     Devices,
     /// List pinned images without contacting the network.
-    Catalog,
+    Catalog {
+        /// Browse unverified HTTPS references from an unpacked osinfo-db directory.
+        #[arg(long)]
+        osinfo_dir: Option<PathBuf>,
+    },
     /// Download or verify catalog media without booting it.
     Download { id: String, directory: PathBuf },
     /// List machine definitions.
@@ -228,7 +232,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::Plan { iso } => json!(plan_install(&iso)?),
         Command::Inspect { path } => json!(inspect(&path)?),
-        Command::Catalog => json!(boxcraft_engine::catalog::IMAGES),
+        Command::Catalog { osinfo_dir: None } => json!(boxcraft_engine::catalog::IMAGES),
+        Command::Catalog { osinfo_dir: Some(dir) } => json!(boxcraft_engine::osinfo::browse(&dir)?),
         Command::Download { id, directory } => {
             json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
         }

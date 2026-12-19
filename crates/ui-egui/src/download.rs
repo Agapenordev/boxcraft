@@ -1,6 +1,7 @@
 //! Network and hashing work happens outside the frame loop.
 use super::*;
 use boxcraft_engine::catalog::{self, IMAGES};
+use boxcraft_engine::osinfo::{self, Reference};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -13,6 +14,10 @@ pub(super) struct Catalog {
     all: bool,
     job: Option<Job>,
     error: String,
+    osinfo: Vec<Reference>,
+    osinfo_job: Option<Receiver<Result<Vec<Reference>, String>>>,
+    osinfo_status: String,
+    osinfo_page: usize,
 }
 
 struct Job {
@@ -31,9 +36,29 @@ impl Drop for Job {
 pub(super) enum Event {
     Close,
     Use(PathBuf),
+    BrowseOsinfo,
 }
 
 impl Catalog {
+    pub(super) fn browse_osinfo(&mut self, path: PathBuf, ctx: Context) {
+        let (tx, rx) = mpsc::channel();
+        self.osinfo_job = Some(rx);
+        self.osinfo.clear();
+        self.osinfo_page = 0;
+        self.osinfo_status = "Reading local metadata…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(osinfo::browse(&path));
+            ctx.request_repaint();
+        });
+    }
+
+    fn available(&self, arch: boxcraft_engine::Architecture) -> bool {
+        self.all
+            || arch == boxcraft_engine::Architecture::Native.resolved()
+            || (arch == boxcraft_engine::Architecture::X86
+                && cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))))
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, dir: PathBuf) -> Option<Event> {
         heading(ui, "Download an operating system");
         caption(ui, "Choose an installer. BoxCraft checks its SHA-256 before suggesting a configuration.");
@@ -93,13 +118,39 @@ impl Catalog {
         if !self.error.is_empty() {
             Text::new(self.error.clone()).show(ui);
         }
+        if let Some(job) = &self.osinfo_job {
+            match job.try_recv() {
+                Ok(Ok(rows)) => {
+                    self.osinfo_status = format!("{} HTTPS references read from local metadata.", rows.len());
+                    self.osinfo = rows;
+                    self.osinfo_job = None;
+                }
+                Ok(Err(e)) => {
+                    self.osinfo_status = e;
+                    self.osinfo_job = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.osinfo_status = "Catalog reader stopped.".into();
+                    self.osinfo_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.osinfo_job.is_none()
+            && Button::new("Browse local osinfo catalog").variant(Variant::SECONDARY).show(ui).clicked()
+        {
+            return Some(Event::BrowseOsinfo);
+        }
+        if Button::new("Get osinfo-db from its project").variant(Variant::GHOST).show(ui).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab("https://libosinfo.org/download/"));
+        }
+        if !self.osinfo_status.is_empty() {
+            caption(ui, &self.osinfo_status);
+        }
         let mut found = false;
         let query = self.query.to_lowercase();
         for image in IMAGES {
-            let native = image.arch == boxcraft_engine::Architecture::Native.resolved()
-                || (image.arch == boxcraft_engine::Architecture::X86
-                    && cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))));
-            if (!native && !self.all) || !image.name.to_lowercase().contains(&query) {
+            if !self.available(image.arch) || !image.name.to_lowercase().contains(&query) {
                 continue;
             }
             found = true;
@@ -167,6 +218,48 @@ impl Catalog {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             });
+        }
+        if !self.osinfo.is_empty() {
+            const PAGE: usize = 40;
+            let matching: Vec<_> = self
+                .osinfo
+                .iter()
+                .filter(|entry| self.available(entry.arch) && entry.name.to_lowercase().contains(&query))
+                .collect();
+            found |= !matching.is_empty();
+            let pages = matching.len().div_ceil(PAGE);
+            self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
+            ui.separator();
+            heading(ui, "Unverified links from local osinfo-db");
+            caption(
+                ui,
+                "Verify media with its publisher before using Choose ISO. A link may be stale, unsupported, or point to an older build.",
+            );
+            if pages > 1 {
+                ui.horizontal(|ui| {
+                    if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
+                        self.osinfo_page -= 1;
+                    }
+                    caption(ui, &format!("Page {} of {pages}", self.osinfo_page + 1));
+                    if Button::new("Next page").enabled(self.osinfo_page + 1 < pages).show(ui).clicked() {
+                        self.osinfo_page += 1;
+                    }
+                });
+            }
+            for entry in matching.into_iter().skip(self.osinfo_page * PAGE).take(PAGE) {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 142.).max(125.));
+                        Text::new(entry.name.clone()).role(TypeRole::Title).show(ui);
+                        let domain = entry.url.split('/').nth(2).unwrap_or_default();
+                        caption(ui, &format!("{}   ·   {domain}", entry.arch.label()));
+                    });
+                    if Button::new("Open external link").variant(Variant::SECONDARY).show(ui).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&entry.url));
+                    }
+                });
+            }
         }
         if !found {
             caption(ui, "No matching images. Change the search or show all architectures.")
