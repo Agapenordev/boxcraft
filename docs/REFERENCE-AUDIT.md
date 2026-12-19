@@ -8,7 +8,7 @@
 - Used the [official VirtualBox 7.2.24 build 175303](https://download.virtualbox.org/virtualbox/7.2.24/) for Debian 13 amd64, checked against the published SHA-256. Ran the manager in a disposable rootless container with an isolated display, temporary home, no network, no host virtualization devices and no host account data. Inspected the windows and Qt accessibility tree. The manager worked without host driver installation. The unprivileged container could not start its own VM.
 - For the console, booted an isolated Debian 13 VM under QEMU/KVM with nested virtualization, six vCPUs, 5 GiB of RAM and no network. Installed the same package and loaded the VirtualBox modules inside that disposable VM only. Ran the GUI as an ordinary test account under Xvfb. The inner VirtualBox guest used 256 MiB, a virtual IDE CD drive, no network and the [BoxCraft test sector](../scripts/boot-test.S).
 - Other reference data consisted of a synthetic powered-off Linux VM, an empty sparse drive, a snapshot, an exported OVF 2.0 appliance and a checksum-verified [Debian netinst](https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/) 13.8.0 image. No user VMs, cloud profiles, USB devices or license keys were involved.
-- VMware Workstation Pro was **not launched**. Its [official download process](https://community.broadcom.com/vmware-cloud-foundation/blogs/jahnin-rajamoni/2026/12/01/unable-to-download-vmware-workstation-pro) requires a portal login and acceptance of terms. No installer or prepared test machine was available. Workstation evidence below comes from the [vendor guide, archived copy](https://internet-lab.ru/sites/internet-lab.ru/files/2024-09/workstation-pro-17-user-guide.pdf) and [release notes and announcements linked in the matrix](FEATURES.md).
+- **VMware Workstation Pro 26H2** ran in a separate Debian 13 guest with 8 vCPUs and 12 GiB RAM under nested KVM, using the supplied Linux installer after explicit license acceptance. The outer VM had no network adapter. No personal inventory was imported. The new findings below supplement the [archived vendor guide](https://internet-lab.ru/sites/internet-lab.ru/files/2024-09/workstation-pro-17-user-guide.pdf) and [release changes](FEATURES.md).
 
 ## VirtualBox manager
 
@@ -63,9 +63,35 @@ The test CD reached its banner. We inspected all six top-level menus, exercised 
 
 **Regression case for RUN03 and RUN04.** Opening the close dialog on the paused guest produced an invalid-state notification while VirtualBox queried ACPI readiness. For BoxCraft, open the close dialog on a paused guest without probing a running-only API. Cancel must leave the guest paused. Saving must be reversible by resume. A forced stop requires a separate confirmation.
 
-## Workstation Pro workflow translation
+## Workstation Pro 26H2 hands-on comparison
 
-All rows in this section are **documented**, pending live comparison. The [full scope matrix](FEATURES.md) indexes each of the nineteen guide chapters. The key design differences to investigate in a hands-on run are below.
+**Tested on 2026-12-19.** The Linux installer reported 26.5.0 build 25993741. A small desktop ran via Xvfb and Openbox under a normal test account. We used the GTK accessibility tree, screenshots and input automation, plus vendor CLI output and VM logs. The kernel modules were installed in the disposable guest. No host device or external service was connected. See [console interaction notes](CONSOLE.md) for power, capture, navigation and failure behavior.
+
+| Surface | Observed or exercised | Design consequence |
+| --- | --- | --- |
+| Home and library | Opened the home tab, machine summaries, guest tabs and a running display. Home supports creation, opening, remote connections and help. The inventory included search, favorites and state indicators. VM details included device summaries, description, creation time, compatibility and configuration location. | Preserve a familiar left inventory, a selection-aware toolbar and a grouped detail view. Keep the path back to the running guest visible. |
+| Main menus | Inspected File, Edit, View, VM, Tabs and Help. File included scanning, remote connections, OVF export and disk mounting. Edit housed global preferences and network editing. Commands varied by power state. | Preserve global versus per-machine scope. Avoid menu actions that merely imply future support. |
+| Typical creation | Step through local drive, ISO or deferred setup, name and location, disk size and final review. Created a Debian VM with auto-start unchecked. An inaccessible drive showed a recoverable warning. | Let a user review defaults and create without starting. Distinguish source errors from unavailable automation. |
+| Custom creation | Reached final review on the deferred branch. Compatibility showed supported products and limits. Visited guest selection, name, processors, RAM, network mode, SCSI controller, IDE/SCSI/SATA/NVMe disk type, new/existing/physical disk, capacity and filenames. Cancelled without writing. | Preserve the same draft between quick and custom setup. Explain the effects of compatibility choices and split versus preallocated disks. |
+| Hardware | Visited all eight hardware rows on the Debian fixture. Memory showed guest minimum, recommendation and host headroom. Other rows covered sockets and cores, disk capacity, CD/DVD, NAT, sound, USB compatibility and monitor/3D settings. | Show suggested values, observed host constraints and chosen values separately. Expose actual GPU passthrough independently of accelerated virtual display. |
+| Options | Visited identity, power, shared folders, snapshots, AutoProtect, guest isolation, encryption, guest tools, VNC, metadata, autologin and advanced debugging. Autologin was unavailable on the fixture. | Give a reason for each unavailable action. Never turn a guest preference into implicit host permissions. |
+| Preferences | Stepped through all eight categories. Workspace included tab restoration, close behavior, shared-folder defaults, startup intervals, screenshots and saved logins. Other categories covered capture, hotkeys, autofit, updates, feedback, memory reservation and background snapshot priorities. | Keep global preferences distinct from VM settings. Make the capture chord discoverable in the console itself. |
+| Snapshots and clone | Took a named powered-off snapshot, confirmed the name and count via vmrun, opened the manager with current-state, zoom, description, retention and AutoProtect controls. Opened clone wizard, inspected current state versus existing snapshot, linked versus full clone. Cancelled. | Clearly label backing dependencies and power-state constraints before the copy starts. |
+| Network editor | Inspected bridged, host-only and NAT rows, mapping, DHCP, host adapter, subnet and MTU controls, then opened NAT settings with gateway, IPv6, forwarding, UDP timeout and advanced protocol options. No edits applied. | Give each VM a network reference with a link to global configuration. Preview forwarding visibility and affected guests. |
+| Remote and command line | Opened the server login, left credentials blank, cancelled. Read vmcli module help and vmrest options. Exercised vmrun list, snapshot listing, pause, unpause and hard stop. | Track separate credential scope and operation state. Scheduled and API workflows must have the same recoverable errors. |
+
+### Installer comparison
+
+All media were renamed locally to avoid relying on a full release filename. The two Ubuntu images came from the [same 24.04 release series](https://releases.ubuntu.com/24.04/SHA256SUMS).
+
+- **Debian 13.8 netinst.** Detected Debian 13.x 64-bit. Proceeded directly to naming. The final summary proposed two cores, 2 GiB RAM, a 20 GB split disk and NAT. Creation ended with manual installation and tools guidance.
+- **Ubuntu Server 24.04.5.** Detected the 64-bit server edition. The wizard still requested other media for Easy Install. Next opened manual OS selection with Ubuntu 64-bit selected. Detection alone cannot authorize automation.
+- **Ubuntu Desktop 24.04.5.1.** Detected Ubuntu 64-bit 24.04.5 and explicitly offered Easy Install. The identity form blocked Next on blank input and asked for full name, user name, password and confirmation. Used generated test data. The review proposed 4 GiB, two cores, 20 GB, NAT, customization and auto-start. Finished the wizard, acknowledged nested execution and swap warnings and reached the Ubuntu boot screen. The summary later showed extra installation media. Tools, first login and completion of unattended installation were **not verified**. The disposable VM was powered off after exercising the console.
+
+### Remaining Workstation comparison
+
+
+These **documented** workflows still require deeper testing beyond the surfaces above. The [scope matrix](FEATURES.md) includes each of the nineteen guide chapters.
 
 | Workflow | Craft treatment and acceptance test |
 | --- | --- |
