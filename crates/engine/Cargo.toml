@@ -1,0 +1,20 @@
+[package]
+name = "boxcraft-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+boxcraft-host.workspace = true
+boxcraft-io.workspace = true
+boxcraft-model.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

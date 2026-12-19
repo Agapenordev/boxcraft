@@ -1,0 +1,88 @@
+//! Native host discovery, independent of the desktop and VM library.
+use serde::Serialize;
+mod live;
+pub use live::{LiveSession, boot_live};
+use std::env::consts::{ARCH, OS};
+
+#[derive(Debug, Serialize)]
+pub struct Host {
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub backend: &'static str,
+    pub parallelism: Option<usize>,
+    pub status: Status,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    Available { api_version: i32, max_vcpus: usize },
+    Unavailable { reason: String },
+    Planned,
+    Unsupported,
+}
+
+impl Host {
+    pub fn probe() -> Self {
+        let (backend, status) = platform::probe();
+        Self {
+            os: OS,
+            arch: ARCH,
+            backend,
+            parallelism: std::thread::available_parallelism().ok().map(usize::from),
+            status,
+        }
+    }
+}
+
+/// Explicit diagnostic only. Never maps RAM, attaches media or starts a vCPU.
+pub fn check_vm_creation() -> Result<(), String> {
+    platform::check_vm_creation()
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod platform {
+    use super::Status;
+    use kvm_ioctls::Kvm;
+
+    fn open() -> Result<Kvm, String> {
+        let kvm = Kvm::new().map_err(|error| {
+            format!("Cannot open /dev/kvm ({error}). Check KVM availability and device permissions.")
+        })?;
+        let version = kvm.get_api_version();
+        if version != 12 {
+            return Err(format!("KVM API 12 required, got {version}"));
+        }
+        Ok(kvm)
+    }
+
+    pub fn probe() -> (&'static str, Status) {
+        let status = match open() {
+            Ok(kvm) => Status::Available { api_version: kvm.get_api_version(), max_vcpus: kvm.get_max_vcpus() },
+            Err(reason) => Status::Unavailable { reason },
+        };
+        ("KVM", status)
+    }
+
+    pub fn check_vm_creation() -> Result<(), String> {
+        open()?.create_vm().map(drop).map_err(|error| format!("KVM_CREATE_VM failed ({error})"))
+    }
+}
+
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod platform {
+    use super::{OS, Status};
+
+    pub fn probe() -> (&'static str, Status) {
+        match OS {
+            "windows" => ("Windows Hypervisor Platform", Status::Planned),
+            "macos" => ("Virtualization.framework", Status::Planned),
+            "freebsd" => ("bhyve", Status::Planned),
+            _ => ("None", Status::Unsupported),
+        }
+    }
+
+    pub fn check_vm_creation() -> Result<(), String> {
+        Err(format!("VM creation check is unavailable on {OS}"))
+    }
+}

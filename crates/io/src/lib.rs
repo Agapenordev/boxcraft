@@ -1,0 +1,124 @@
+//! The on-disk inventory and read-only appliance previews.
+mod appliance;
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+pub use appliance::{Appliance, inspect};
+use boxcraft_model::{Invalid, Library};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+const VERSION: u32 = 1;
+const MAX_LIBRARY: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("Cannot locate the application data directory. Supply --library PATH.")]
+    NoDirectory,
+    #[error("File operation failed ({0})")]
+    File(#[from] io::Error),
+    #[error("Invalid library JSON ({0})")]
+    Json(#[from] serde_json::Error),
+    #[error("Unsupported library version {0}")]
+    Version(u32),
+    #[error("Library exceeds 2 MiB")]
+    Size,
+    #[error("Library changed on disk. Reload before editing.")]
+    Conflict,
+    #[error(transparent)]
+    Invalid(#[from] Invalid),
+    #[error("Invalid OVF XML ({0})")]
+    Xml(#[from] craft_xml::Error),
+    #[error("{0}")]
+    Appliance(&'static str),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    library: Library,
+}
+
+pub fn library_path(path: Option<PathBuf>) -> Result<PathBuf, Error> {
+    if let Some(path) = path {
+        return Ok(path);
+    }
+    let dirs = ProjectDirs::from("ai", "storyteller", "BoxCraft").ok_or(Error::NoDirectory)?;
+    Ok(dirs.data_local_dir().join("library.boxcraft.json"))
+}
+
+pub fn load(path: &Path) -> Result<Library, Error> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Library::default()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_LIBRARY as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_LIBRARY {
+        return Err(Error::Size);
+    }
+    let doc: Document = serde_json::from_slice(&bytes)?;
+    if doc.version != VERSION {
+        return Err(Error::Version(doc.version));
+    }
+    doc.library.validate()?;
+    Ok(doc.library)
+}
+
+/// Serialize writers on a stable sibling file, since atomic replacement changes
+/// the inventory's inode. Compare inside the lock so a stale window cannot
+/// overwrite a newer CLI edit.
+pub fn save(path: &Path, previous: &Library, next: &Library) -> Result<(), Error> {
+    next.validate()?;
+    let bytes = serde_json::to_vec_pretty(&Document { version: VERSION, library: next.clone() })?;
+    if bytes.len() > MAX_LIBRARY {
+        return Err(Error::Size);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".lock");
+    let lock = File::options().create(true).truncate(false).write(true).open(lock_name)?;
+    lock.try_lock().map_err(io::Error::from)?;
+    if load(path)? != *previous {
+        return Err(Error::Conflict);
+    }
+    craft_atomic::atomic_write(path, &bytes)?;
+    Ok(())
+}
+
+/// A bounded ISO 9660 label hint (ECMA-119 section 8). No mounting, traversal
+/// or execution. UDF-only and unrecognized images can still be set up manually.
+pub fn volume_id(path: &Path) -> Result<Option<String>, Error> {
+    use std::io::{Seek, SeekFrom};
+    if !path.is_file() || !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("iso")) {
+        return Err(Error::Appliance("Choose a regular .iso file"));
+    }
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(16 * 2048))?;
+    let mut block = [0; 2048];
+    for _ in 0..16 {
+        match file.read_exact(&mut block) {
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
+            result => result?,
+        }
+        if &block[1..7] != b"CD001\x01" || block[0] == 255 {
+            break;
+        }
+        if block[0] == 1 {
+            let label = String::from_utf8_lossy(&block[40..72]);
+            let label = label.trim_matches([' ', '\0']);
+            if !label.is_empty() && label.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+                return Ok(Some(label.to_owned()));
+            }
+            break;
+        }
+    }
+    Ok(None)
+}

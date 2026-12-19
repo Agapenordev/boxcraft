@@ -1,0 +1,21 @@
+/target/
+*.log
+/.idea/
+/.vscode/
+.DS_Store
+# Keep local inventories, virtual media and machine state out of source control.
+/machines/
+*.boxcraft.json
+*.boxcraft.json.lock
+*.iso
+*.img
+*.raw
+*.vdi
+*.vhd
+*.vhdx
+*.vmdk
+*.qcow*
+*.ova
+*.nvram
+*.vmem
+*.sav

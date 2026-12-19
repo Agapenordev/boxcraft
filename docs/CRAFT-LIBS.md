@@ -1,0 +1,41 @@
+# Shared library plan
+
+Use [storytold/craft-libs at the workspace revision](https://github.com/storytold/craft-libs/tree/5229d7074a090aac5980eeae887acf87f9ce93b4/crates) before implementing another parser, protocol or widget. The root Cargo manifest pins one revision for every direct Craft dependency and aligns the [egui](https://github.com/storytold/egui) and [winit](https://github.com/storytold/winit) forks. Update them together with the lockfile and rerun the desktop smoke test.
+
+## Active dependencies
+
+| Component | BoxCraft use |
+| --- | --- |
+| craft-ui | Native shell, fonts, widget contracts, text and search fields, buttons, icons, badges, accessible names and theme follow |
+| craft-theme, craft-behavior | Suite appearance, type roles, variants, icon identifiers and window size defaults |
+| craft-dialogs | Queued native ISO chooser with asynchronous answers |
+| craft-atomic | Durable replacement for the versioned inventory after validation and conflict checks |
+| craft-xml | Strict namespace-aware OVF reader with explicit resource limits and DTD rejection |
+| craft-tar | OVA first member listing and bounded descriptor location, no extraction |
+| craft-jsonrpc | Line framing, request validation, error envelopes and batches for the read-only CLI endpoint |
+| craft-xtask | Workspace metadata, layer checks and shared tooling conventions |
+
+## Integrate when a consumer exists
+
+These entries are candidates at the pin. Confirm each feature, direction, resource limit and target in a small round-trip test before enabling it. Keep heavy codec features optional and outside the headless inventory path.
+
+| Matrix area | Reuse | First check |
+| --- | --- | --- |
+| LIB, HOST | craft-settings, craft-keymap, craft-i18n, craft-platform, craft-window, craft-update, craft-nightly | Migrate settings in a copy, resolve translations, restore a window, check updates offline |
+| VM, DISK | craft-file-formats, craft-sniff, craft-mime, craft-browse, craft-docpath | Identify supported content, mark unknown media honestly, reject imported references outside the approved source root |
+| VM, OPS | craft-xml, craft-gzip, craft-zip, craft-tar, craft-codepage | Preserve foreign XML names, decode metadata and enforce cumulative extraction limits. Add a dedicated writer if the archive crate only reads. |
+| API | craft-ipc, craft-control-protocol, craft-control, craft-automation, craft-mcp, craft-mcp-server | Authenticate a local client and restrict tools to allowed actions, paths and machines. Keep guest commands separate from UI automation. |
+| VIEW | craft-frame, craft-gpu, craft-gpu-wgpu, craft-gpu-yuv | Convert a framebuffer with correct stride and color, update dirty regions and bound GPU memory |
+| VIEW, GUEST | craft-png, craft-image-codecs, craft-jpeg, craft-webp | Encode a screenshot, decode the preview under limits and negotiate clipboard formats |
+| VIEW, DEV | craft-audio, craft-audio-dsp, craft-video, craft-media | Capture PCM, resample, encode Opus and VP8, and mux WebM. Exercise timestamp drift, backpressure, interrupted finalization and playback before considering other codecs. |
+| NET | craft-pcap | Inspect bounded PCAP and PCAPNG traces. Packet capture and writing still need providers. |
+| REM, OPS | craft-http-url, craft-trace, craft-time, craft-csv | Validate endpoints, redact support traces, record timestamps and export measurements |
+| HOST, OPS | craft-testkit, craft-ui-test-kit, craft-xtask | Exercise hostile inputs, keyboard workflows, screenshots, accessibility and platform-specific checks |
+
+## Gaps and decisions
+
+- No complete shared KVM, Hyper-V, Apple VM provider or device model was identified. Use safe Rust wrappers and documented native interfaces. The KVM proof uses `kvm-ioctls`. QEMU is a separately installed runtime.
+- No full ISO 9660/UDF, VDI, VMDK, VHDX, QCOW2, VBOX or VMX implementation was identified. The current ISO probe reads a bounded label only. A media container library's ISO base media support does not imply an optical filesystem reader. Prefer reviewed Rust format libraries, provider capabilities and shared upstream extraction over ad hoc parsers.
+- OVF semantics live in BoxCraft over craft-xml. TAR listing does not check appliance signatures. Full import requires independent trust, manifest and backing-chain checks.
+- QMP, guest agent transports, virtio, RFB/VNC, RDP, SPICE, SSH, network emulation and vSphere APIs need dedicated adapters. JSON-RPC framing cannot substitute for QMP or the other wire protocols. Use native services or established implementations for authentication, secrets, TLS, disk encryption, TPMs and signing.
+- Follow the suite's format ownership pattern when a reusable implementation emerges. Add tests and documentation at the shared layer, pin its merged revision, then delete the app-local duplicate.

@@ -1,0 +1,17 @@
+[package]
+name = "boxcraft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+boxcraft-engine.workspace = true
+boxcraft-ui-egui.workspace = true
+clap.workspace = true
+craft-behavior.workspace = true
+craft-ui.workspace = true

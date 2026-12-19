@@ -1,0 +1,132 @@
+# Feature matrix
+
+This is the scope ledger for [the product spec](SPEC.md). **Every Workstation Pro feature is in scope.** The rows group related behaviors and identify one useful acceptance test per group. They do not certify exhaustive sub-option coverage or equivalent behavior on every host. Split a group when implementation starts. Keep the original ID or link its successors. Any newly identified Workstation behavior goes into the backlog even if it is absent below.
+
+The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observations, exercised operations and workflows that still need live comparison.
+
+**Reading the tables.** The reference column names the source of the requirement. V means the [VirtualBox 7.2 guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/EN-VBOX-7-2-USER.pdf). W1 through W19 are chapters in Broadcom's [Using VMware Workstation Pro 17](https://internet-lab.ru/sites/internet-lab.ru/files/2024-09/workstation-pro-17-user-guide.pdf) (archived copy). Markers 25, 26a and 26b refer to the [25H2 changes](https://blogs.vmware.com/cloud-foundation/2025/10/14/vmware-workstation-fusion-25h2-embracing-calendar-versioning-and-new-features/), [26H1 changes](https://blogs.vmware.com/cloud-foundation/2026/05/14/announcing-vmware-workstation-and-fusion-26h1/) and [26H2 announcement](https://community.broadcom.com/vmware-cloud-foundation/browse/announcements?AnnouncementKey=e64b6031-c648-45a3-a757-01a285472e94). This baseline was reviewed on 2026-12-19. Historical and optional features stay in scope without implying availability in current editions. A missing reference marker is not a claim of absence.
+
+**Status.** Working means the narrow behavior stated is available in this experiment. Partial names the missing part or the boundary. Planned means there is no implementation claim. The stage is the target for the row's acceptance test. See [milestones](../ROADMAP.md). Run `cargo xtask parity` to check IDs, references and stage/status values and print counts.
+
+## Installation, platform and library
+
+| ID | Reference | Behavior and acceptance example | Stage | Status |
+| --- | --- | --- | --- | --- |
+| HOST01 | V W1 | Open and query KVM on Linux x86-64 or arm64. Missing access gives an explanation while the library remains usable. | M0 | Working |
+| HOST02 | Craft | Explicitly create and release an empty KVM VM with no vCPU or disk. Propagate failures to the caller. | M0 | Working |
+| HOST03 | V W5 25 | Windows Hyper-V management and WHP mode detection, including VBS coexistence. Explain nested and resume limits when the mode changes. | M2 | Planned |
+| HOST04 | V | Apple Virtualization.framework and Hypervisor.framework. Boot native-architecture guests after entitlement and device checks. | M2 | Planned |
+| HOST05 | Craft | FreeBSD bhyve provider. Report missing host support independently of inventory availability. | M4 | Planned |
+| HOST06 | V W1 25 26a 26b | Versioned CPU, host and guest support tables. Exercise Intel hybrid CPUs, AMD, Arm, Windows 11 through 26H2, Linux including Fedora 45, BSD and nested ESX. | M2 | Planned |
+| HOST07 | V W2 26a | 64-bit builds, interactive and unattended install, component choice, repair, upgrade, rollback and uninstall. Preserve user VMs after removal. | M2 | Planned |
+| HOST08 | V W2 W10 | Signed update and guest-tools channels, proxies, offline packages, release notes and privacy choices. An offline startup still succeeds. | M3 | Planned |
+| HOST09 | V W2 | Local help, web links, keyboard help, locales, accessibility and high DPI. Complete setup with keyboard and screen reader. | M2 | Planned |
+| LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. Reject a second stale writer and preserve the original file. | M0 | Working |
+| LIB02 | V W2 W4 | Search names and guest labels, select and view details. Sorting, favorites, recents and inventory scanning remain. | M1 | Partial |
+| LIB03 | V W2 W4 26a | Groups, nested folders, folder notes, metadata, creation and last-start times. Move a VM between groups without moving its disk. | M2 | Planned |
+| LIB04 | V W2 W4 | Tabs, previews, live thumbnails, shortcuts, status bar, actions and batch operations. Reorder consoles and reopen a detached session. | M2 | Planned |
+| LIB05 | V W3 W4 W6 | Register and unregister existing machines, relocate, copy or delete files. Moving preserves identity, copying generates new UUID and MAC. | M1 | Planned |
+| LIB06 | W4 | Group startup order, delays, power actions, team conversion. Resume a failed group without starting running members twice. | M3 | Planned |
+| LIB07 | V W10 | Global defaults for working folders, screenshots, exit behavior, compatibility, display, taskbar previews, themes and hotkeys. Search settings across categories. Per-VM overrides survive restart. | M2 | Planned |
+| LIB08 | V W10 W11 | RAM reservation, overcommit policy, swap and page settings, priority by focus, background jobs. Reject unsafe launch plans with a resource explanation. | M2 | Planned |
+
+## Creation, migration and lifecycle
+
+| ID | Reference | Behavior and acceptance example | Stage | Status |
+| --- | --- | --- | --- | --- |
+| VM01 | V W3 W12 | Typical and custom creation, OS detection, architecture, storage choice and final review. The compact hardware summary expands for editing. Preserve overrides across mode changes. | M1 | Partial |
+| VM02 | V W3 | [Guided setup](GUIDED-SETUP.md), manual and deferred install. ISO label and filename suggestions work. Finish the first unattended guest and remove temporary secrets. | M1 | Partial |
+| VM10 | V W3 | Complete the unattended recipe matrix with edition, locale, product key, account and tools setup from image, physical media or network. | M2 | Planned |
+| VM03 | V W3 W11 | Windows 11 presets, UEFI, Secure Boot, vTPM and guest VBS. Reboot through setup without losing keys or firmware variables. | M2 | Planned |
+| VM04 | V W3 W6 25 | Versioned virtual hardware, including version 22 input and older profiles. Preview loss on downgrade and allow a reversible upgrade. | M3 | Planned |
+| VM05 | V W3 W6 | Read-only OVF and descriptor-first OVA preview. Count systems, disks and networks without resolving external files. | M0 | Working |
+| VM06 | V W3 W6 | Import and export OVF and OVA, validate manifests, certificates, licenses, product metadata, vTPM placeholders and multi-VM mappings. Round-trip a two-VM appliance. | M2 | Planned |
+| VM07 | W3 W11 | Appliance properties and vCenter Server Appliance deployment. Validate required network values before initial boot. | M4 | Planned |
+| VM08 | V W3 W6 25 | Read and migrate VBOX, VMX, metadata and disk chains. Keep unknown keys and report unconvertible settings, snapshots and suspended states. | M2 | Planned |
+| VM09 | V W3 W12 | Physical-to-virtual migration, partitions and physical disk installation. Require exclusion, ownership checks, backup and explicit confirmation. | M4 | Planned |
+| RUN01 | V W4 | Boot a trusted BIOS ISO from a definition on Linux x86-64 with KVM and a QEMU console. No persistent disk, guest networking or integrated display. | M0 | Working |
+| RUN02 | V W4 W11 | Start, boot to firmware, reset, ACPI shutdown, guest restart and hard power off. Confirm data-loss actions and match the observed state. | M1 | Planned |
+| RUN03 | V W4 W5 | Pause and continue, suspend to disk and restore CPU, devices and memory. Reject restore on incompatible host mode. | M2 | Planned |
+| RUN04 | V W4 W10 | Background and headless runs, autostart on host boot, startup delay, reconnect and action on close. Cancel close on a paused guest without probing running-only APIs. Survive a manager crash. | M2 | Planned |
+| RUN05 | V W4 W11 | Soft and hard button preferences, guest power scripts, autologin, time sync and host sleep. A failed script leaves a recoverable state. | M3 | Planned |
+| RUN06 | V W4 W6 | Detect stale locks and unexpected exits. Offer logs and recover a stopped machine without touching unrelated sessions. | M1 | Planned |
+
+## Snapshots, disks and hardware
+
+| ID | Reference | Behavior and acceptance example | Stage | Status |
+| --- | --- | --- | --- | --- |
+| SNAP01 | V W4 | Snapshot tree with names, descriptions, previews, disk-only or live state. Branch, revert and delete an ancestor without losing descendants. | M2 | Planned |
+| SNAP02 | W4 W10 W11 | Timed snapshots, retention, background operations, power-off policies, exclusions and low-space recovery. Prune only eligible checkpoints. | M3 | Planned |
+| SNAP03 | V W3 | Full and linked clones from current state or a snapshot, template protection and independent identities. Prevent removal of referenced parents. | M2 | Planned |
+| DISK01 | V W3 W7 W12 | New, existing, split, fixed and sparse volumes, independent persistent and disposable writes. Reboot an installed guest from its disk. | M1 | Planned |
+| DISK02 | V W7 | VDI, VMDK variants and legacy chains, VHD, VHDX, QCOW2, raw and host-native images. Convert a sparse chain and compare logical sectors. | M2 | Planned |
+| DISK03 | V W6 W7 W12 | Media registry, attach, detach, move, relink, inspect, clone, lock and identify backing files. Detect cyclic or missing parents before attach. | M1 | Planned |
+| DISK04 | V W6 W7 W12 | Expand, compact, trim, zero, defragment, check, repair a copy and reclaim host space. Keep the source after interrupted maintenance. | M3 | Planned |
+| DISK05 | V W7 W12 | IDE, SATA, SCSI controller variants, SAS, NVMe, virtio, bus addressing, cache and I/O limits. Detect duplicate slots and honor flush. | M2 | Planned |
+| DISK06 | V W7 | Read-only mounts, disk mapping, iSCSI, immutable, multiattach, shareable and write-through modes. Reject conflicting writers. | M3 | Planned |
+| DEV01 | V W1 W7 W12 | SMP topology, cores and sockets, CPU profiles, feature masks, limits, nested virtualization, PMU, IOMMU and paravirtual interfaces. Verify guest-visible topology. | M2 | Planned |
+| DEV02 | V W7 W12 | RAM allocation, hot-add, ballooning, shared pages and NUMA. Exercise pressure and verify requested versus committed RAM. | M3 | Planned |
+| DEV03 | V W3 W11 | BIOS and EFI, chipset, boot order, ACPI, APIC, RTC, watchdog and NVRAM. Change boot device for one boot only. | M1 | Planned |
+| DEV04 | V W7 W12 | ISO is available for live boot. Add optical and floppy devices, physical drives, legacy mode, connect at power-on, hot eject and change media. | M1 | Partial |
+| DEV05 | V W4 W7 W10 25 | USB through 3.2, filters, auto-connect, HID, isochronous audio/video, sharing and arbitration. Hand a device back after disconnect. | M3 | Planned |
+| DEV06 | V W4 W7 W12 | Smart cards, Bluetooth workflows, webcams, tablet sensors and host device permissions. Revoke a shared device without stopping the VM. | M3 | Planned |
+| DEV07 | V W6 W7 W12 | Serial and parallel ports to devices, files, pipes or sockets, speed and debug settings, generic SCSI and hardware passthrough. Prevent dual ownership. | M3 | Planned |
+| DEV08 | V W6 W12 | Sound card models, ALSA and native output, input permission, hotplug and mute. Guest capture respects microphone denial. | M2 | Planned |
+| DEV09 | V W7 W12 | Add, remove, connect and reconnect hardware, including guest-safe hotplug and pending cold edits. Roll back a rejected device change. | M2 | Planned |
+
+## Console and guest integration
+
+| ID | Reference | Behavior and acceptance example | Stage | Status |
+| --- | --- | --- | --- | --- |
+| VIEW01 | V W4 W6 | Separate external console exists. Embed a framebuffer with resize, fit, stretch, scale, fullscreen, exclusive input, color depth and high DPI. | M1 | Partial |
+| VIEW02 | V W4 W10 | Multiple displays, multiple VMs per display, resolution layouts, host topology changes and fullscreen toolbar. Recover after unplugging a monitor. | M2 | Planned |
+| VIEW03 | V W4 W6 W12 | Configurable GPU, VRAM, 2D and 3D acceleration, Direct3D and OpenGL workload targets and software fallback. Show the effective renderer. | M3 | Planned |
+| VIEW04 | V W4 W7 W10 | Capture/release, soft and enhanced keyboards, scan codes, layouts, remote X remapping, special sequences, hotkeys, cursor integration and relative gaming input. Escape capture reliably. | M1 | Planned |
+| VIEW05 | V W4 W6 | Seamless application windows including historical Unity workflows. Launch, switch and close guest apps from the host. | M3 | Planned |
+| VIEW06 | V W4 | Clipboard or file screenshots, thumbnails, audio/video recording, monitor selection, quality and size limits. Play back a finalized capture after a stop. | M2 | Planned |
+| GUEST01 | V W3 W11 | Guest tools install, upgrade, start, repair, disable and uninstall. Negotiate versions and present a fallback for unsupported guests. | M2 | Planned |
+| GUEST02 | V W4 W11 | Bidirectional and one-way clipboard and drag/drop for text, images and files. Enforce disabled directions, quotas and cancellation. | M2 | Planned |
+| GUEST03 | V W4 W10 | Persistent or temporary shared folders, read-only mounts, automount, drive letters, links and other-user shares. Prevent escape from exported roots. | M2 | Planned |
+| GUEST04 | V W6 W16 | Guest processes, environments, dual-pane host and guest file transfer, directory operations, variables, guest properties, IP discovery and SSH profiles. Expire credentials on disconnect. | M3 | Planned |
+| GUEST05 | V W4 | Session details, guest notifications, activity, additions status, clocks, heartbeat and resource telemetry. Mark stale samples after suspend. | M2 | Planned |
+
+## Networking, security and remote management
+
+| ID | Reference | Behavior and acceptance example | Stage | Status |
+| --- | --- | --- | --- | --- |
+| NET01 | V W8 W12 | Adapter models, multiple NICs, MAC generation, link state, host changes, promiscuous policy and jumbo frames. Mode is currently metadata only. | M1 | Partial |
+| NET02 | V W8 W13 | NAT per machine and shared, DNS proxy, port mappings, IPv6, source ports, NetLogon and PXE. Test port conflicts and limit listen addresses. | M1 | Planned |
+| NET03 | V W8 W13 | Bridging, wired and wireless uplinks, automatic selection and exclusion list. Reconnect after host interface changes. | M2 | Planned |
+| NET04 | V W8 W13 | Host-only, internal, custom switches and isolated LAN segments, host adapters and routing. Prove no unintended outside route. | M2 | Planned |
+| NET05 | V W8 W13 | Visual network editor with create, rename, remove, reset, import and export, DHCP ranges, DDNS, subnets and reservations. Reject overlapping pools. | M2 | Planned |
+| NET06 | V W8 | Per-direction bandwidth, latency and loss simulation, packet capture and inspection. Compare guest throughput and loss with configured values. | M3 | Planned |
+| NET07 | V W8 | UDP tunnels, VDE, cloud networks, custom lab topologies, Samba and file sharing on isolated hosts. Restore a saved two-subnet lab. | M4 | Planned |
+| SEC01 | V W6 W11 | Full and partial VM encryption, change or remove passphrase, unattended unlock policies and native secret storage. No secrets in inventory or logs. | M3 | Planned |
+| SEC02 | V W7 W11 | TPM 2.0 add, remove, reset, clone and migration, firmware signatures and key custody. Validate guest recovery after restore. | M2 | Planned |
+| SEC03 | W6 W9 W11 26a | Restricted machines, expiration and policy controls, isolation, saved login cleanup and recognizable credential entries. Deny prohibited commands through all clients. | M3 | Planned |
+| REM01 | V W6 W11 | VNC server and client settings, keyboard maps, connection list, RDP-compatible display, remote USB and authentication. Require explicit listen policy. | M3 | Planned |
+| REM02 | W9 26a | Connect to ESXi and vCenter, including Arm preview targets. Navigate hosts, clusters, pools, datastores, vApps and VMs and handle certificate changes. | M4 | Planned |
+| REM03 | W9 | Create, configure, upload, download, power, view console and monitor remote jobs. Cancel transfer and keep source intact. | M4 | Planned |
+| REM04 | W9 | Roles, privileges, users, sessions, privacy and stored exceptions. Clone a role and confirm denied actions stay denied after reconnect. | M4 | Planned |
+| REM05 | V W9 | Shared VM service and remote inventory, historical sharing workflows, cloud profiles, OCI import, export and control. Distinguish local from remote deletion. | M4 | Planned |
+| REM06 | V | Live migration and teleportation. Preflight storage, CPU and device compatibility and abort without losing the source. | M4 | Planned |
+
+## Automation and operations
+
+| ID | Reference | Behavior and acceptance example | Stage | Status |
+| --- | --- | --- | --- | --- |
+| API01 | Craft | Machine CRUD, host report, check, live launch and appliance preview via CLI. Invalid commands fail with nonzero exit. | M0 | Working |
+| API02 | Craft | Bounded read-only JSON-RPC over stdio. Return inventory and host info, reject unknown methods and ignore notifications. | M0 | Working |
+| API03 | V W16 | Cover vmrun and VBoxManage workflows including power, snapshots, clones, guest commands, devices, shares, files, variables and screen capture. Run a lab entirely headless. | M3 | Planned |
+| API04 | W17 W18 25 | Startup flags and shortcuts, UI suppression, vmcli device and config operations, dictTool-style preferences and VMX edits. Change one key without dropping unknowns. | M3 | Planned |
+| API05 | V W19 | Authenticated local REST service, inventory, hardware, network, port forwarding and encrypted power actions. Verify authorization and bind defaults. | M3 | Planned |
+| API06 | Craft | Local IPC, control protocol, MCP tools and resources with scoped file roots and explicit action grants. Deny ungranted guest and host operations. | M3 | Planned |
+| OPS01 | W14 W11 | Logs, debug levels, diagnostics, redacted support bundles from desktop and CLI, help and support links. Preview contents before any transfer. | M2 | Planned |
+| OPS02 | V W6 | Serial debugging, remote guest debug, tracing, metrics, activity overview, performance tuning and troubleshooting mode. Remove debug endpoints on stop. | M3 | Planned |
+| OPS03 | W15 | Container engine lifecycle, registry authentication, pull, build, push, inspect, run, exec, logs, networking, storage and cleanup. Run an isolated local image. | M4 | Planned |
+| OPS04 | W15 | Kubernetes clusters with container nodes, contexts, resource limits and cleanup. Create a multi-node cluster and remove only its own resources. | M4 | Planned |
+| OPS05 | V | Extension management, headless service, SDK and event subscriptions. Inspect permissions, update an extension and revoke it. | M4 | Planned |
+
+## Maintaining breadth
+
+At each reference release compare the guide index, CLI help and release notes with this ledger. Attach new options to an ID, capture defaults and platform conditions, and record a regression case before marking them working. Track removed workflows separately from current vendor support. Chapter coverage checks are a reminder to review the source, never a numerical percentage of parity.

@@ -1,0 +1,93 @@
+use boxcraft_engine::{Definition, Manager, plan_install};
+use std::fs;
+
+fn sample(name: &str) -> Definition {
+    Definition { name: name.into(), ..Definition::default() }
+}
+
+#[test]
+fn validates_then_commits_and_rejects_stale_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested/library.json");
+    let open = || Manager::open(Some(path.clone())).unwrap();
+    let mut desktop = open();
+    let mut cli = open();
+    let id = desktop.create(sample("Lab")).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(cli.create(sample("Stale")).is_err());
+    assert!(cli.machines().is_empty());
+    assert!(desktop.create(sample("lab")).is_err());
+    for invalid in [
+        sample(" "),
+        sample("a\nb"),
+        Definition { cpus: 0, ..sample("bad") },
+        Definition { disk_gib: 0, ..sample("bad") },
+        Definition { memory_mib: u32::MAX, ..sample("bad") },
+    ] {
+        assert!(desktop.update(id, invalid).is_err());
+    }
+    assert_eq!(desktop.get(id).unwrap().config.name, "Lab");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    cli.reload().unwrap();
+    cli.update(id, sample("Renamed")).unwrap();
+    assert!(desktop.remove(id).is_err());
+    assert_eq!(open().get(id).unwrap().config.name, "Renamed");
+    cli.remove(id).unwrap();
+    assert!(open().machines().is_empty());
+}
+
+#[test]
+fn damaged_or_newer_inventory_is_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.json");
+    let mut desktop = Manager::open(Some(path.clone())).unwrap();
+    for contents in [
+        r#"{"version":2,"library":{"machines":[]}}"#,
+        "broken",
+        r#"{"version":1,"library":{"machines":[],"unknown":1}}"#,
+    ] {
+        fs::write(&path, contents).unwrap();
+        assert!(desktop.reload().is_err());
+        assert!(desktop.create(sample("test")).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+    }
+}
+
+#[test]
+fn iso_label_takes_priority_and_setup_never_modifies_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("debian-amd64.iso");
+    let mut image = vec![0; 18 * 2048];
+    let descriptor = &mut image[16 * 2048..];
+    descriptor[..7].copy_from_slice(b"\x01CD001\x01");
+    descriptor[40..50].copy_from_slice(b"Fedora-ISO");
+    fs::write(&path, &image).unwrap();
+    let plan = plan_install(&path).unwrap();
+    assert_eq!(plan.config.guest, "Fedora");
+    assert_eq!(plan.architecture, Some("x86_64"));
+    assert_eq!(fs::read(&path).unwrap(), image);
+    let renamed = dir.path().join("debian-arm64.iso");
+    image[16 * 2048 + 50..16 * 2048 + 56].copy_from_slice(b"-amd64");
+    fs::write(&renamed, &image).unwrap();
+    let plan = plan_install(&renamed).unwrap();
+    assert_eq!(plan.config.guest, "Fedora");
+    assert_eq!(plan.architecture, Some("x86_64"));
+    fs::write(&path, []).unwrap();
+    assert_eq!(plan_install(&path).unwrap().config.guest, "Debian");
+}
+
+#[test]
+fn profiles_include_manual_fallback_and_windows_firmware_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = |name: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, []).unwrap();
+        plan_install(&path).unwrap()
+    };
+    let windows = plan("Win11_English_x64.iso");
+    let alpine = plan("alpine-standard-aarch64.iso");
+    assert!(windows.guidance.contains("TPM"));
+    assert!(windows.config.memory_mib > alpine.config.memory_mib);
+    assert_eq!(alpine.architecture, Some("aarch64"));
+    assert!(plan("unknown.iso").config.name.is_empty());
+}

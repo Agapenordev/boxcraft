@@ -1,0 +1,73 @@
+//! Hints only. Never use a media label as a path, a command or permission to boot.
+use crate::{Definition, Error};
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Debug, Serialize)]
+pub struct SetupPlan {
+    pub config: Definition,
+    pub volume: Option<String>,
+    pub source: &'static str,
+    pub architecture: Option<&'static str>,
+    pub guidance: &'static str,
+}
+
+fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
+    let hint = hint.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    if hint.contains("ubuntu") && hint.contains("server") {
+        return Some(("Ubuntu Server", 2, 2048, 25));
+    }
+    [
+        ("win11", "Windows 11", 4, 8192, 80),
+        ("windows11", "Windows 11", 4, 8192, 80),
+        ("win10", "Windows 10", 2, 4096, 64),
+        ("windows10", "Windows 10", 2, 4096, 64),
+        ("windowsserver", "Windows Server", 4, 8192, 80),
+        ("ubuntu", "Ubuntu", 2, 4096, 40),
+        ("fedora", "Fedora", 2, 4096, 40),
+        ("debian", "Debian", 2, 2048, 25),
+        ("linuxmint", "Linux Mint", 2, 4096, 40),
+        ("opensuse", "openSUSE", 2, 4096, 40),
+        ("archlinux", "Arch Linux", 2, 2048, 25),
+        ("alpine", "Alpine Linux", 1, 1024, 8),
+        ("freebsd", "FreeBSD", 2, 2048, 25),
+        ("rhel", "Red Hat Enterprise Linux", 2, 4096, 40),
+    ]
+    .into_iter()
+    .find(|(needle, ..)| hint.contains(needle))
+    .map(|(_, os, cpus, memory, disk)| (os, cpus, memory, disk))
+}
+
+fn architecture(hint: &str) -> Option<&'static str> {
+    let hint = hint.to_ascii_lowercase();
+    if hint.contains("arm64") || hint.contains("aarch64") {
+        Some("aarch64")
+    } else if ["amd64", "x86_64", "x64"].iter().any(|s| hint.contains(s)) {
+        Some("x86_64")
+    } else {
+        None
+    }
+}
+
+pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
+    let volume = boxcraft_io::volume_id(path)?;
+    let filename = path.file_stem().unwrap_or_default().to_string_lossy();
+    let (preset, source) = if let Some(preset) = volume.as_deref().and_then(profile) {
+        (Some(preset), "ISO volume label")
+    } else if let Some(preset) = profile(&filename) {
+        (Some(preset), "ISO filename")
+    } else {
+        (None, "Manual setup")
+    };
+    let architecture = volume.as_deref().and_then(architecture).or_else(|| architecture(&filename));
+    let (guest, cpus, memory_mib, disk_gib) = preset.unwrap_or(("Other", 2, 4096, 40));
+    let guidance = match (guest, architecture) {
+        (_, Some("aarch64")) => "Arm media suggested. This live console requires x86 media.",
+        ("Windows 11", _) => "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11.",
+        ("Other", _) => "Unknown installer. Enter a name and check the guest OS and hardware.",
+        _ => "Review these suggestions. Saving creates a definition only.",
+    };
+    let name = if preset.is_some() { guest.to_owned() } else { String::new() };
+    let config = Definition { name, guest: guest.into(), cpus, memory_mib, disk_gib, ..Definition::default() };
+    Ok(SetupPlan { config, volume, source, architecture, guidance })
+}

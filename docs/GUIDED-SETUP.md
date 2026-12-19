@@ -1,0 +1,49 @@
+# Guided OS setup
+
+**The first persistent guest should reach a usable desktop or login prompt without making the user learn virtual hardware.** Treat this as a release requirement for the first supported installer, with the same priority as booting a VM. VMware Workstation Pro's assisted setup and VirtualBox's unattended install are the workflow references. BoxCraft calls it Guided setup.
+
+## Available in the experiment
+
+Choose **New machine → Choose ISO** or run `boxcraft-cli plan FILE.iso`. A local probe reads up to 16 volume descriptor sectors starting at sector 16, using the [ECMA-119 volume identifier layout](https://wiki.osdev.org/ISO_9660). A recognizable label has priority over the filename. The planner returns the evidence source, tentative architecture, proposed name, guest OS, CPU, memory and disk settings. Known profiles include Ubuntu, Fedora, Debian, Windows 10 and 11, Windows Server, FreeBSD and several other Linux distributions. Values are starting points. They do not assert vendor minimums, media authenticity or bootability.
+
+Recognized media gets a compact hardware summary with **Customize hardware**. Changing the installer updates fields that still match the previous defaults. A user can start from a blank form or defer choosing media. Unknown images stay on the manual path. See the [Debian comparison](REFERENCE-AUDIT.md#interoperability-findings).
+
+**Create machine** saves metadata and keeps the selected path in memory for this window only. **Boot live ISO** is a separate, explicit action for trusted BIOS-compatible x86 media. There is no installed system, writable disk, answer file or credential collection yet.
+
+## Intended flow
+
+| Step | What the user sees | Behavior to implement |
+| --- | --- | --- |
+| 1. Source | Choose a local ISO, physical drive, verified download, network install or install later. Drop an image on the manager to start. | Read locally without mounting. Report media type, OS family and release, architecture, edition choices, installer languages, boot modes and evidence. Offer correction on every detection. |
+| 2. Method | Guided, manual or deferred, with a reason if guided setup is unavailable. | Match a versioned recipe against content, target architecture, backend, firmware and guest requirements. A filename alone must never authorize automation. |
+| 3. Identity | Name, hostname, account, keyboard, region, language and time zone, prefilled where reasonable. | Ask once for supported values. Offer SSH public keys for server images. Prompt for password confirmation, Windows edition and an optional applicable product key only when required. Never infer license consent. |
+| 4. Destination | Recommended CPU, memory, firmware, TPM, disk and network with one Advanced expander. | Show host headroom, eventual versus initial allocation, target path and which settings will change. Warn if another VM already owns the destination. A new private disk is the default. |
+| 5. Review | A single summary of installation, privacy settings, networking and guest integration. Offer create-only or install now. | Revalidate source identity and permissions, free space, keys, drivers and required devices. No irreversible changes before confirmation. Existing disks require a separate explicit workflow. |
+| 6. Install | Progress for preparation, guest setup, restarts, tools and completion. View console at any time. | Provision a fresh disk, attach temporary media, boot once, monitor real events and record restart-safe phase transitions. Surface unexpected prompts. No blind keystroke injection or invented progress. |
+| 7. Finish | Guest at login, network status, tools status, optional clean snapshot. | Switch to disk boot, eject installation media, remove temporary inputs, verify login readiness and report degraded integration independently of OS success. |
+
+**Happy path.** Select a supported Ubuntu Server image, accept recommended hardware, set a username and SSH public key, review and start. Return to find the guest at login. The installer asks no further questions. A reboot starts from the new disk. The user can close the manager during installation and reconnect to the same job.
+
+### Recipe priorities
+
+| Release gate | Family | Input and proof |
+| --- | --- | --- |
+| M1 first installed guest | Ubuntu Server LTS, first tested amd64 release | Use [Subiquity autoinstall and NoCloud](https://canonical-subiquity.readthedocs-hosted.com/en/latest/howto/autoinstall-quickstart.html) with a separate seed and a supported boot path. Verify a non-root account, disk boot, ejection and offline behavior. Do not assume desktop media accepts the same settings. |
+| M2 desktop labs | Windows 11 and supported Windows Server editions | Use [Windows Setup answer files](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/update-windows-settings-and-scripts-create-your-own-answer-file-sxs?view=windows-11) generated via craft-xml. Select the reviewed image index, provision UEFI and vTPM and test setup, reboot and tools. Hand off interactive OOBE steps when required. |
+| M2 Linux breadth | Fedora, RHEL-compatible systems, Ubuntu Desktop, Debian and openSUSE | Version-test [Kickstart](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/automatically_installing_rhel/adding-the-kickstart-file-to-a-uefi-http-or-pxe-installation-source), Subiquity, preseed and AutoYaST recipes separately. Keep manual installs available on unsupported releases. |
+| M3 expansion | Other editions, ARM and custom images | Add a capability-tested recipe per family. Handle guest drivers and unattended tools independently. Version preset changes and keep a manual fallback. |
+
+### Implementation contract
+
+- Split the current suggestion into **media evidence**, **requested settings** and a **resolved installation plan**. The plan references a versioned recipe, the selected media fingerprint, hardware, temporary devices and secret handles. A recipe renderer accepts only validated fields and writes into a private per-run directory. Media content cannot supply commands, host paths or URLs to fetch.
+- Use dedicated platform credential stores or short-lived secret handles. Avoid plaintext where the guest supports alternatives. Some installers require recoverable secrets on temporary media. Warn the user, restrict permissions and remove media and guest-side cached answers on completion, cancellation or recovery. Never persist secrets in JSON, process arguments, diagnostic bundles, snapshots, history or telemetry. Avoid unattended autologin by default.
+- Report phases as prepared, provisioning, installing, awaiting input, rebooting, integrating, ready, cancelled or failed. Save durable IDs of resources the job owns. Reconnect by ID after restart. A retry must resume or explicitly roll back, never create a second disk accidentally.
+- Give every desktop step a headless equivalent. Plan outputs are redacted. Starting installation requires explicit confirmation of a matching plan and dedicated secret input. Do not expose privileged actions through the read-only RPC server.
+
+### Tests that gate promotion
+
+1. A renamed ISO with a reliable product signature selects the correct recipe. A misleading filename, conflicting architecture, corrupt volume descriptor, UDF-only image or unknown edition never triggers automatic provisioning.
+2. Changing the OS recalculates defaults while retaining explicit user edits. Switching to manual or deferred discards all pending secret handles. Editing a preset cannot change the user's original ISO.
+3. Under low free space, duplicate destination, missing firmware, incompatible architecture or an unavailable backend, the plan explains the blocker before any allocation. No implicit emulation or fallback to an older security profile.
+4. Interrupt each phase, reopen the manager, reconnect and resume or safely discard job-owned resources. Replacing the ISO after review requires review again. A failed tools install does not reinstall the OS.
+5. Run end-to-end with owned test media, synthetic secrets and isolated networks. Confirm first disk boot, account, locale, tools, seed cleanup and absence of secrets from process arguments, logs, inventory and exported artifacts. Track user prompts, time to login and recovery failures per recipe.

@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+default-members = ["apps/boxcraft"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+boxcraft-model = { path = "crates/model" }
+boxcraft-host = { path = "crates/host" }
+boxcraft-io = { path = "crates/io" }
+boxcraft-engine = { path = "crates/engine" }
+boxcraft-ui-egui = { path = "crates/ui-egui" }
+
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4", features = ["app"] }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+craft-xtask = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4", features = ["layers"] }
+craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+craft-tar = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", rev = "5229d7074a090aac5980eeae887acf87f9ce93b4" }
+
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
+egui = "0.37"
+kvm-ioctls = "0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+wildcard_imports = "deny"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+
+# Cargo only applies these patches at the root. Keep aligned with craft-libs.
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }

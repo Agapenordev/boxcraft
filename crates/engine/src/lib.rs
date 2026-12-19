@@ -1,0 +1,81 @@
+//! Shared operations for interactive and headless clients.
+mod setup;
+pub use setup::{SetupPlan, plan_install};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+pub use boxcraft_host::{Host, LiveSession, Status, check_vm_creation};
+pub use boxcraft_io::{Appliance, inspect};
+use boxcraft_model::Library;
+pub use boxcraft_model::{Definition, Machine, MachineId, Network};
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error(transparent)]
+    Storage(#[from] boxcraft_io::Error),
+    #[error("No machine with ID {0}. Reload to see current definitions.")]
+    Missing(MachineId),
+}
+
+pub struct Manager {
+    path: PathBuf,
+    library: Library,
+}
+
+impl Manager {
+    pub fn open(path: Option<PathBuf>) -> Result<Self, Error> {
+        let path = boxcraft_io::library_path(path)?;
+        let library = boxcraft_io::load(&path)?;
+        Ok(Self { path, library })
+    }
+
+    pub fn reload(&mut self) -> Result<(), Error> {
+        self.library = boxcraft_io::load(&self.path)?;
+        Ok(())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn machines(&self) -> &[Machine] {
+        &self.library.machines
+    }
+
+    pub fn get(&self, id: MachineId) -> Result<&Machine, Error> {
+        self.machines().iter().find(|m| m.id == id).ok_or(Error::Missing(id))
+    }
+
+    pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
+        let id = MachineId::new_v4();
+        let mut next = self.library.clone();
+        next.machines.push(Machine { id, config });
+        self.commit(next)?;
+        Ok(id)
+    }
+
+    pub fn update(&mut self, id: MachineId, config: Definition) -> Result<(), Error> {
+        let mut next = self.library.clone();
+        let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
+        machine.config = config;
+        self.commit(next)
+    }
+
+    pub fn boot_live(&self, id: MachineId, iso: &Path) -> Result<LiveSession, String> {
+        let machine = self.get(id).map_err(|err| err.to_string())?;
+        boxcraft_host::boot_live(&machine.config, iso)
+    }
+
+    pub fn remove(&mut self, id: MachineId) -> Result<(), Error> {
+        self.get(id)?;
+        let mut next = self.library.clone();
+        next.machines.retain(|m| m.id != id);
+        self.commit(next)
+    }
+
+    fn commit(&mut self, next: Library) -> Result<(), Error> {
+        boxcraft_io::save(&self.path, &self.library, &next)?;
+        self.library = next;
+        Ok(())
+    }
+}

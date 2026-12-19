@@ -1,0 +1,19 @@
+[package]
+name = "boxcraft-ui-egui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+boxcraft-engine.workspace = true
+craft-ui.workspace = true
+egui.workspace = true
+craft-behavior.workspace = true
+craft-theme.workspace = true
+craft-dialogs.workspace = true
+eframe.workspace = true
