@@ -82,7 +82,7 @@ def fixture(work, machine, tool):
     disk = work / "library.json.machines" / machine / "disk.qcow2"
     if disk.resolve(strict=True) != disk or not disk.is_file() or disk.stat().st_nlink != 1:
         raise RuntimeError("Unexpected test disk")
-    subprocess.run(["as", "--32", REPO / "scripts/boot-disk-test.S", "-o", "disk.o"], cwd=work, check=True)
+    subprocess.run(["as", "--32", "--defsym", "BOXCRAFT_KEYS=1", REPO / "scripts/boot-disk-test.S", "-o", "disk.o"], cwd=work, check=True)
     subprocess.run(["ld", "-m", "elf_i386", "--oformat", "binary", "-Ttext", "0x7c00", "disk.o", "-o", "disk.bin"],
                    cwd=work, check=True)
     image = ["qemu-io", "-f", "qcow2"]
@@ -114,7 +114,7 @@ def main():
     active = False
     try:
         with session(cli) as (tool, default):
-            assert {"create_machine", "screenshot", "power"}.isdisjoint(default)
+            assert {"create_machine", "screenshot", "power", "send_key"}.isdisjoint(default)
             assert tool("list_machines") == {"machines": []}
             assert tool("host_capabilities")["status"]["state"] == "available"
             assert tool("installer_catalog")["installers"]
@@ -138,12 +138,26 @@ def main():
             assert sample["state"] == "paused" and sample["read_bytes"] > 0
             assert sample["memory_bytes"] == 256 * 1024 * 1024 and not sample["optical_media"]
             assert banner(tool("screenshot", id=machine))
+            assert "send_key" not in both
+        with session(cli, "--machine", machine, "--allow-input") as (tool, keys):
+            assert keys == default | {"send_key"}
+            try:
+                tool("send_key", id=machine, key="f2")
+            except RuntimeError as error:
+                assert "running" in str(error)
+            else:
+                raise RuntimeError("Guest input was accepted during pause")
+        with session(cli, "--machine", machine, "--allow-input", "--allow-capture", "--allow-write") as (tool, all_tools):
+            assert all_tools == (both - {"create_machine"}) | {"send_key"}
             tool("power", id=machine, action="resume")
             wait_for("resumed", lambda: tool("machine_status", id=machine)["state"] == "running")
+            assert tool("send_key", id=machine, key="f2")["sent"] == "f2"
+            wait_for("green guest keyboard acknowledgement",
+                     lambda: tool("screenshot", id=machine).getpixel((0, 0))[1] > 140)
             tool("power", id=machine, action="off", confirm=True)
             wait_for("off", lambda: tool("machine_status", id=machine)["state"] == "off")
             active = False
-        print("MCP grants, snapshots, restored disk boot, guest PNG, pause, resume and power-off passed.")
+        print("MCP grants, snapshots, restored disk boot, guest PNG, pause, resume, F2 input and power-off passed.")
     finally:
         if active:
             subprocess.run([*cli, "power", machine, "off", "--confirm"], timeout=20)

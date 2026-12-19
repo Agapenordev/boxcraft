@@ -34,6 +34,12 @@ mod linux {
         pub fn reconnect(&self, id: MachineId) -> Result<LiveSession, String> {
             self.instance(id)?.attach()
         }
+        pub fn send_key(&self, id: MachineId, key: crate::GuestKey, confirm: bool) -> Result<(), String> {
+            if key.needs_confirmation() && !confirm {
+                return Err("Ctrl+Alt+Del can restart a guest. Get approval and confirm before sending.".into());
+            }
+            self.instance(id)?.send_key(key)
+        }
         pub fn control(&self, id: MachineId, action: Control) -> Result<(), String> {
             self.instance(id)?.control(action)
         }
@@ -147,6 +153,9 @@ mod unsupported {
         }
         pub fn install_state(&self, _: MachineId) -> Option<String> {
             None
+        }
+        pub fn send_key(&self, _: MachineId, _: crate::GuestKey, _: bool) -> Result<(), String> {
+            unavailable()
         }
         pub fn control(&self, _: MachineId, _: Control) -> Result<(), String> {
             unavailable()

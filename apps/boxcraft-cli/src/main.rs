@@ -59,6 +59,9 @@ enum Command {
         /// Allow viewing the current console of a running managed VM.
         #[arg(long)]
         allow_capture: bool,
+        /// Allow sending named keys to the selected machine. Requires --machine.
+        #[arg(long, requires = "machine")]
+        allow_input: bool,
     },
     /// Report the native virtualization backend and its availability.
     Host,
@@ -127,6 +130,13 @@ enum Command {
     },
     /// Make an independent, powered-off copy of a disk guest without snapshot history.
     Clone { id: MachineId, name: String },
+    /// Press one guest key, such as enter, up, esc or f12. Ctrl-alt-del requires --confirm.
+    SendKey {
+        id: MachineId,
+        key: boxcraft_engine::GuestKey,
+        #[arg(long)]
+        confirm: bool,
+    },
     /// Save a guest-only PNG without interrupting the desktop console.
     Capture { id: MachineId, file: PathBuf },
     /// Work with offline BIOS disk snapshots. Restore and delete require --confirm.
@@ -207,8 +217,8 @@ impl Options {
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
     let open = || Manager::open(cli.library.clone());
     let value = match cli.command {
-        Command::Mcp { machine, allow_write, allow_capture } => {
-            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture)?;
+        Command::Mcp { machine, allow_write, allow_capture, allow_input } => {
+            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, allow_input)?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
@@ -264,6 +274,10 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 manager.set_forwards(id, rule)?;
             }
             json!({"id":id,"forwards":manager.get(id)?.forwards})
+        }
+        Command::SendKey { id, key, confirm } => {
+            open()?.send_key(id, key, confirm)?;
+            json!({"id":id,"sent":key.name()})
         }
         Command::Device { id, action } => {
             let control = match action {

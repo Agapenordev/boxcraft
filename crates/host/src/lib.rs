@@ -2,9 +2,11 @@
 use serde::Serialize;
 mod console;
 mod devices;
+mod keys;
 mod live;
 pub use console::{Console, Control, Frame, Notice};
 pub use devices::{Device, Passthrough, devices};
+pub use keys::GuestKey;
 pub use live::boot_desktop;
 pub use live::{boot_with_devices, compatibility};
 #[cfg(any(target_os = "windows", target_os = "macos"))]

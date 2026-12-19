@@ -103,7 +103,7 @@ For a manual install on Linux, use a new machine and replace the UUID below. The
 
 Build the CLI above, then configure a local stdio server with the absolute path to `boxcraft-cli` and the argument `mcp`. For a dedicated lab use `--library /absolute/path/to/lab.json mcp`. See the [client configuration and tool list](docs/MCP.md).
 
-The seven default tools let a client inspect host capabilities, machines, power and setup status, activity, snapshots and the ISO catalog. Two JSON resources expose the library and catalog. Add `--allow-capture` to share guest screens or `--allow-write` to allow machine creation, disk allocation, boot, power and snapshot operations. Each grant covers the selected library unless you limit the server to one VM with `--machine UUID`. Only enable them for a client you trust.
+The seven default tools let a client inspect host capabilities, machines, power and setup status, activity, snapshots and the ISO catalog. Two JSON resources expose the library and catalog. Add `--allow-capture` to share guest screens or `--allow-write` to allow machine creation, disk allocation, boot, power and snapshot operations. Each grant covers the selected library unless you limit the server to one VM with `--machine UUID`. To navigate a guest menu, combine `--machine UUID` with `--allow-input` for named keys. Only grant these permissions to a client you trust.
 
 ## Develop and verify
 

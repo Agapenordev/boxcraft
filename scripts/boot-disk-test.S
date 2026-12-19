@@ -34,6 +34,16 @@ next:
     stosw
     jmp next
 wait:
+.ifdef BOXCRAFT_KEYS
+    # The MCP test sends F2 after a pause and resume. Ack it with a green cell.
+    xorw %ax, %ax
+    int $0x16
+    cmpb $0x3c, %ah
+    jne wait
+    movw $0xb800, %ax
+    movw %ax, %es
+    movw $0x2f20, %es:0
+.endif
     movw $0x8600, %ax
     movw $0xc0, %cx          # About 12.6 seconds for control and capture checks.
     xorw %dx, %dx

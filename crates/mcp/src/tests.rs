@@ -3,7 +3,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn library(dir: &TempDir, allow_write: bool, allow_capture: bool) -> LibraryTools {
-    LibraryTools { machine: None, library: Some(dir.path().join("inventory.json")), allow_write, allow_capture }
+    LibraryTools {
+        allow_input: false,
+        machine: None,
+        library: Some(dir.path().join("inventory.json")),
+        allow_write,
+        allow_capture,
+    }
 }
 
 fn request(method: &str, params: Value) -> Value {
@@ -174,5 +180,43 @@ fn single_machine_scope_filters_inventory_resources_and_every_access_path() {
     ] {
         let error = server.tools().execute(name, &json!({"id":other,"action":"pause"})).unwrap_err();
         assert!(error.to_string().contains("scope"), "{name} returned {error}");
+    }
+}
+
+#[test]
+fn input_requires_a_single_machine_and_a_separate_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = boxcraft_engine::MachineId::new_v4();
+    let denied = json!({"id":id,"key":"enter"});
+    for write in [true, false] {
+        for capture in [true, false] {
+            for input in [true, false] {
+                let mut adapter = library(&dir, write, capture);
+                adapter.allow_input = input;
+                assert!(adapter.execute("send_key", &denied).unwrap_err().to_string().contains("disabled"));
+                adapter.machine = Some(id);
+                let mut server = Server::new(INFO, adapter);
+                let list = server.handle(request("tools/list", json!({}))).unwrap();
+                let tools = list["result"]["tools"].as_array().unwrap();
+                let send = tools.iter().find(|t| t["name"] == "send_key");
+                assert_eq!(send.is_some(), input);
+                if let Some(definition) = send {
+                    assert_eq!(definition["annotations"]["destructiveHint"], true);
+                    let arbitrary = call(&mut server, "send_key", json!({"id":id,"key":"type secret"}));
+                    assert_eq!(arbitrary["error"]["code"], -32602);
+                    let other = boxcraft_engine::MachineId::new_v4();
+                    let wrong = call(&mut server, "send_key", json!({"id":other,"key":"enter"}));
+                    assert!(wrong.to_string().contains("scope"));
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    assert!(
+                        call(&mut server, "send_key", json!({"id":id,"key":"ctrl-alt-del"}))
+                            .to_string()
+                            .contains("confirm")
+                    );
+                } else {
+                    assert!(server.tools().execute("send_key", &denied).unwrap_err().to_string().contains("disabled"));
+                }
+            }
+        }
     }
 }

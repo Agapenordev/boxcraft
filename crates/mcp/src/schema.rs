@@ -2,7 +2,7 @@
 use craft_mcp_server::{Effect, object, string, tool};
 use serde_json::{Value, json};
 
-pub(super) fn definitions(allow_write: bool, allow_capture: bool) -> Vec<Value> {
+pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: bool) -> Vec<Value> {
     let empty = || object(json!({}), &[]);
     let id = || string("Machine UUID from list_machines");
     let machine = || object(json!({"id":id()}), &["id"]);
@@ -64,6 +64,20 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool) -> Vec<Value> 
             "Capture a PNG from a running or paused managed VM. May reveal private guest data.",
             machine(),
             Effect::ReadOnly,
+        ));
+    }
+    if allow_input {
+        let keys: Vec<_> = boxcraft_engine::GuestKey::names().collect();
+        tools.push(tool(
+            "send_key",
+            "Press a guest key",
+            "Send one named key or shortcut to the selected running guest. This may change guest data. Check the screen and get user approval before sending.",
+            object(json!({
+                "id":id(),
+                "key":{"type":"string","enum": keys},
+                "confirm":{"type":"boolean","description":"Required for ctrl-alt-del, which can restart the guest"}
+            }),&["id","key"]),
+            Effect::Files,
         ));
     }
     if allow_write {

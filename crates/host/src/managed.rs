@@ -229,6 +229,16 @@ impl Instance {
         }
         Ok(reader)
     }
+    pub fn send_key(&self, key: crate::GuestKey) -> Result<(), String> {
+        let _guard = lock(&self.dir, "command.lock")?;
+        let mut stream = self.monitor("commands").map_err(text)?;
+        if request(&mut stream, "query-status").map_err(text)?["status"] != "running" {
+            return Err("Guest input requires a running VM".into());
+        }
+        let keys: Vec<_> = key.codes().iter().map(|code| json!({"type":"qcode","data":code})).collect();
+        execute(&mut stream, json!({"execute":"send-key","arguments":{"keys":keys,"hold-time":60}})).map_err(text)?;
+        Ok(())
+    }
     pub fn control(&self, action: Control) -> Result<(), String> {
         let _lock = lock(&self.dir, "command.lock")?;
         let mut stream = self.monitor("commands").map_err(text)?;

@@ -35,9 +35,10 @@ The server also serves the JSON resources `boxcraft://machines` and `boxcraft://
 
 ## Optional grants
 
-For example, run `boxcraft-cli mcp --machine UUID --allow-capture` to let a client view one guest without changing it. Add either flag or both after `mcp`. Each flag is independent. Restart the server to change permissions.
+For example, run `boxcraft-cli mcp --machine UUID --allow-capture` to let a client view one guest without changing it. Add only the flags you need after `mcp`. Guest input, screen capture and writes have independent permissions. Restart the server to change permissions.
 
 - `--allow-capture` exposes `screenshot` with a machine `id`. It opens a read-only view of a running or paused persistent guest and returns a PNG image in memory. The interactive console can stay open. Large frames are sampled to at most 2,304,000 pixels. A screen can reveal private data to your client and its model provider.
+- `--machine UUID --allow-input` exposes `send_key` for one running guest only. This can select a destructive installer action. Require approval for input. Paused guests reject keys and arbitrary typing is unavailable.
 - `--allow-write` exposes the five tools below for a library, or the last four for a single machine. This gives the client permission to change disks and control guests. A `confirm` field acknowledges data loss within a tool call. Anyone with the write grant can supply it. Require interactive client approval for destructive calls.
 
 | Tool | Arguments | Effect |
@@ -48,7 +49,15 @@ For example, run `boxcraft-cli mcp --machine UUID --allow-capture` to let a clie
 | `power` | `id`, `action` | Request `pause`, `resume` or `shutdown`. Forced `off` and `reset` require `"confirm": true`. Poll `machine_status` for the result |
 | `snapshot` | `id`, `name`, `action` | On an offline disk, `create` a snapshot. Both `restore` and `delete` require `"confirm": true` |
 
-The engine enforces the same host, disk and VM checks as the CLI. A grant does not enable unsupported backends. Tool arguments cannot switch libraries, supply host paths, attach media or host devices, send guest input or provide credentials.
+The engine enforces the same host, disk and VM checks as the CLI. A grant does not enable unsupported backends. Tool arguments cannot switch libraries, supply host paths, attach media or host devices, type arbitrary text or provide credentials.
+
+## Navigate a guest menu
+
+Start a trusted machine first. Run `boxcraft-cli mcp --machine UUID --allow-capture --allow-input` for a session that can inspect its display and send named keys. Check the current image and ask before acting on it. A guest can display misleading instructions. The interactive console can remain open, so coordinate input with the person using it.
+
+Use `send_key` with `id` and `key`. The accepted names are `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`, `backspace`, `home`, `end`, `insert`, `delete`, `page-up`, `page-down`, `f1` through `f12`, `alt-tab`, `ctrl-esc` and `ctrl-alt-del`. The last key can reboot the guest and requires `"confirm": true`. Acknowledgement means QEMU accepted the key. Check the next guest screenshot to see the result.
+
+The CLI equivalent is `boxcraft-cli send-key UUID f2`. Each call sends one press and release. No command exposes raw QMP, arbitrary key codes or text entry.
 
 ## Try a read-only session
 
@@ -65,4 +74,4 @@ JSON
 
 ## Test an isolated guest
 
-Run [`scripts/smoke-mcp.py`](../scripts/smoke-mcp.py) on a Linux x86-64 KVM host with Cargo, GNU binutils, QEMU including `qemu-img` and `qemu-io`, Python 3 and Pillow. The opt-in test builds the CLI, exercises all four combinations of grants, creates a temporary library and disk, restores a snapshot and boots the original [BIOS fixture](../scripts/boot-disk-test.S). It checks live disk counters and the guest banner in a PNG, pauses and resumes the VM, confirms power-off and removes the temporary files. It needs no downloaded guest image.
+Run [`scripts/smoke-mcp.py`](../scripts/smoke-mcp.py) on a Linux x86-64 KVM host with Cargo, GNU binutils, QEMU including `qemu-img` and `qemu-io`, Python 3 and Pillow. The opt-in test builds the CLI, exercises all four combinations of grants, creates a temporary library and disk, restores a snapshot and boots the original [BIOS fixture](../scripts/boot-disk-test.S). It checks live disk counters and the guest banner in a PNG, rejects input during pause, resumes the VM, verifies that F2 changes a cell from blue to green inside the BIOS guest, confirms power-off and removes the temporary files. It needs no downloaded guest image.
