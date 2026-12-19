@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn library(dir: &TempDir, allow_write: bool, allow_capture: bool) -> LibraryTools {
-    LibraryTools { library: Some(dir.path().join("inventory.json")), allow_write, allow_capture }
+    LibraryTools { machine: None, library: Some(dir.path().join("inventory.json")), allow_write, allow_capture }
 }
 
 fn request(method: &str, params: Value) -> Value {
@@ -136,4 +136,43 @@ fn screenshot_is_a_png_content_block_and_has_no_output_path() {
     assert_eq!(block["type"], "image");
     assert_eq!(block["mimeType"], "image/png");
     assert!(block["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+}
+
+#[test]
+fn single_machine_scope_filters_inventory_resources_and_every_access_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tools = library(&dir, true, true);
+    let create = |name| {
+        let result = tools.execute("create_machine", &json!({"name":name})).unwrap();
+        let vm: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        vm["id"].as_str().unwrap().to_string()
+    };
+    let selected = create("Visible");
+    let other = create("Private");
+    tools.machine = Some(selected.parse().unwrap());
+    let mut server = Server::new(INFO, tools);
+    let list = data(&call(&mut server, "list_machines", json!({})));
+    assert_eq!(list["machines"].as_array().unwrap().len(), 1);
+    assert_eq!(list["machines"][0]["id"], selected);
+    let resource = server.handle(request("resources/read", json!({"uri":INVENTORY}))).unwrap();
+    assert!(!resource.to_string().contains("Private"));
+    assert!(resource.to_string().contains("Visible"));
+    let advertised = server.handle(request("tools/list", json!({}))).unwrap();
+    assert!(!advertised.to_string().contains("create_machine"));
+    assert_eq!(data(&call(&mut server, "get_machine", json!({"id":selected})))["config"]["name"], "Visible");
+    assert!(server.tools().execute("create_machine", &json!({"name":"Another"})).is_err());
+    for name in [
+        "get_machine",
+        "machine_status",
+        "machine_activity",
+        "list_snapshots",
+        "screenshot",
+        "allocate_disk",
+        "start_machine",
+        "power",
+        "snapshot",
+    ] {
+        let error = server.tools().execute(name, &json!({"id":other,"action":"pause"})).unwrap_err();
+        assert!(error.to_string().contains("scope"), "{name} returned {error}");
+    }
 }

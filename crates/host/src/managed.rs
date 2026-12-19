@@ -88,8 +88,18 @@ fn lock(dir: &Path, name: &str) -> Result<File, String> {
         .truncate(false)
         .open(checked_path(dir, name, false).map_err(text)?)
         .map_err(text)?;
-    file.try_lock().map_err(|_| "Another client is using this console or control channel".to_owned())?;
-    Ok(file)
+    // A periodic activity sample should not make a simultaneous power request fail.
+    // Only wait for the short command channel, never the interactive console.
+    let attempts = if name == "command.lock" { 25 } else { 0 };
+    for attempt in 0..=attempts {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if attempt < attempts => std::thread::sleep(Duration::from_millis(20)),
+            Err(fs::TryLockError::Error(e)) => return Err(text(e)),
+            Err(fs::TryLockError::WouldBlock) => break,
+        }
+    }
+    Err("Another client is using this console or control channel".into())
 }
 
 // Open relative to a directory fd so long library paths don't exceed sockaddr_un.
@@ -242,6 +252,17 @@ impl Instance {
         };
         execute(&mut stream, value).map_err(text)?;
         Ok(())
+    }
+    pub fn activity(&self) -> Result<crate::Activity, String> {
+        let _lock = lock(&self.dir, "command.lock")?;
+        let mut stream = self.monitor("commands").map_err(text)?;
+        let mut query = |name| request(&mut stream, name).map_err(text);
+        let status = query("query-status")?;
+        let cpus = query("query-cpus-fast")?;
+        let memory = query("query-memory-size-summary")?;
+        let blocks = query("query-block")?;
+        let counters = query("query-blockstats")?;
+        sample(self.network, &status, &cpus, &memory, &blocks, &counters)
     }
     pub fn state(&self) -> Result<String, String> {
         if let Some(exit) = self.try_wait().map_err(text)? {
@@ -461,4 +482,54 @@ fn stale_pid_is_not_an_orderly_exit_or_permission_to_control() {
     fs::write(dir.join("qemu.pid"), std::process::id().to_string()).unwrap();
     assert_eq!(session.state().unwrap(), "interrupted");
     assert!(session.quit().is_err());
+}
+
+fn sample(
+    nat: bool,
+    status: &Value,
+    cpus: &Value,
+    memory: &Value,
+    blocks: &Value,
+    counters: &Value,
+) -> Result<crate::Activity, String> {
+    let invalid = "QEMU returned an incomplete activity sample";
+    let disk = counters
+        .as_array()
+        .and_then(|devices| devices.iter().find(|d| d["node-name"] == "system"))
+        .ok_or("No counters available for the system disk")?;
+    let optical_media =
+        blocks.as_array().ok_or(invalid)?.iter().any(|d| d["removable"] == true && d["inserted"].is_object());
+    Ok(crate::Activity {
+        state: status["status"].as_str().ok_or(invalid)?.to_owned(),
+        cpus: cpus.as_array().ok_or(invalid)?.len(),
+        memory_bytes: memory["base-memory"].as_u64().ok_or(invalid)?,
+        nat,
+        optical_media,
+        read_bytes: disk["stats"]["rd_bytes"].as_u64().ok_or(invalid)?,
+        written_bytes: disk["stats"]["wr_bytes"].as_u64().ok_or(invalid)?,
+    })
+}
+
+#[test]
+fn activity_uses_only_the_system_disk_and_excludes_private_paths() {
+    let probe = |counters: &Value| {
+        sample(
+            true,
+            &json!({"status":"paused"}),
+            &json!([{}, {}]),
+            &json!({"base-memory": 536870912}),
+            &json!([{"removable":true,"inserted":{"file":"/private/path.iso"}}]),
+            counters,
+        )
+    };
+    let data = probe(&json!([
+        {"node-name":"cdrom","stats":{"rd_bytes":99,"wr_bytes":99}},
+        {"node-name":"system","stats":{"rd_bytes":5,"wr_bytes":17}}
+    ]))
+    .unwrap();
+    assert!(data.optical_media && data.nat);
+    assert_eq!((data.cpus, data.read_bytes, data.written_bytes), (2, 5, 17));
+    assert!(!serde_json::to_string(&data).unwrap().contains("private"));
+    assert!(probe(&json!([])).is_err());
+    assert!(probe(&json!([{"node-name":"system","stats":{"rd_bytes":1}}])).is_err());
 }

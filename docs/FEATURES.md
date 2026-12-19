@@ -89,12 +89,12 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | VIEW03 | V W4 W6 W12 | Configurable GPU, VRAM, 2D and 3D acceleration, Direct3D and OpenGL workload targets and software fallback. Show the effective renderer. | M3 | Planned |
 | VIEW04 | V W4 W7 W10 | Click to capture, Ctrl+Alt to release, US keyboard, pointer and guest key combinations including Ctrl+Alt+Del and Ctrl+Alt+F1–F12. Verify release on focus loss. Add layouts, scan codes, remote X, relative input and custom hotkeys. | M1 | Partial |
 | VIEW05 | V W4 W6 | Seamless application windows including historical Unity workflows. Launch, switch and close guest apps from the host. | M3 | Planned |
-| VIEW06 | V W4 | Save PNGs from the viewer or a detached guest, including while paused. Show a live preview. Add clipboard, audio/video recording, monitor selection, quality and size limits. Play back a finalized recording. | M2 | Partial |
+| VIEW06 | V W4 | Save PNGs from the viewer, CLI or MCP while the guest is attached, detached or paused. Show a live preview. Add clipboard, audio/video recording, monitor selection, quality and size limits. Play back a finalized recording. | M2 | Partial |
 | GUEST01 | V W3 W11 | Guest tools install, upgrade, start, repair, disable and uninstall. Negotiate versions and present a fallback for unsupported guests. | M2 | Planned |
 | GUEST02 | V W4 W11 | Bidirectional and one-way clipboard and drag/drop for text, images and files. Enforce disabled directions, quotas and cancellation. | M2 | Planned |
 | GUEST03 | V W4 W10 | Persistent or temporary shared folders, read-only mounts, automount, drive letters, links and other-user shares. Prevent escape from exported roots. | M2 | Planned |
 | GUEST04 | V W6 W16 | Guest processes, environments, dual-pane host and guest file transfer, directory operations, variables, guest properties, IP discovery and SSH profiles. Expire credentials on disconnect. | M3 | Planned |
-| GUEST05 | V W4 | Session details, guest notifications, activity, additions status, clocks, heartbeat and resource telemetry. Mark stale samples after suspend. | M2 | Planned |
+| GUEST05 | V W4 | Read QEMU session state, CPU count, RAM allocation, media presence and system disk counters via CLI and MCP. Add guest notifications, tools status, clocks and heartbeat. Mark stale samples after suspend. | M2 | Partial |
 
 ## Networking, security and remote management
 
@@ -127,8 +127,8 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | API03 | V W16 | CLI power, snapshots, full clones, link control, installer ejection and PNG capture for disk guests. Complete vmrun and VBoxManage workflows including guest commands, devices, shares, files and variables. Run a lab entirely headless. | M3 | Partial |
 | API04 | W17 W18 25 | Startup flags and shortcuts, UI suppression, vmcli device and config operations, dictTool-style preferences and VMX edits. Change one key without dropping unknowns. | M3 | Planned |
 | API05 | V W19 | Authenticated local REST service, inventory, hardware, network, port forwarding and encrypted power actions. Verify authorization and bind defaults. | M3 | Planned |
-| API06 | Craft | [MCP tools and resources](MCP.md) run locally with library-wide grants (API07). Add authenticated local IPC, control protocol, scoped file roots and per-action grants. Deny ungranted guest and host operations. | M3 | Partial |
-| API07 | Craft | Serve a single library over MCP stdio with read-only defaults. Exercise all four combinations of write and screenshot grants. Reject file paths, unconfirmed destructive operations and batches. | M1 | Working |
+| API06 | Craft | [MCP tools and resources](MCP.md) run locally with library or machine scope (API07). Add authenticated local IPC, control protocol, scoped file roots and per-action grants. Deny ungranted guest and host operations. | M3 | Partial |
+| API07 | Craft | Serve a library or one VM over MCP stdio with read-only defaults. Verify both resources and tools respect machine scope. Exercise all four combinations of write and screenshot grants. Reject file paths, unconfirmed destructive operations and batches. | M1 | Working |
 | OPS01 | W14 W11 | Logs, debug levels, diagnostics, redacted support bundles from desktop and CLI, help and support links. Preview contents before any transfer. | M2 | Planned |
 | OPS02 | V W6 | Serial debugging, remote guest debug, tracing, metrics, activity overview, performance tuning and troubleshooting mode. Remove debug endpoints on stop. | M3 | Planned |
 | OPS03 | W15 | Container engine lifecycle, registry authentication, pull, build, push, inspect, run, exec, logs, networking, storage and cleanup. Run an isolated local image. | M4 | Planned |

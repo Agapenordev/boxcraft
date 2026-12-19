@@ -50,6 +50,9 @@ struct Cli {
 enum Command {
     /// Serve the local BoxCraft MCP tools over stdio. Read-only by default.
     Mcp {
+        /// Restrict inventory and operations to one existing machine UUID.
+        #[arg(long)]
+        machine: Option<MachineId>,
         /// Allow library changes, disk allocation, power actions and snapshot edits.
         #[arg(long)]
         allow_write: bool,
@@ -103,6 +106,8 @@ enum Command {
     },
     /// Query the persistent session and last installer state.
     Status { id: MachineId },
+    /// Read CPU count, memory, disk I/O counters and device presence for the current boot.
+    Activity { id: MachineId },
     /// Show or replace local NAT port rules. Repeat --rule tcp:2222:22 to set multiple rules.
     Forward {
         id: MachineId,
@@ -122,7 +127,7 @@ enum Command {
     },
     /// Make an independent, powered-off copy of a disk guest without snapshot history.
     Clone { id: MachineId, name: String },
-    /// Save a guest PNG. Close or detach any other console client first.
+    /// Save a guest-only PNG without interrupting the desktop console.
     Capture { id: MachineId, file: PathBuf },
     /// Work with offline BIOS disk snapshots. Restore and delete require --confirm.
     Snapshot {
@@ -202,8 +207,8 @@ impl Options {
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
     let open = || Manager::open(cli.library.clone());
     let value = match cli.command {
-        Command::Mcp { allow_write, allow_capture } => {
-            boxcraft_mcp::serve(cli.library, allow_write, allow_capture)?;
+        Command::Mcp { machine, allow_write, allow_capture } => {
+            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture)?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
@@ -248,6 +253,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             })?;
             json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id)})
         }
+        Command::Activity { id } => json!({"id":id,"activity":open()?.activity(id)?}),
         Command::Status { id } => {
             let manager = open()?;
             json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"disk":manager.get(id)?.disk})

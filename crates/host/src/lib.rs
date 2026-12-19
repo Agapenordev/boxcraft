@@ -13,6 +13,19 @@ mod platform;
 pub use live::{LiveSession, boot_live};
 use std::env::consts::{ARCH, OS};
 
+/// A point-in-time, path-free sample of a running managed guest. Disk
+/// counters cover the system disk since this QEMU process started.
+#[derive(Clone, Debug, Serialize)]
+pub struct Activity {
+    pub state: String,
+    pub cpus: usize,
+    pub memory_bytes: u64,
+    pub nat: bool,
+    pub optical_media: bool,
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Host {
     pub os: &'static str,

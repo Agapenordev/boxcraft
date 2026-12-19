@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub use boxcraft_host::{
-    Console, Control, Device, Frame, Host, LiveSession, Notice, Passthrough, Status, boot_desktop, boot_with_devices,
-    check_vm_creation, compatibility, devices,
+    Activity, Console, Control, Device, Frame, Host, LiveSession, Notice, Passthrough, Status, boot_desktop,
+    boot_with_devices, check_vm_creation, compatibility, devices,
 };
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;

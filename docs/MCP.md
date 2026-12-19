@@ -17,7 +17,7 @@ Build the CLI with `cargo build --locked -p boxcraft-cli`. A client that uses an
 }
 ```
 
-The parent process chooses the library and grants when it starts the server. All UUIDs in that library are in scope. Use a separate library for experiments. Anyone who controls this server's input can exercise all enabled tools, so use a trusted client and review its approval settings. Closing standard input ends the server. Persistent guests keep running.
+The parent process chooses the library and grants when it starts the server. By default the client can see all UUIDs in that library. Add `--machine UUID` after `mcp` to expose one guest. Both inventory interfaces filter out other machines. This scope applies to every guest operation, including screenshots, and disables machine creation. Host capabilities and the bundled catalog remain available. Use a separate library for experiments. Anyone who controls this server's input can exercise all enabled tools, so use a trusted client and review its approval settings. Closing standard input ends the server. Persistent guests keep running.
 
 ## Default tools
 
@@ -27,6 +27,7 @@ The parent process chooses the library and grants when it starts the server. All
 | `list_machines` | None | UUIDs, names, guest labels and disk presence |
 | `get_machine` | `id` | Saved definition and disk metadata |
 | `machine_status` | `id` | Persistent guest power and guided installation state |
+| `machine_activity` | `id` | Live or paused VM state, vCPUs, configured RAM in bytes, NAT adapter, optical media and cumulative system disk bytes read and written since launch |
 | `list_snapshots` | `id` | Snapshot names for an offline disk, or an empty list for a definition without a disk |
 | `installer_catalog` | None | Bundled ISO catalog with URLs, sizes and digests. No downloads |
 
@@ -34,10 +35,10 @@ The server also serves the JSON resources `boxcraft://machines` and `boxcraft://
 
 ## Optional grants
 
-Add either flag or both after `mcp`. Each flag is independent. Restart the server to change permissions.
+For example, run `boxcraft-cli mcp --machine UUID --allow-capture` to let a client view one guest without changing it. Add either flag or both after `mcp`. Each flag is independent. Restart the server to change permissions.
 
 - `--allow-capture` exposes `screenshot` with a machine `id`. It opens a read-only view of a running or paused persistent guest and returns a PNG image in memory. The interactive console can stay open. Large frames are sampled to at most 2,304,000 pixels. A screen can reveal private data to your client and its model provider.
-- `--allow-write` exposes the five tools below. This gives the client permission to change disks and control guests. A `confirm` field acknowledges data loss within a tool call. Anyone with the write grant can supply it. Require interactive client approval for destructive calls.
+- `--allow-write` exposes the five tools below for a library, or the last four for a single machine. This gives the client permission to change disks and control guests. A `confirm` field acknowledges data loss within a tool call. Anyone with the write grant can supply it. Require interactive client approval for destructive calls.
 
 | Tool | Arguments | Effect |
 | --- | --- | --- |
@@ -64,4 +65,4 @@ JSON
 
 ## Test an isolated guest
 
-Run [`scripts/smoke-mcp.py`](../scripts/smoke-mcp.py) on a Linux x86-64 KVM host with Cargo, GNU binutils, QEMU including `qemu-img` and `qemu-io`, Python 3 and Pillow. The opt-in test builds the CLI, exercises all four combinations of grants, creates a temporary library and disk, restores a snapshot and boots the original [BIOS fixture](../scripts/boot-disk-test.S). It checks the guest banner in a PNG, pauses and resumes the VM, confirms power-off and removes the temporary files. It needs no downloaded guest image.
+Run [`scripts/smoke-mcp.py`](../scripts/smoke-mcp.py) on a Linux x86-64 KVM host with Cargo, GNU binutils, QEMU including `qemu-img` and `qemu-io`, Python 3 and Pillow. The opt-in test builds the CLI, exercises all four combinations of grants, creates a temporary library and disk, restores a snapshot and boots the original [BIOS fixture](../scripts/boot-disk-test.S). It checks live disk counters and the guest banner in a PNG, pauses and resumes the VM, confirms power-off and removes the temporary files. It needs no downloaded guest image.

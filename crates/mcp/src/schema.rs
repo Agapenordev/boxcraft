@@ -36,6 +36,13 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool) -> Vec<Value> 
             Effect::ReadOnly,
         ),
         tool(
+            "machine_activity",
+            "Machine activity",
+            "Sample the running or paused VM. Guest CPU count, configured memory, installer presence, NAT adapter and system disk bytes since launch.",
+            machine(),
+            Effect::ReadOnly,
+        ),
+        tool(
             "list_snapshots",
             "List snapshots",
             "List disk snapshots while the VM is off.",

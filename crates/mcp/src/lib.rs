@@ -17,13 +17,19 @@ const INFO: Info =
 
 struct LibraryTools {
     library: Option<PathBuf>,
+    machine: Option<MachineId>,
     allow_write: bool,
     allow_capture: bool,
 }
 
 /// The caller grants access to exactly one local BoxCraft inventory for the session.
-pub fn serve(library: Option<PathBuf>, allow_write: bool, allow_capture: bool) -> Result<(), String> {
-    LibraryTools { library, allow_write, allow_capture }
+pub fn serve(
+    library: Option<PathBuf>,
+    machine: Option<MachineId>,
+    allow_write: bool,
+    allow_capture: bool,
+) -> Result<(), String> {
+    LibraryTools { library, machine, allow_write, allow_capture }
         .run(io::stdin().lock(), io::stdout().lock())
         .map_err(|error| error.to_string())
 }
@@ -55,6 +61,7 @@ impl LibraryTools {
         let machines: Vec<_> = manager
             .machines()
             .iter()
+            .filter(|m| self.machine.is_none_or(|id| m.id == id))
             .map(|m| json!({"id":m.id, "name":m.config.name, "guest":m.config.guest, "has_disk":m.disk.is_some()}))
             .collect();
         Ok(json!({"machines":machines}))
@@ -63,13 +70,27 @@ impl LibraryTools {
     fn execute(&self, name: &str, args: &Value) -> Result<Value, Box<dyn std::error::Error>> {
         // Open afresh so an edit from the desktop or another CLI is visible immediately.
         let open = || Manager::open(self.library.clone());
-        let id =
-            || args["id"].as_str().ok_or("Missing machine ID")?.parse::<MachineId>().map_err(|_| "Invalid machine ID");
+        // Authorize the UUID before opening any guest-specific resource.
+        let id = || -> Result<MachineId, &'static str> {
+            let id = args["id"]
+                .as_str()
+                .ok_or("Missing machine ID")?
+                .parse::<MachineId>()
+                .map_err(|_| "Invalid machine ID")?;
+            if self.machine.is_some_and(|allowed| allowed != id) {
+                return Err("This machine is outside the session scope");
+            }
+            Ok(id)
+        };
         let data = match name {
             "host_capabilities" => json!(Host::probe()),
             "list_machines" => self.inventory()?,
             "installer_catalog" => installers(),
             "get_machine" => json!(open()?.get(id()?)?),
+            "machine_activity" => {
+                let id = id()?;
+                json!({"id":id,"activity":open()?.activity(id)?})
+            }
             "machine_status" => {
                 let manager = open()?;
                 let id = id()?;
@@ -86,6 +107,9 @@ impl LibraryTools {
             "screenshot" => return Err("Guest capture is disabled".into()),
             // Check the grant at execution too, independently of advertised schemas.
             _ if !self.allow_write => return Err("This session is read-only".into()),
+            "create_machine" if self.machine.is_some() => {
+                return Err("Machine creation is disabled in single-machine sessions".into());
+            }
             "create_machine" => {
                 let mut config = json!(Definition::default());
                 for (key, value) in args.as_object().ok_or("Expected machine settings")? {
@@ -183,7 +207,11 @@ impl Tools for LibraryTools {
     }
 
     fn list(&mut self) -> Vec<Value> {
-        schema::definitions(self.allow_write, self.allow_capture)
+        let mut tools = schema::definitions(self.allow_write, self.allow_capture);
+        if self.machine.is_some() {
+            tools.retain(|tool| tool["name"] != "create_machine");
+        }
+        tools
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Value {

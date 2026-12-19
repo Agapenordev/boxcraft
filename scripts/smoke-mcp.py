@@ -134,6 +134,9 @@ def main():
             assert both == writes | screens
             tool("power", id=machine, action="pause")
             wait_for("paused", lambda: tool("machine_status", id=machine)["state"] == "paused")
+            sample = tool("machine_activity", id=machine)["activity"]
+            assert sample["state"] == "paused" and sample["read_bytes"] > 0
+            assert sample["memory_bytes"] == 256 * 1024 * 1024 and not sample["optical_media"]
             assert banner(tool("screenshot", id=machine))
             tool("power", id=machine, action="resume")
             wait_for("resumed", lambda: tool("machine_status", id=machine)["state"] == "running")
