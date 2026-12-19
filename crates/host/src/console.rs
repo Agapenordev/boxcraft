@@ -12,6 +12,8 @@ pub enum Control {
     Reset,
     PowerOff,
     CtrlAltDel,
+    Eject,
+    Link(bool),
     Key(u32, bool),
     Pointer(u16, u16, u8),
 }

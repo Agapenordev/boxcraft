@@ -10,6 +10,13 @@ use std::io::{IsTerminal, Read};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, ValueEnum)]
+enum DeviceAction {
+    Connect,
+    Disconnect,
+    Eject,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Power {
     Pause,
     Resume,
@@ -41,6 +48,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the local BoxCraft MCP tools over stdio. Read-only by default.
+    Mcp {
+        /// Allow library changes, disk allocation, power actions and snapshot edits.
+        #[arg(long)]
+        allow_write: bool,
+        /// Allow viewing the current console of a running managed VM.
+        #[arg(long)]
+        allow_capture: bool,
+    },
     /// Report the native virtualization backend and its availability.
     Host,
     /// Create and immediately release an empty VM. No guest code is run.
@@ -87,6 +103,16 @@ enum Command {
     },
     /// Query the persistent session and last installer state.
     Status { id: MachineId },
+    /// Show or replace local NAT port rules. Repeat --rule tcp:2222:22 to set multiple rules.
+    Forward {
+        id: MachineId,
+        #[arg(long)]
+        rule: Vec<boxcraft_engine::Forward>,
+        #[arg(long, conflicts_with = "rule")]
+        clear: bool,
+    },
+    /// Connect or disconnect the virtual cable, or request optical ejection.
+    Device { id: MachineId, action: DeviceAction },
     /// Send a power command to a disk guest. Off and reset require --confirm.
     Power {
         id: MachineId,
@@ -174,8 +200,12 @@ impl Options {
 }
 
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
-    let open = || Manager::open(cli.library);
+    let open = || Manager::open(cli.library.clone());
     let value = match cli.command {
+        Command::Mcp { allow_write, allow_capture } => {
+            boxcraft_mcp::serve(cli.library, allow_write, allow_capture)?;
+            return Ok(None);
+        }
         Command::Host => json!(Host::probe()),
         Command::Check => {
             check_vm_creation()?;
@@ -219,6 +249,22 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let manager = open()?;
             json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"disk":manager.get(id)?.disk})
         }
+        Command::Forward { id, rule, clear } => {
+            let mut manager = open()?;
+            if clear || !rule.is_empty() {
+                manager.set_forwards(id, rule)?;
+            }
+            json!({"id":id,"forwards":manager.get(id)?.forwards})
+        }
+        Command::Device { id, action } => {
+            let control = match action {
+                DeviceAction::Connect => Control::Link(true),
+                DeviceAction::Disconnect => Control::Link(false),
+                DeviceAction::Eject => Control::Eject,
+            };
+            open()?.control(id, control)?;
+            json!({"id":id,"requested":format!("{control:?}")})
+        }
         Command::Power { id, action, confirm } => {
             let control = match action {
                 Power::Pause => Control::Pause,
@@ -237,21 +283,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!(manager.get(copy)?)
         }
         Command::Capture { id, file } => {
-            let session = open()?.reconnect(id)?;
-            let console = session.console().ok_or("Missing display")?;
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
-            let frame = loop {
-                if let Some(f) = console.frame() {
-                    break f;
-                }
-                if let Some(boxcraft_engine::Notice::Error(reason)) = console.next_event() {
-                    return Err(reason.into());
-                }
-                if std::time::Instant::now() > until {
-                    return Err("Timed out waiting for display".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            };
+            let frame = open()?.capture(id)?;
             let dest = std::fs::File::create_new(&file)?;
             craft_png::write_8bit(
                 dest,

@@ -1,5 +1,5 @@
 //! Persistent guests share a lifecycle between the desktop and CLI.
-use super::{Control, LiveSession, MachineId, Manager, Passthrough};
+use super::{Control, Frame, LiveSession, MachineId, Manager, Passthrough};
 use std::path::Path;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -14,6 +14,10 @@ mod linux {
                 return Err("No disk attached".into());
             }
             Instance::load(&self.disk_dir(id)?, id)
+        }
+        /// A read-only display connection leaves the interactive console in place.
+        pub fn capture(&self, id: MachineId) -> Result<super::Frame, String> {
+            self.instance(id)?.capture()
         }
         pub fn is_running(&self, id: MachineId) -> bool {
             self.instance(id).is_ok_and(|r| r.running())
@@ -62,12 +66,14 @@ mod linux {
                 return Err("This machine is running. Reconnect to it instead.".into());
             }
             let lease = self.lease(id)?;
-            let config = &self.get(id).map_err(|e| e.to_string())?.config;
+            let machine = self.get(id).map_err(|e| e.to_string())?;
+            let config = &machine.config;
             let result = managed::start(Boot {
                 id,
                 config,
                 dir: &lease.dir,
                 image: &lease.image,
+                forwards: &machine.forwards,
                 efi: lease.efi.as_ref(),
                 devices,
                 optical,
@@ -121,6 +127,9 @@ mod unsupported {
         Err("Disk boot requires a Linux x86-64 host.".into())
     }
     impl Manager {
+        pub fn capture(&self, _: MachineId) -> Result<super::Frame, String> {
+            unavailable()
+        }
         pub fn is_running(&self, _: MachineId) -> bool {
             false
         }

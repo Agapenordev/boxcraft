@@ -6,7 +6,7 @@ for program in as ld xorriso jq python3 timeout qemu-img qemu-io qemu-system-x86
     command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 1; }
 done
 python3 -c "from PIL import Image"
-cargo build --locked -p boxcraft-cli
+cargo build --locked -j4 -p boxcraft-cli
 cli=$(realpath "${CARGO_TARGET_DIR:-target}/debug/boxcraft-cli")
 "$cli" check
 scratch=$(mktemp -d /tmp/boxcraft-disk.XXXXXXXX)

@@ -1,0 +1,91 @@
+//! NAT preferences persist independently from the currently selected network mode.
+use super::{Error, Forward, MachineId, Manager};
+
+impl Manager {
+    /// Replace all rules after verifying the machine is idle and the library is current.
+    pub fn set_forwards(&mut self, id: MachineId, forwards: Vec<Forward>) -> Result<(), Error> {
+        let _lease = self.edit_guard(id)?;
+        let mut next = self.library.clone();
+        let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
+        machine.forwards = forwards;
+        self.commit(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Forward, Manager};
+    use crate::{Definition, Network, Transport};
+    use std::fs;
+
+    #[test]
+    fn rules_follow_the_machine_and_reject_conflicting_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lab.json");
+        let mut manager = Manager::open(Some(path.clone())).unwrap();
+        let id = manager.create(Definition { name: "Lab".into(), ..Default::default() }).unwrap();
+        let mut stale = Manager::open(Some(path.clone())).unwrap();
+        let tcp = Forward { protocol: Transport::Tcp, host_port: 2222, guest_port: 22 };
+        let udp = Forward { protocol: Transport::Udp, ..tcp };
+        manager.set_forwards(id, vec![tcp, udp]).unwrap();
+        assert!(stale.set_forwards(id, vec![]).is_err());
+        for network in [Network::Nat, Network::Disconnected] {
+            let mut config = manager.get(id).unwrap().config.clone();
+            config.network = network;
+            manager.update(id, config).unwrap();
+            manager.reload().unwrap();
+            assert_eq!(manager.get(id).unwrap().forwards, [tcp, udp]);
+        }
+        let before = fs::read(&path).unwrap();
+        for bad in [
+            vec![tcp, Forward { guest_port: 23, ..tcp }],
+            vec![Forward { host_port: 1023, ..udp }],
+            vec![Forward { guest_port: 0, ..tcp }],
+            (2000..2033).map(|host_port| Forward { host_port, ..tcp }).collect(),
+        ] {
+            assert!(manager.set_forwards(id, bad).is_err());
+            assert_eq!(manager.get(id).unwrap().forwards, [tcp, udp]);
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        manager.set_forwards(id, vec![]).unwrap();
+        assert!(!fs::read_to_string(path).unwrap().contains("forwards"));
+    }
+
+    #[test]
+    fn edited_json_cannot_bind_outside_loopback_or_skip_port_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lab.json");
+        let mut manager = Manager::open(Some(path.clone())).unwrap();
+        let id = manager.create(Definition { name: "Lab".into(), ..Default::default() }).unwrap();
+        manager.set_forwards(id, vec!["tcp:2222:22".parse().unwrap()]).unwrap();
+        let valid = fs::read_to_string(&path).unwrap();
+        let field = "\"host_port\": 2222";
+        assert!(valid.contains(field));
+        for replacement in ["\"host_port\": 0", "\"host_port\": 2222, \"bind\": \"0.0.0.0\""] {
+            fs::write(&path, valid.replace(field, replacement)).unwrap();
+            assert!(manager.reload().is_err());
+        }
+        assert_eq!(manager.get(id).unwrap().forwards[0].host_port, 2222);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "requires qemu-img"]
+    fn busy_disk_refuses_changes_and_clones_have_no_listeners() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lab.json");
+        let mut manager = Manager::open(Some(path)).unwrap();
+        let id = manager
+            .create(Definition { name: "Source".into(), disk_gib: 1, network: Network::Nat, ..Default::default() })
+            .unwrap();
+        manager.allocate_disk(id).unwrap();
+        let rule = "tcp:2222:22".parse().unwrap();
+        manager.set_forwards(id, vec![rule]).unwrap();
+        let lease = manager.lease(id).unwrap();
+        assert!(manager.set_forwards(id, vec![]).is_err());
+        drop(lease);
+        let clone = manager.clone_machine(id, "Copy".into()).unwrap();
+        assert!(manager.get(clone).unwrap().forwards.is_empty());
+        assert_eq!(manager.get(id).unwrap().forwards, [rule]);
+    }
+}

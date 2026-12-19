@@ -1,4 +1,6 @@
 //! Host-independent VM intent and explicit managed disk identities.
+mod network;
+pub use network::{Forward, Transport};
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -118,6 +120,14 @@ pub enum Invalid {
     DiskIdentity,
     #[error("An attached disk fixes capacity, architecture and firmware")]
     DiskProfile,
+    #[error("Use tcp:2222:22 or udp:5353:53 with host and guest port numbers")]
+    ForwardFormat,
+    #[error("Use host ports 1024–65535 and guest ports 1–65535")]
+    ForwardPorts,
+    #[error("Choose up to 32 port forwards per machine")]
+    ForwardLimit,
+    #[error("Multiple rules use {0} host port {1}")]
+    ForwardConflict(Transport, u16),
     #[error("Missing or duplicate machine ID")]
     Identity,
     #[error("The library already contains 1024 machines")]
@@ -164,6 +174,8 @@ pub struct Machine {
     pub config: Definition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<Disk>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<Forward>,
 }
 
 impl Machine {
@@ -204,6 +216,7 @@ impl Library {
         for machine in &self.machines {
             machine.config.validate()?;
             machine.validate_disk()?;
+            machine.validate_forwards()?;
             if machine.disk.as_ref().is_some_and(|d| !disks.insert(d.id)) {
                 return Err(Invalid::DiskIdentity);
             }

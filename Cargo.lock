@@ -609,6 +609,7 @@ name = "boxcraft-cli"
 version = "0.1.0"
 dependencies = [
  "boxcraft-engine",
+ "boxcraft-mcp",
  "clap",
  "craft-jsonrpc",
  "craft-png",
@@ -658,6 +659,17 @@ dependencies = [
  "thiserror 2.0.21",
  "ureq",
  "zeroize",
+]
+
+[[package]]
+name = "boxcraft-mcp"
+version = "0.1.0"
+dependencies = [
+ "boxcraft-engine",
+ "craft-mcp-server",
+ "craft-png",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1231,6 +1243,14 @@ dependencies = [
  "craft-xml",
  "egui",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-mcp-server"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=5229d7074a090aac5980eeae887acf87f9ce93b4#5229d7074a090aac5980eeae887acf87f9ce93b4"
+dependencies = [
  "serde_json",
 ]
 

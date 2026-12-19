@@ -16,6 +16,8 @@ impl Manager {
         let new_id = MachineId::new_v4();
         machine.id = new_id;
         machine.config.name = name;
+        // A clone has its own network identity and must not inherit host listeners.
+        machine.forwards.clear();
         machine.disk = Some(Disk { id: MachineId::new_v4(), ..source.disk.clone() });
         let mut next = self.library.clone();
         next.machines.push(machine);

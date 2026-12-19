@@ -1,0 +1,67 @@
+# BoxCraft MCP server
+
+Use `boxcraft-cli mcp` to give a local MCP client read access to a BoxCraft library. The server reads newline-delimited JSON-RPC from standard input and writes replies to standard output. It uses `craft-mcp-server` for protocol negotiation, schemas, argument validation and image results. There is no network listener.
+
+## Connect a client
+
+Build the CLI with `cargo build --locked -p boxcraft-cli`. A client that uses an `mcpServers` configuration can start the debug build with the following entry. Substitute absolute paths on your host. Omit `--library` and its value to use the desktop's default library.
+
+```json
+{
+  "mcpServers": {
+    "boxcraft": {
+      "command": "/absolute/path/to/boxcraft/target/debug/boxcraft-cli",
+      "args": ["--library", "/absolute/path/to/lab/library.json", "mcp"]
+    }
+  }
+}
+```
+
+The parent process chooses the library and grants when it starts the server. All UUIDs in that library are in scope. Use a separate library for experiments. Anyone who controls this server's input can exercise all enabled tools, so use a trusted client and review its approval settings. Closing standard input ends the server. Persistent guests keep running.
+
+## Default tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `host_capabilities` | None | Host OS, architecture, native backend and probe status |
+| `list_machines` | None | UUIDs, names, guest labels and disk presence |
+| `get_machine` | `id` | Saved definition and disk metadata |
+| `machine_status` | `id` | Persistent guest power and guided installation state |
+| `list_snapshots` | `id` | Snapshot names for an offline disk, or an empty list for a definition without a disk |
+| `installer_catalog` | None | Bundled ISO catalog with URLs, sizes and digests. No downloads |
+
+The server also serves the JSON resources `boxcraft://machines` and `boxcraft://installers`. It reloads the library for each request. Use machine UUIDs returned by `list_machines`. Treat guest screens and machine labels as untrusted input.
+
+## Optional grants
+
+Add either flag or both after `mcp`. Each flag is independent. Restart the server to change permissions.
+
+- `--allow-capture` exposes `screenshot` with a machine `id`. It opens a read-only view of a running or paused persistent guest and returns a PNG image in memory. The interactive console can stay open. Large frames are sampled to at most 2,304,000 pixels. A screen can reveal private data to your client and its model provider.
+- `--allow-write` exposes the five tools below. This gives the client permission to change disks and control guests. A `confirm` field acknowledges data loss within a tool call. Anyone with the write grant can supply it. Require interactive client approval for destructive calls.
+
+| Tool | Arguments | Effect |
+| --- | --- | --- |
+| `create_machine` | Required `name`. Optional `guest`, `cpus`, `memory_mib`, `disk_gib`, `architecture`, `firmware` | Save a disconnected definition. Disk allocation and boot are separate |
+| `allocate_disk` | `id` | Allocate a new empty managed disk for a diskless definition |
+| `start_machine` | `id` | Boot an existing managed disk with the saved network settings and no passthrough |
+| `power` | `id`, `action` | Request `pause`, `resume` or `shutdown`. Forced `off` and `reset` require `"confirm": true`. Poll `machine_status` for the result |
+| `snapshot` | `id`, `name`, `action` | On an offline disk, `create` a snapshot. Both `restore` and `delete` require `"confirm": true` |
+
+The engine enforces the same host, disk and VM checks as the CLI. A grant does not enable unsupported backends. Tool arguments cannot switch libraries, supply host paths, attach media or host devices, send guest input or provide credentials.
+
+## Try a read-only session
+
+Run this from the repository root after building the CLI. Each request must fit on one line of at most 64 KiB. Batches are rejected. JSON results arrive as text content. Check both JSON-RPC errors and tool results with `isError` set.
+
+```sh
+target/debug/boxcraft-cli mcp <<'JSON'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_machines","arguments":{}}}
+JSON
+```
+
+## Test an isolated guest
+
+Run [`scripts/smoke-mcp.py`](../scripts/smoke-mcp.py) on a Linux x86-64 KVM host with Cargo, GNU binutils, QEMU including `qemu-img` and `qemu-io`, Python 3 and Pillow. The opt-in test builds the CLI, exercises all four combinations of grants, creates a temporary library and disk, restores a snapshot and boots the original [BIOS fixture](../scripts/boot-disk-test.S). It checks the guest banner in a PNG, pauses and resumes the VM, confirms power-off and removes the temporary files. It needs no downloaded guest image.

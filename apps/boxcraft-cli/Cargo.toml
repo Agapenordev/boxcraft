@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 boxcraft-engine.workspace = true
+boxcraft-mcp.workspace = true
 clap.workspace = true
 craft-jsonrpc.workspace = true
 craft-png.workspace = true

@@ -13,6 +13,7 @@ Use [storytold/craft-libs at the workspace revision](https://github.com/storytol
 | craft-xml | Strict namespace-aware OVF reader with explicit resource limits and DTD rejection |
 | craft-tar | OVA first member listing and bounded descriptor location, no extraction |
 | craft-jsonrpc | Line framing, request validation, error envelopes and batches for the read-only CLI endpoint |
+| craft-mcp-server | [Local MCP](MCP.md) negotiation, bounded stdio, typed tool schemas, resources and PNG image results, following the DeckCraft and CADCraft server pattern |
 | craft-zip | Read the named ISO from the verified FreeDOS archive with an output size limit |
 | craft-png | Save a guest framebuffer as a full-resolution RGBA screenshot |
 | craft-xtask | Workspace metadata, layer checks and shared tooling conventions |
@@ -26,7 +27,7 @@ These entries are candidates at the pin. Confirm each feature, direction, resour
 | LIB, HOST | craft-settings, craft-keymap, craft-i18n, craft-platform, craft-window, craft-update, craft-nightly | Migrate settings in a copy, resolve translations, restore a window, check updates offline |
 | VM, DISK | craft-file-formats, craft-sniff, craft-mime, craft-browse, craft-docpath | Identify supported content, mark unknown media honestly, reject imported references outside the approved source root |
 | VM, OPS | craft-xml, craft-gzip, craft-zip, craft-tar, craft-codepage | Preserve foreign XML names, decode metadata and enforce cumulative extraction limits. Add a dedicated writer if the archive crate only reads. |
-| API | craft-ipc, craft-control-protocol, craft-control, craft-automation, craft-mcp, craft-mcp-server | Authenticate a local client and restrict tools to allowed actions, paths and machines. Keep guest commands separate from UI automation. |
+| API | craft-ipc, craft-control-protocol, craft-control, craft-automation, craft-mcp | Authenticate a local client and restrict tools to allowed actions, paths and machines. Keep guest commands separate from UI automation. |
 | VIEW | craft-frame, craft-gpu, craft-gpu-wgpu, craft-gpu-yuv | Convert a framebuffer with correct stride and color, update dirty regions and bound GPU memory |
 | VIEW, GUEST | craft-png, craft-image-codecs, craft-jpeg, craft-webp | Encode a screenshot, decode the preview under limits and negotiate clipboard formats |
 | VIEW, DEV | craft-audio, craft-audio-dsp, craft-video, craft-media | Capture PCM, resample, encode Opus and VP8, and mux WebM. Exercise timestamp drift, backpressure, interrupted finalization and playback before considering other codecs. |

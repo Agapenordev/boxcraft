@@ -1,9 +1,10 @@
 //! Shared operations for interactive and headless clients.
+mod network;
 mod persistent;
 mod setup;
 mod storage;
 pub use boxcraft_io::storage::{DiskLease, SnapshotAction};
-pub use boxcraft_model::Disk;
+pub use boxcraft_model::{Disk, Forward, Transport};
 pub use setup::{SetupPlan, plan_install};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -60,7 +61,7 @@ impl Manager {
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
         let id = MachineId::new_v4();
         let mut next = self.library.clone();
-        next.machines.push(Machine { id, config, disk: None });
+        next.machines.push(Machine { id, config, disk: None, forwards: Vec::new() });
         self.commit(next)?;
         Ok(id)
     }

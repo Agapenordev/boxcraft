@@ -45,6 +45,20 @@ impl LiveSession {
             Process::Managed(runtime) => runtime.guided,
         }
     }
+    pub fn has_network(&self) -> bool {
+        match &self.process {
+            Process::Local(_) => false,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Process::Managed(r) => r.network,
+        }
+    }
+    pub fn can_eject(&self) -> bool {
+        match &self.process {
+            Process::Local(_) => false,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Process::Managed(r) => r.optical && !r.guided,
+        }
+    }
     pub fn console(&self) -> Option<&super::Console> {
         self.console.as_ref()
     }

@@ -49,6 +49,13 @@ pub(crate) fn attach(
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             let event = if let Some(err) = v["error"]["desc"].as_str() {
                 Notice::Error(err.to_owned())
+            } else if v.get("return").is_some() {
+                match v["id"].as_str() {
+                    Some("eject") => Notice::Message("Ejected installer media".into()),
+                    Some("link-up") => Notice::Message("Network connected".into()),
+                    Some("link-down") => Notice::Message("Network disconnected".into()),
+                    _ => continue,
+                }
             } else {
                 match v["event"].as_str() {
                     Some("STOP") => Notice::Paused,
@@ -75,7 +82,7 @@ pub(crate) fn attach(
             let reader = display.try_clone()?;
             let feedback = events.clone();
             thread::spawn(move || {
-                if let Err(e) = receive(reader, width, height, frame) {
+                if let Err(e) = receive(reader, width, height, Some(frame)) {
                     let _ = feedback.send(Notice::Error(format!("Display closed ({e})")));
                 }
             });
@@ -107,6 +114,8 @@ pub(crate) fn attach(
                     Shutdown => json!({"execute":"system_powerdown"}),
                     Reset => json!({"execute":"system_reset"}),
                     PowerOff => json!({"execute":"quit"}),
+                    Eject => eject(),
+                    Link(up) => link(up),
                 };
                 writeln!(input, "{request}")?;
             }
@@ -118,6 +127,13 @@ pub(crate) fn attach(
         }
     });
     console
+}
+
+pub(crate) fn eject() -> Value {
+    json!({"execute":"eject","arguments":{"device":"optical2"},"id":"eject"})
+}
+pub(crate) fn link(up: bool) -> Value {
+    json!({"execute":"set_link","arguments":{"name":"nic0","up":up},"id":if up{"link-up"}else{"link-down"}})
 }
 
 fn connect(path: &Path) -> io::Result<UnixStream> {
@@ -156,7 +172,8 @@ fn handshake(s: &mut UnixStream) -> io::Result<(usize, usize)> {
     check(bytes::<2>(s)? == [1, 1])?;
     s.write_all(&[1])?;
     check(bytes::<4>(s)? == [0; 4])?;
-    s.write_all(&[0])?;
+    // All viewers are shared. A separate lease controls who can send input.
+    s.write_all(&[1])?;
     let w = word(s)?;
     let h = word(s)?;
     bytes::<16>(s)?;
@@ -172,7 +189,14 @@ fn canvas(width: usize, height: usize) -> io::Result<Frame> {
     Ok(Frame { width, height, pixels: vec![0; width * height * 4] })
 }
 
-fn receive(mut s: UnixStream, w: usize, h: usize, latest: Arc<Mutex<Option<Frame>>>) -> io::Result<()> {
+/// Read a full non-incremental frame without opening an input or control channel.
+pub(crate) fn capture(mut display: UnixStream) -> io::Result<Frame> {
+    let (w, h) = handshake(&mut display)?;
+    display.set_read_timeout(Some(Duration::from_secs(8)))?;
+    receive(display, w, h, None)
+}
+
+fn receive(mut s: UnixStream, w: usize, h: usize, latest: Option<Arc<Mutex<Option<Frame>>>>) -> io::Result<Frame> {
     let mut frame = canvas(w, h)?;
     let mut incremental = false;
     loop {
@@ -188,7 +212,7 @@ fn receive(mut s: UnixStream, w: usize, h: usize, latest: Arc<Mutex<Option<Frame
                     bytes::<3>(&mut s)?;
                     skip_string(&mut s)?
                 }
-                _ => return check(false),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected RFB message")),
             }
         }
         bytes::<1>(&mut s)?;
@@ -214,14 +238,14 @@ fn receive(mut s: UnixStream, w: usize, h: usize, latest: Arc<Mutex<Option<Frame
                         }
                     }
                 }
-                _ => return check(false),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Unexpected RFB message")),
             }
         }
-        if count > 0
-            && incremental
-            && let Ok(mut slot) = latest.lock()
-        {
-            *slot = Some(frame.clone());
+        if count > 0 && incremental {
+            let Some(ref latest) = latest else { return Ok(frame) };
+            if let Ok(mut slot) = latest.lock() {
+                *slot = Some(frame.clone());
+            }
         }
         thread::sleep(Duration::from_millis(16));
     }

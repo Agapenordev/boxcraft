@@ -77,6 +77,12 @@ printf '%s\n' '{"jsonrpc":"2.0","method":"machine.list","id":1}' | "$cli" rpc
 
 Replace `UUID` with the ID returned by `create`. Use `--library PATH` in either client to work with a separate inventory. Commands emit JSON on stdout. The live command opens a graphical console and waits for it to exit. See [architecture and protocol details](docs/ARCHITECTURE.md).
 
+## Connect an MCP client
+
+Build the CLI above, then configure a local stdio server with the absolute path to `boxcraft-cli` and the argument `mcp`. For a dedicated lab use `--library /absolute/path/to/lab.json mcp`. See the [client configuration and tool list](docs/MCP.md).
+
+The six default tools let a client inspect host capabilities, machines, status, snapshots and the ISO catalog. Two JSON resources expose the library and catalog. Add `--allow-capture` to share guest screens or `--allow-write` to allow machine creation, disk allocation, boot, power and snapshot operations. Each grant covers the selected library. Only enable them for a client you trust.
+
 ## Develop and verify
 
 ```sh

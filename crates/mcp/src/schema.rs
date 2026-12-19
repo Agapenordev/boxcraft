@@ -1,0 +1,133 @@
+//! Closed schemas. Paths, media, passthrough devices and credentials stay outside MCP.
+use craft_mcp_server::{Effect, object, string, tool};
+use serde_json::{Value, json};
+
+pub(super) fn definitions(allow_write: bool, allow_capture: bool) -> Vec<Value> {
+    let empty = || object(json!({}), &[]);
+    let id = || string("Machine UUID from list_machines");
+    let machine = || object(json!({"id":id()}), &["id"]);
+    let mut tools = vec![
+        tool(
+            "host_capabilities",
+            "Host capabilities",
+            "Probe the native virtualization backend without starting a VM.",
+            empty(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "list_machines",
+            "List machines",
+            "List machine IDs, names, guest labels and disk presence in this library.",
+            empty(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "get_machine",
+            "Machine details",
+            "Read a saved VM definition and managed disk metadata.",
+            machine(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "machine_status",
+            "Machine status",
+            "Read the persistent VM power and guided setup state.",
+            machine(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "list_snapshots",
+            "List snapshots",
+            "List disk snapshots while the VM is off.",
+            machine(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "installer_catalog",
+            "Installer catalog",
+            "Read the bundled ISO catalog without downloading anything.",
+            empty(),
+            Effect::ReadOnly,
+        ),
+    ];
+    if allow_capture {
+        tools.push(tool(
+            "screenshot",
+            "Guest screenshot",
+            "Capture a PNG from a running or paused managed VM. May reveal private guest data.",
+            machine(),
+            Effect::ReadOnly,
+        ));
+    }
+    if allow_write {
+        let create = object(
+            json!({
+                "name":string("Unique VM name"),
+                "guest":string("Guest OS label"),
+                "cpus":{"type":"integer","minimum":1},
+                "memory_mib":{"type":"integer","minimum":4},
+                "disk_gib":{"type":"integer","minimum":1},
+                "firmware":{"type":"string","enum":["auto","bios","uefi"]},
+                "architecture":{"type":"string","enum":["native","x86","x86_64","aarch64"]},
+            }),
+            &["name"],
+        );
+        let confirm =
+            json!({"type":"boolean", "description":"Set true only after user approval of possible data loss"});
+        let power = object(
+            json!({
+                "id":id(),
+                "action":{"type":"string","enum":["pause","resume","shutdown","reset","off"]},
+                "confirm":confirm,
+            }),
+            &["id", "action"],
+        );
+        let snapshot = object(
+            json!({
+                "id":id(),
+                "action":{"type":"string","enum":["create","restore","delete"]},
+                "name":string("Snapshot name"),
+                "confirm":confirm,
+            }),
+            &["id", "action", "name"],
+        );
+        tools.extend([
+            tool(
+                "create_machine",
+                "Create machine",
+                "Save a disconnected definition. No disk is allocated and no guest starts.",
+                create,
+                Effect::Files,
+            ),
+            tool(
+                "allocate_disk",
+                "Allocate disk",
+                "Allocate a new empty private disk for a VM without an attached disk.",
+                machine(),
+                Effect::Files,
+            ),
+            tool(
+                "start_machine",
+                "Start machine",
+                "Boot the existing managed disk with its configured networking and no host devices.",
+                machine(),
+                Effect::Files,
+            ),
+            tool(
+                "power",
+                "Change power state",
+                "Request a power action. Reset and forced off require confirm. Check machine_status afterward.",
+                power,
+                Effect::Files,
+            ),
+            tool(
+                "snapshot",
+                "Manage snapshot",
+                "Manage a disk snapshot while the VM is off. Restore and delete require confirm.",
+                snapshot,
+                Effect::Files,
+            ),
+        ]);
+    }
+    tools
+}
