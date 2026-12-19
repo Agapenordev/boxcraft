@@ -14,8 +14,8 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | --- | --- | --- | --- | --- |
 | HOST01 | V W1 | Open and query KVM on Linux x86-64 or arm64. Missing access gives an explanation while the library remains usable. | M0 | Working |
 | HOST02 | Craft | Explicitly create and release an empty KVM VM with no vCPU or disk. Propagate failures to the caller. | M0 | Working |
-| HOST03 | V W5 25 | Windows Hyper-V management and WHP mode detection, including VBS coexistence. Explain nested and resume limits when the mode changes. | M2 | Planned |
-| HOST04 | V | Apple Virtualization.framework and Hypervisor.framework. Boot native-architecture guests after entitlement and device checks. | M2 | Planned |
+| HOST03 | V W5 25 | Hyper-V management, Gen 1 BIOS, Gen 2 EFI and VMConnect adapter added. Validate on Windows. WHP and VBS coexistence pending. | M2 | Partial |
+| HOST04 | V | Apple Virtualization.framework helper for native EFI Linux, attached read-only via virtual USB. Verify entitlement and boot on Mac. Lower-level Hypervisor.framework pending. | M2 | Partial |
 | HOST05 | Craft | FreeBSD bhyve provider. Report missing host support independently of inventory availability. | M4 | Planned |
 | HOST06 | V W1 25 26a 26b | Versioned CPU, host and guest support tables. Exercise Intel hybrid CPUs, AMD, Arm, Windows 11 through 26H2, Linux including Fedora 45, BSD and nested ESX. | M2 | Planned |
 | HOST07 | V W2 26a | 64-bit builds, interactive and unattended install, component choice, repair, upgrade, rollback and uninstall. Preserve user VMs after removal. | M2 | Planned |
@@ -24,7 +24,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. Reject a second stale writer and preserve the original file. | M0 | Working |
 | LIB02 | V W2 W4 | Search names and guest labels, select and view details. Sorting, favorites, recents and inventory scanning remain. | M1 | Partial |
 | LIB03 | V W2 W4 26a | Groups, nested folders, folder notes, metadata, creation and last-start times. Move a VM between groups without moving its disk. | M2 | Planned |
-| LIB04 | V W2 W4 | Tabs, previews, live thumbnails, shortcuts, status bar, actions and batch operations. Reorder consoles and reopen a detached session. | M2 | Planned |
+| LIB04 | V W2 W4 | Live preview and manager return implemented for one embedded session. Add tabs, thumbnails, shortcuts, status and batch operations. Reorder consoles and reopen a detached session. | M2 | Partial |
 | LIB05 | V W3 W4 W6 | Register and unregister existing machines, relocate, copy or delete files. Moving preserves identity, copying generates new UUID and MAC. | M1 | Planned |
 | LIB06 | W4 | Group startup order, delays, power actions, team conversion. Resume a failed group without starting running members twice. | M3 | Planned |
 | LIB07 | V W10 | Global defaults for working folders, screenshots, exit behavior, compatibility, display, taskbar previews, themes and hotkeys. Search settings across categories. Per-VM overrides survive restart. | M2 | Planned |
@@ -36,18 +36,19 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | --- | --- | --- | --- | --- |
 | VM01 | V W3 W12 | Typical and custom creation, OS detection, architecture, storage choice and final review. The compact hardware summary expands for editing. Preserve overrides across mode changes. | M1 | Partial |
 | VM02 | V W3 | [Guided setup](GUIDED-SETUP.md), manual and deferred install. ISO label and filename suggestions work. Finish the first unattended guest and remove temporary secrets. | M1 | Partial |
+| VM11 | Craft | [ISO catalog](CATALOG.md) with pinned downloads, integrity checks, local reuse and guided setup. Verify an archived FreeDOS image and keep an existing destination intact. | M0 | Working |
 | VM10 | V W3 | Complete the unattended recipe matrix with edition, locale, product key, account and tools setup from image, physical media or network. | M2 | Planned |
-| VM03 | V W3 W11 | Windows 11 presets, UEFI, Secure Boot, vTPM and guest VBS. Reboot through setup without losing keys or firmware variables. | M2 | Planned |
+| VM03 | V W3 W11 | Windows 11 and UEFI suggestions. Secure Boot, vTPM and guest VBS pending. Reboot through setup without losing keys or firmware variables. | M2 | Partial |
 | VM04 | V W3 W6 25 | Versioned virtual hardware, including version 22 input and older profiles. Preview loss on downgrade and allow a reversible upgrade. | M3 | Planned |
 | VM05 | V W3 W6 | Read-only OVF and descriptor-first OVA preview. Count systems, disks and networks without resolving external files. | M0 | Working |
 | VM06 | V W3 W6 | Import and export OVF and OVA, validate manifests, certificates, licenses, product metadata, vTPM placeholders and multi-VM mappings. Round-trip a two-VM appliance. | M2 | Planned |
 | VM07 | W3 W11 | Appliance properties and vCenter Server Appliance deployment. Validate required network values before initial boot. | M4 | Planned |
 | VM08 | V W3 W6 25 | Read and migrate VBOX, VMX, metadata and disk chains. Keep unknown keys and report unconvertible settings, snapshots and suspended states. | M2 | Planned |
 | VM09 | V W3 W12 | Physical-to-virtual migration, partitions and physical disk installation. Require exclusion, ownership checks, backup and explicit confirmation. | M4 | Planned |
-| RUN01 | V W4 | Boot a trusted BIOS ISO from a definition on Linux x86-64 with KVM and a QEMU console. No persistent disk, guest networking or integrated display. | M0 | Working |
-| RUN02 | V W4 W11 | Start, boot to firmware, reset, ACPI shutdown, guest restart and hard power off. Confirm data-loss actions and match the observed state. | M1 | Planned |
-| RUN03 | V W4 W5 | Pause and continue, suspend to disk and restore CPU, devices and memory. Reject restore on incompatible host mode. | M2 | Planned |
-| RUN04 | V W4 W10 | Background and headless runs, autostart on host boot, startup delay, reconnect and action on close. Cancel close on a paused guest without probing running-only APIs. Survive a manager crash. | M2 | Planned |
+| RUN01 | V W4 | Linux x86-64 KVM boots BIOS or UEFI optical media with an embedded desktop display or external CLI console. Guest changes are disposable. | M0 | Working |
+| RUN02 | V W4 W11 | ACPI request, reset and confirmed power-off for embedded sessions. Add firmware entry and guest-aware restart. Confirm data-loss actions and match observed state. | M1 | Partial |
+| RUN03 | V W4 W5 | Pause and resume CPUs in the embedded console. Suspend to disk and restore CPU, devices and memory pending. Reject incompatible host modes. | M2 | Partial |
+| RUN04 | V W4 W10 | Return to the library with the embedded guest running. Add headless runs, autostart, startup delay and reconnect after a crash. Cancel close on a paused guest without probing running-only APIs. | M2 | Partial |
 | RUN05 | V W4 W11 | Soft and hard button preferences, guest power scripts, autologin, time sync and host sleep. A failed script leaves a recoverable state. | M3 | Planned |
 | RUN06 | V W4 W6 | Detect stale locks and unexpected exits. Offer logs and recover a stopped machine without touching unrelated sessions. | M1 | Planned |
 
@@ -66,24 +67,25 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | DISK06 | V W7 | Read-only mounts, disk mapping, iSCSI, immutable, multiattach, shareable and write-through modes. Reject conflicting writers. | M3 | Planned |
 | DEV01 | V W1 W7 W12 | SMP topology, cores and sockets, CPU profiles, feature masks, limits, nested virtualization, PMU, IOMMU and paravirtual interfaces. Verify guest-visible topology. | M2 | Planned |
 | DEV02 | V W7 W12 | RAM allocation, hot-add, ballooning, shared pages and NUMA. Exercise pressure and verify requested versus committed RAM. | M3 | Planned |
-| DEV03 | V W3 W11 | BIOS and EFI, chipset, boot order, ACPI, APIC, RTC, watchdog and NVRAM. Change boot device for one boot only. | M1 | Planned |
+| DEV03 | V W3 W11 | Legacy PC BIOS for 32-bit x86 and DOS, BIOS or UEFI for x86-64 on Linux. Chipset, boot order, APIC, RTC, watchdog and persistent NVRAM options pending. | M1 | Partial |
 | DEV04 | V W7 W12 | ISO is available for live boot. Add optical and floppy devices, physical drives, legacy mode, connect at power-on, hot eject and change media. | M1 | Partial |
-| DEV05 | V W4 W7 W10 25 | USB through 3.2, filters, auto-connect, HID, isochronous audio/video, sharing and arbitration. Hand a device back after disconnect. | M3 | Planned |
+| DEV05 | V W4 W7 W10 25 | Explicit single-session Linux USB attachment for eligible devices, pending hardware validation. USB through 3.2, filters, auto-connect, HID, isochronous traffic, sharing and arbitration pending. | M3 | Partial |
 | DEV06 | V W4 W7 W12 | Smart cards, Bluetooth workflows, webcams, tablet sensors and host device permissions. Revoke a shared device without stopping the VM. | M3 | Planned |
 | DEV07 | V W6 W7 W12 | Serial and parallel ports to devices, files, pipes or sockets, speed and debug settings, generic SCSI and hardware passthrough. Prevent dual ownership. | M3 | Planned |
 | DEV08 | V W6 W12 | Sound card models, ALSA and native output, input permission, hotplug and mute. Guest capture respects microphone denial. | M2 | Planned |
+| DEV10 | Craft | Experimental VFIO attachment for an already isolated, pre-bound spare GPU. Validate DMA isolation, reset, permission failures and handback on physical hardware. | M3 | Partial |
 | DEV09 | V W7 W12 | Add, remove, connect and reconnect hardware, including guest-safe hotplug and pending cold edits. Roll back a rejected device change. | M2 | Planned |
 
 ## Console and guest integration
 
 | ID | Reference | Behavior and acceptance example | Stage | Status |
 | --- | --- | --- | --- | --- |
-| VIEW01 | V W4 W6 | Separate external console exists. Embed a framebuffer with resize, fit, stretch, scale, fullscreen, exclusive input, color depth and high DPI. | M1 | Partial |
+| VIEW01 | V W4 W6 | Embedded KVM console with aspect fit and full screen. Add native resize, scaling policies, stretch, exclusive input, color depth and high DPI. | M1 | Partial |
 | VIEW02 | V W4 W10 | Multiple displays, multiple VMs per display, resolution layouts, host topology changes and fullscreen toolbar. Recover after unplugging a monitor. | M2 | Planned |
 | VIEW03 | V W4 W6 W12 | Configurable GPU, VRAM, 2D and 3D acceleration, Direct3D and OpenGL workload targets and software fallback. Show the effective renderer. | M3 | Planned |
-| VIEW04 | V W4 W7 W10 | Capture/release, soft and enhanced keyboards, scan codes, layouts, remote X remapping, special sequences, hotkeys, cursor integration and relative gaming input. Escape capture reliably. | M1 | Planned |
+| VIEW04 | V W4 W7 W10 | Click to capture, Ctrl+Alt release, basic keyboard and pointer, Ctrl+Alt+Del. Test layouts, scan codes, remote X, relative input and hotkeys. | M1 | Partial |
 | VIEW05 | V W4 W6 | Seamless application windows including historical Unity workflows. Launch, switch and close guest apps from the host. | M3 | Planned |
-| VIEW06 | V W4 | Clipboard or file screenshots, thumbnails, audio/video recording, monitor selection, quality and size limits. Play back a finalized capture after a stop. | M2 | Planned |
+| VIEW06 | V W4 | Guest PNG capture and live preview implemented. Add clipboard, audio/video recording, monitor selection, quality and size limits. Play back a finalized capture. | M2 | Partial |
 | GUEST01 | V W3 W11 | Guest tools install, upgrade, start, repair, disable and uninstall. Negotiate versions and present a fallback for unsupported guests. | M2 | Planned |
 | GUEST02 | V W4 W11 | Bidirectional and one-way clipboard and drag/drop for text, images and files. Enforce disabled directions, quotas and cancellation. | M2 | Planned |
 | GUEST03 | V W4 W10 | Persistent or temporary shared folders, read-only mounts, automount, drive letters, links and other-user shares. Prevent escape from exported roots. | M2 | Planned |

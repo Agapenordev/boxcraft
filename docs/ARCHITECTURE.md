@@ -7,11 +7,11 @@ Follow the workspace, command and dependency boundaries used by [CADCraft](https
 | Package | Boundary | Inputs and outputs |
 | --- | --- | --- |
 | boxcraft-model | L0, no filesystem or host calls | Definition, UUID, network intent and library invariants |
-| boxcraft-host | L1, native adapter | Host discovery, explicit VM check and disposable process handle |
-| boxcraft-io | L1, persistence and formats | Locked atomic inventory, bounded ISO label and appliance descriptor readers |
+| boxcraft-host | L1, native adapter | Host discovery, explicit VM check, native launch, device inventory, QMP and RFB |
+| boxcraft-io | L1, persistence and formats | Locked atomic inventory, verified catalog downloads, bounded ISO label and appliance descriptor readers |
 | boxcraft-engine | L2, common operations | Manager, setup suggestions, creation, updates, removal and live launch |
 | boxcraft-cli | L3, headless client | Arguments and JSON, read-only JSON-RPC over stdio |
-| boxcraft-ui-egui | L4, desktop interaction | Selection, editing, suite theme, native picker and live session status |
+| boxcraft-ui-egui | L4, desktop interaction | Selection, editing, suite theme, native picker, catalog and embedded guest controls |
 | boxcraft | L5, app entry | Native window, library and optional setup media |
 | xtask | Build tooling | Layer rules and scope ledger checks |
 
@@ -21,13 +21,13 @@ All packages forbid unsafe code. Native calls cross audited dependency APIs. The
 
 | Host | Today | Intended provider boundary |
 | --- | --- | --- |
-| Linux x86-64 | [KVM](https://docs.kernel.org/virt/kvm/api.html) API check, empty VM probe, real QEMU/KVM live boot | KVM provides CPU virtualization. A [QEMU](https://www.qemu.org/docs/master/system/invocation.html) process supplies firmware, machine model, optical drive and GTK console. Evaluate libvirt for persistent resources, access control and reconnect. |
+| Linux x86-64 | [KVM](https://docs.kernel.org/virt/kvm/api.html) API check, empty VM probe, real QEMU/KVM live boot | KVM provides CPU virtualization. A [QEMU](https://www.qemu.org/docs/master/system/invocation.html) process supplies firmware, machine model, optical drive and display transport. Evaluate libvirt for persistent resources, access control and reconnect. |
 | Linux arm64 | KVM probe and empty VM check implemented, untested here | Probe GIC, IPA limits, guest firmware and supported device profiles before enabling a native Arm boot path. |
-| Windows | Planned status only | [Hyper-V management](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/powershell) for managed VMs and switches. [Windows Hypervisor Platform](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform) for a separate process-owned machine model where useful. Report the actual mode. |
-| macOS | Planned status only | Prefer [Virtualization.framework](https://developer.apple.com/documentation/virtualization) for supported configurations. Evaluate [Hypervisor.framework](https://developer.apple.com/documentation/hypervisor) when a lower-level VMM is justified. Verify entitlements, architecture and restore-image eligibility. |
+| Windows | Hyper-V probe, diskless creation and experimental live boot | [Hyper-V management](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/powershell) for managed VMs and switches. [Windows Hypervisor Platform](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform) for a separate process-owned machine model where useful. Report the actual mode. |
+| macOS | Swift provider, native EFI probe and live boot pending Mac validation | Prefer [Virtualization.framework](https://developer.apple.com/documentation/virtualization) for supported configurations. Evaluate [Hypervisor.framework](https://developer.apple.com/documentation/hypervisor) when a lower-level VMM is justified. Verify entitlements, architecture and restore-image eligibility. |
 | FreeBSD | Planned status only | Evaluate bhyve and the platform device APIs. Keep unsupported-host diagnostics explicit. |
 
-For Linux, `host` opens the KVM device and checks API version 12. `check` separately issues VM creation, then drops the descriptor. Neither proves guest compatibility. `live` uses a separate process with explicit KVM acceleration, host CPU model, Q35, VGA and read-only raw optical media. It passes an absolute local path, escapes QEMU option delimiters and uses no shell. The console is owned by QEMU. A CLI caller waits for exit. The desktop polls one child while open. Closing the desktop leaves an open console running, with no reattachment in this prototype. There is no automatic emulation fallback, VM service or persistent power-state record.
+Linux host discovery checks KVM API 12. The separate check command creates an empty VM and releases its descriptor. Live boot uses QEMU with KVM, Q35 for modern x86-64 or a legacy PC with long mode masked for x86. The CLI uses GTK. The desktop uses private QMP and RFB connections to the child and does not listen on a TCP port. See [host setup and limitations](HOSTS.md) and [console controls](CONSOLE.md).
 
 ## Inventory v1
 
@@ -45,7 +45,9 @@ The default file is `library.boxcraft.json` in the user's local data directory f
         "cpus": 2,
         "memory_mib": 4096,
         "disk_gib": 40,
-        "network": "disconnected"
+        "network": "disconnected",
+        "architecture": "native",
+        "firmware": "auto"
       }
     }]
   }

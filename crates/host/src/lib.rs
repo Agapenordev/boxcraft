@@ -1,6 +1,15 @@
 //! Native host discovery, independent of the desktop and VM library.
 use serde::Serialize;
+mod console;
+mod devices;
 mod live;
+pub use console::{Console, Control, Frame, Notice};
+pub use devices::{Device, Passthrough, devices};
+pub use live::boot_desktop;
+pub use live::{boot_with_devices, compatibility};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[path = "native.rs"]
+mod platform;
 pub use live::{LiveSession, boot_live};
 use std::env::consts::{ARCH, OS};
 
@@ -18,6 +27,7 @@ pub struct Host {
 pub enum Status {
     Available { api_version: i32, max_vcpus: usize },
     Unavailable { reason: String },
+    NativeReady,
     Planned,
     Unsupported,
 }
@@ -69,7 +79,11 @@ mod platform {
     }
 }
 
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
 mod platform {
     use super::{OS, Status};
 

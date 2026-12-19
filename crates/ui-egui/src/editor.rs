@@ -1,5 +1,5 @@
 use super::{action, caption, heading};
-use boxcraft_engine::{Definition, MachineId, Network, SetupPlan};
+use boxcraft_engine::{Architecture, Definition, Firmware, MachineId, Network, SetupPlan};
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
@@ -20,10 +20,13 @@ pub struct Editor {
     memory: String,
     disk: String,
     network: Network,
+    architecture: Architecture,
+    firmware: Firmware,
 }
 
 pub enum Event {
     ChooseIso,
+    Catalog,
     Save,
     Cancel,
 }
@@ -42,6 +45,8 @@ impl Editor {
             memory: config.memory_mib.to_string(),
             disk: config.disk_gib.to_string(),
             network: config.network,
+            architecture: config.architecture,
+            firmware: config.firmware,
         }
     }
 
@@ -64,7 +69,15 @@ impl Editor {
         if self.disk == old.disk_gib.to_string() {
             self.disk = next.disk_gib.to_string();
         }
+        if self.architecture == old.architecture {
+            self.architecture = next.architecture;
+        }
+        if self.firmware == old.firmware {
+            self.firmware = next.firmware;
+        }
         self.expanded = next.name.is_empty()
+            || self.architecture != next.architecture
+            || self.firmware != next.firmware
             || self.cpus != next.cpus.to_string()
             || self.memory != next.memory_mib.to_string()
             || self.disk != next.disk_gib.to_string();
@@ -82,6 +95,8 @@ impl Editor {
             memory_mib: self.memory.trim().parse().map_err(|_| "Enter memory in whole MiB")?,
             disk_gib: self.disk.trim().parse().map_err(|_| "Enter disk size in whole GiB")?,
             network: self.network,
+            architecture: self.architecture,
+            firmware: self.firmware,
         };
         definition.validate().map_err(|err| err.to_string())?;
         Ok(definition)
@@ -97,6 +112,9 @@ impl Editor {
             ui.horizontal(|ui| {
                 if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
                     event = Some(Event::ChooseIso);
+                }
+                if action(ui, "Download ISO", "arrow_line_down", Variant::GHOST) {
+                    event = Some(Event::Catalog);
                 }
                 if let Some(iso) = &self.iso {
                     Text::new(iso.file_name().unwrap_or_default().to_string_lossy().into_owned()).show(ui);
@@ -116,13 +134,15 @@ impl Editor {
             self.hardware(ui);
         } else {
             Text::new(format!(
-                "{} virtual CPUs   ·   {} MiB memory   ·   {} GiB disk   ·   {}",
+                "{} {}   ·   {} MiB memory   ·   {} GiB disk   ·   {}",
                 self.cpus,
+                if self.cpus == "1" { "virtual CPU" } else { "virtual CPUs" },
                 self.memory,
                 self.disk,
                 self.network.label()
             ))
             .show(ui);
+            caption(ui, &format!("{}  ·  Firmware  {}", self.architecture.label(), self.firmware.label()));
             if action(ui, "Customize hardware", "settings", Variant::SECONDARY) {
                 self.expanded = true;
             }
@@ -143,6 +163,8 @@ impl Editor {
     }
 
     fn hardware(&mut self, ui: &mut Ui) {
+        choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
+        choices(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label);
         field(ui, "Virtual CPUs", &mut self.cpus, "Count");
         field(ui, "Memory (MiB)", &mut self.memory, "MiB");
         field(ui, "Disk (GiB)", &mut self.disk, "GiB");
@@ -160,6 +182,29 @@ impl Editor {
             }
         });
     }
+}
+
+fn choices<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &'static str,
+    current: &mut T,
+    all: &[T],
+    title: fn(T) -> &'static str,
+) {
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, label);
+        for &choice in all {
+            let selected = choice == *current;
+            if Button::new(title(choice))
+                .variant(if selected { Variant::PRIMARY } else { Variant::SECONDARY })
+                .selected(selected)
+                .show(ui)
+                .clicked()
+            {
+                *current = choice;
+            }
+        }
+    });
 }
 
 fn field_label(ui: &mut Ui, label: &'static str) {

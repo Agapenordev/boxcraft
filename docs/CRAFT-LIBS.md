@@ -13,6 +13,8 @@ Use [storytold/craft-libs at the workspace revision](https://github.com/storytol
 | craft-xml | Strict namespace-aware OVF reader with explicit resource limits and DTD rejection |
 | craft-tar | OVA first member listing and bounded descriptor location, no extraction |
 | craft-jsonrpc | Line framing, request validation, error envelopes and batches for the read-only CLI endpoint |
+| craft-zip | Read the named ISO from the verified FreeDOS archive with an output size limit |
+| craft-png | Save a guest framebuffer as a full-resolution RGBA screenshot |
 | craft-xtask | Workspace metadata, layer checks and shared tooling conventions |
 
 ## Integrate when a consumer exists
@@ -37,5 +39,5 @@ These entries are candidates at the pin. Confirm each feature, direction, resour
 - No complete shared KVM, Hyper-V, Apple VM provider or device model was identified. Use safe Rust wrappers and documented native interfaces. The KVM proof uses `kvm-ioctls`. QEMU is a separately installed runtime.
 - No full ISO 9660/UDF, VDI, VMDK, VHDX, QCOW2, VBOX or VMX implementation was identified. The current ISO probe reads a bounded label only. A media container library's ISO base media support does not imply an optical filesystem reader. Prefer reviewed Rust format libraries, provider capabilities and shared upstream extraction over ad hoc parsers.
 - OVF semantics live in BoxCraft over craft-xml. TAR listing does not check appliance signatures. Full import requires independent trust, manifest and backing-chain checks.
-- QMP, guest agent transports, virtio, RFB/VNC, RDP, SPICE, SSH, network emulation and vSphere APIs need dedicated adapters. JSON-RPC framing cannot substitute for QMP or the other wire protocols. Use native services or established implementations for authentication, secrets, TLS, disk encryption, TPMs and signing.
+- The Linux [console](CONSOLE.md) implements a local subset of QMP and RFB 3.8. The catalog uses ureq with rustls for HTTPS and sha2 for pinned digests. Guest agent transports, virtio, RDP, SPICE, SSH, network emulation and vSphere APIs need dedicated adapters. JSON-RPC framing cannot substitute for QMP or the other wire protocols. Use native services or established implementations for authentication, secrets, TLS, disk encryption, TPMs and signing.
 - Follow the suite's format ownership pattern when a reusable implementation emerges. Add tests and documentation at the shared layer, pin its merged revision, then delete the app-local duplicate.

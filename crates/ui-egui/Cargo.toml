@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 boxcraft-engine.workspace = true
 craft-ui.workspace = true
+craft-png.workspace = true
 egui.workspace = true
 craft-behavior.workspace = true
 craft-theme.workspace = true

@@ -1,0 +1,266 @@
+//! QMP on child stdio and the raw framebuffer subset of RFB 3.8 on a private Unix socket.
+use super::{Console, Control, Frame, Notice};
+use crate::live::LiveSession;
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+    process::{Command, Stdio},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+pub(crate) fn launch(mut cmd: Command) -> io::Result<LiveSession> {
+    let dir = tempfile::Builder::new()
+        .prefix("boxcraft-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let socket = dir.path().join("screen");
+    let mut child = cmd
+        .args(["-S", "-qmp", "stdio", "-vnc"])
+        .arg(format!("unix:{}", socket.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().expect("piped");
+    let output = child.stdout.take().expect("piped");
+    let (tx, rx) = mpsc::sync_channel(1024);
+    let (events, feed) = mpsc::channel();
+    let frame = Arc::new(Mutex::new(None));
+    let console = Console { tx, events: feed, frame: frame.clone() };
+    let notify = events.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let event = if let Some(err) = v["error"]["desc"].as_str() {
+                Notice::Error(err.to_owned())
+            } else {
+                match v["event"].as_str() {
+                    Some("STOP") => Notice::Paused,
+                    Some("RESUME") => Notice::Running,
+                    Some("RESET") => Notice::Message("Guest reset".into()),
+                    Some("POWERDOWN") => Notice::Message("Power button sent. Waiting for guest shutdown…".into()),
+                    Some("SHUTDOWN") => Notice::Message("Guest shutting down…".into()),
+                    _ => continue,
+                }
+            };
+            if notify.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    thread::spawn(move || {
+        let _dir = dir;
+        let result = (|| -> io::Result<()> {
+            writeln!(input, "{}", json!({"execute":"qmp_capabilities"}))?;
+            let mut display = connect(&socket)?;
+            let (width, height) = handshake(&mut display)?;
+            let reader = display.try_clone()?;
+            let feedback = events.clone();
+            thread::spawn(move || {
+                if let Err(e) = receive(reader, width, height, frame) {
+                    let _ = feedback.send(Notice::Error(format!("Display closed ({e})")));
+                }
+            });
+            writeln!(input, "{}", json!({"execute":"cont"}))?;
+            while let Ok(cmd) = rx.recv() {
+                use Control::*;
+                let request = match cmd {
+                    Key(sym, down) => {
+                        let mut msg = [4, down as u8, 0, 0, 0, 0, 0, 0];
+                        msg[4..].copy_from_slice(&sym.to_be_bytes());
+                        display.write_all(&msg)?;
+                        continue;
+                    }
+                    Pointer(x, y, buttons) => {
+                        let [a, b] = x.to_be_bytes();
+                        let [c, d] = y.to_be_bytes();
+                        display.write_all(&[5, buttons, a, b, c, d])?;
+                        continue;
+                    }
+                    CtrlAltDel => {
+                        json!({"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"ctrl"},{"type":"qcode","data":"alt"},{"type":"qcode","data":"delete"}]}})
+                    }
+                    Pause => json!({"execute":"stop"}),
+                    Resume => json!({"execute":"cont"}),
+                    Shutdown => json!({"execute":"system_powerdown"}),
+                    Reset => json!({"execute":"system_reset"}),
+                    PowerOff => json!({"execute":"quit"}),
+                };
+                writeln!(input, "{request}")?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = events.send(Notice::Error(format!("Console connection failed ({e})")));
+        }
+    });
+    Ok(LiveSession(child, Some(console)))
+}
+
+fn connect(path: &Path) -> io::Result<UnixStream> {
+    for _ in 0..250 {
+        if let Ok(s) = UnixStream::connect(path) {
+            s.set_read_timeout(Some(Duration::from_secs(8)))?;
+            s.set_write_timeout(Some(Duration::from_secs(2)))?;
+            return Ok(s);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "QEMU display unavailable"))
+}
+
+fn bytes<const N: usize>(s: &mut impl Read) -> io::Result<[u8; N]> {
+    let mut buf = [0; N];
+    s.read_exact(&mut buf)?;
+    Ok(buf)
+}
+fn word(s: &mut impl Read) -> io::Result<usize> {
+    Ok(u16::from_be_bytes(bytes(s)?) as usize)
+}
+fn check(valid: bool) -> io::Result<()> {
+    if valid { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidData, "Unsupported QEMU display response")) }
+}
+fn skip_string(s: &mut impl Read) -> io::Result<()> {
+    let len = u32::from_be_bytes(bytes(s)?) as usize;
+    check(len <= 1024 * 1024)?;
+    s.read_exact(&mut vec![0; len])
+}
+fn handshake(s: &mut UnixStream) -> io::Result<(usize, usize)> {
+    let version = b"RFB 003.008\n";
+    check(bytes::<12>(s)? == *version)?;
+    s.write_all(version)?;
+    // This endpoint is created by this child only and must offer exactly None.
+    check(bytes::<2>(s)? == [1, 1])?;
+    s.write_all(&[1])?;
+    check(bytes::<4>(s)? == [0; 4])?;
+    s.write_all(&[0])?;
+    let w = word(s)?;
+    let h = word(s)?;
+    bytes::<16>(s)?;
+    skip_string(s)?;
+    s.write_all(&[0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0])?;
+    // Raw plus DesktopSize (-223). No compressed, clipboard or cursor extensions.
+    s.write_all(&[2, 0, 0, 2, 0, 0, 0, 0, 255, 255, 255, 33])?;
+    s.set_read_timeout(None)?;
+    Ok((w, h))
+}
+fn canvas(width: usize, height: usize) -> io::Result<Frame> {
+    check(width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16_777_216)?;
+    Ok(Frame { width, height, pixels: vec![0; width * height * 4] })
+}
+
+fn receive(mut s: UnixStream, w: usize, h: usize, latest: Arc<Mutex<Option<Frame>>>) -> io::Result<()> {
+    let mut frame = canvas(w, h)?;
+    let mut incremental = false;
+    loop {
+        let [a, b] = (frame.width as u16).to_be_bytes();
+        let [c, d] = (frame.height as u16).to_be_bytes();
+        s.write_all(&[3, incremental as u8, 0, 0, 0, 0, a, b, c, d])?;
+        incremental = true;
+        loop {
+            match bytes::<1>(&mut s)?[0] {
+                0 => break,
+                2 => continue,
+                3 => {
+                    bytes::<3>(&mut s)?;
+                    skip_string(&mut s)?
+                }
+                _ => return check(false),
+            }
+        }
+        bytes::<1>(&mut s)?;
+        let count = word(&mut s)?;
+        for _ in 0..count {
+            let x = word(&mut s)?;
+            let y = word(&mut s)?;
+            let w = word(&mut s)?;
+            let h = word(&mut s)?;
+            match i32::from_be_bytes(bytes(&mut s)?) {
+                -223 => {
+                    frame = canvas(w, h)?;
+                    incremental = false;
+                }
+                0 => {
+                    check(x + w <= frame.width && y + h <= frame.height)?;
+                    for line in y..y + h {
+                        let offset = (line * frame.width + x) * 4;
+                        let dst = &mut frame.pixels[offset..offset + w * 4];
+                        s.read_exact(dst)?;
+                        for alpha in dst.iter_mut().skip(3).step_by(4) {
+                            *alpha = 255;
+                        }
+                    }
+                }
+                _ => return check(false),
+            }
+        }
+        if count > 0
+            && incremental
+            && let Ok(mut slot) = latest.lock()
+        {
+            *slot = Some(frame.clone());
+        }
+        thread::sleep(Duration::from_millis(16));
+    }
+}
+
+#[test]
+fn reject_excessive_or_empty_displays() {
+    assert!(canvas(0, 480).is_err());
+    assert!(canvas(8192, 8192).is_err());
+    assert!(canvas(1920, 1080).is_ok());
+}
+
+#[test]
+#[ignore = "requires KVM, QEMU and a trusted BIOS ISO in BOXCRAFT_TEST_ISO"]
+fn embedded_console_roundtrip() {
+    let iso = std::env::var_os("BOXCRAFT_TEST_ISO").expect("set BOXCRAFT_TEST_ISO");
+    let config = boxcraft_model::Definition { name: "Smoke".into(), ..Default::default() };
+    let mut session = crate::boot_desktop(&config, Path::new(&iso), &Default::default()).unwrap();
+    let console = session.1.as_ref().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(15);
+    let mut got_display = false;
+    let mut running = false;
+    while std::time::Instant::now() < until {
+        if let Some(e) = console.next_event() {
+            match e {
+                Notice::Running => running = true,
+                Notice::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        if let Some(frame) = console.frame() {
+            got_display |= frame.pixels.as_chunks::<4>().0.iter().any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+        }
+        if got_display && running {
+            break;
+        }
+        assert!(session.0.try_wait().unwrap().is_none(), "QEMU stopped early");
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert!(got_display && running, "running {running} display {got_display}");
+    for action in [Control::Pause, Control::Resume, Control::Reset] {
+        console.send(action).unwrap();
+        loop {
+            let notice = console.events.recv_timeout(Duration::from_secs(3)).unwrap();
+            if matches!((action, &notice), (Control::Pause, Notice::Paused) | (Control::Resume, Notice::Running))
+                || matches!((action,&notice),(Control::Reset,Notice::Message(m)) if m=="Guest reset")
+            {
+                break;
+            }
+            assert!(!matches!(notice, Notice::Error(_)), "{notice:?}");
+        }
+    }
+    console.send(Control::PowerOff).unwrap();
+    for _ in 0..120 {
+        if let Some(status) = session.try_wait().unwrap() {
+            assert!(status.success());
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("QEMU did not exit");
+}

@@ -1,5 +1,6 @@
 //! The on-disk inventory and read-only appliance previews.
 mod appliance;
+pub mod catalog;
 
 use std::fs::{self, File};
 use std::io::{self, Read};

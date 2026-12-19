@@ -14,4 +14,6 @@ serde.workspace = true
 boxcraft-model.workspace = true
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
 kvm-ioctls.workspace = true

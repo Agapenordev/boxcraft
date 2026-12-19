@@ -4,11 +4,11 @@
 
 ## Available in the experiment
 
-Choose **New machine → Choose ISO** or run `boxcraft-cli plan FILE.iso`. A local probe reads up to 16 volume descriptor sectors starting at sector 16, using the [ECMA-119 volume identifier layout](https://wiki.osdev.org/ISO_9660). A recognizable label has priority over the filename. The planner returns the evidence source, tentative architecture, proposed name, guest OS, CPU, memory and disk settings. Known profiles include Ubuntu, Fedora, Debian, Windows 10 and 11, Windows Server, FreeBSD and several other Linux distributions. Values are starting points. They do not assert vendor minimums, media authenticity or bootability.
+Choose **New → Choose ISO**, use [Download ISO](CATALOG.md) or run `boxcraft-cli plan FILE.iso`. A local probe reads up to 16 volume descriptor sectors starting at sector 16, using the [ECMA-119 volume identifier layout](https://wiki.osdev.org/ISO_9660). A recognizable label has priority over the filename. The planner returns the evidence source, tentative architecture, proposed name, guest OS, CPU, memory and disk settings. Known profiles include Ubuntu, Fedora, Debian, Windows 10 and 11, Windows Server, FreeBSD, FreeDOS, MS-DOS and several other Linux distributions. Values are starting points. They do not assert vendor minimums, media authenticity or bootability.
 
 Recognized media gets a compact hardware summary with **Customize hardware**. Changing the installer updates fields that still match the previous defaults. A user can start from a blank form or defer choosing media. Unknown images stay on the manual path. See the [Debian comparison](REFERENCE-AUDIT.md#interoperability-findings).
 
-**Create machine** saves metadata and keeps the selected path in memory for this window only. **Boot live ISO** is a separate, explicit action for trusted BIOS-compatible x86 media. There is no installed system, writable disk, answer file or credential collection yet.
+**Create machine** saves metadata and keeps the selected path in memory for this window only. **Start live ISO** opens the [guest console](CONSOLE.md) for trusted media. Check the [host, firmware and architecture combinations](HOSTS.md) before booting. There is no installed system, writable disk, answer file or credential collection yet.
 
 ### Resource recommendations
 

@@ -1,5 +1,5 @@
 //! Hints only. Never use a media label as a path, a command or permission to boot.
-use crate::{Definition, Error};
+use crate::{Definition, Error, Firmware};
 use serde::Serialize;
 use std::path::Path;
 
@@ -18,6 +18,9 @@ fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
         return Some(("Ubuntu Server", 2, 2048, 30));
     }
     [
+        ("freedos", "FreeDOS", 1, 512, 2),
+        ("fd14live", "FreeDOS", 1, 512, 2),
+        ("msdos", "MS-DOS", 1, 16, 1),
         ("win11", "Windows 11", 4, 8192, 80),
         ("windows11", "Windows 11", 4, 8192, 80),
         ("win10", "Windows 10", 2, 4096, 64),
@@ -44,6 +47,8 @@ fn architecture(hint: &str) -> Option<&'static str> {
         Some("aarch64")
     } else if ["amd64", "x86_64", "x64"].iter().any(|s| hint.contains(s)) {
         Some("x86_64")
+    } else if ["i386", "i486", "i586", "i686", "x86", "32bit"].iter().any(|s| hint.contains(s)) {
+        Some("x86")
     } else {
         None
     }
@@ -59,17 +64,36 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
     } else {
         (None, "Manual setup")
     };
-    let architecture = volume.as_deref().and_then(architecture).or_else(|| architecture(&filename));
+    let architecture = if matches!(preset, Some(("FreeDOS" | "MS-DOS", ..))) {
+        Some("x86")
+    } else {
+        volume.as_deref().and_then(architecture).or_else(|| architecture(&filename))
+    };
     let defaults = Definition::default();
     let (guest, cpus, memory_mib, disk_gib) =
         preset.unwrap_or(("Other", defaults.cpus, defaults.memory_mib, defaults.disk_gib));
     let guidance = match (guest, architecture) {
-        (_, Some("aarch64")) => "Arm media suggested. This live console requires x86 media.",
+        ("FreeDOS" | "MS-DOS", _) => "Legacy PC with BIOS. Use bootable CD media for this session.",
+        (_, Some("aarch64")) => "Arm64 media suggested. Use an Arm64 host with native UEFI support.",
         ("Windows 11", _) => "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11.",
         ("Other", _) => "Unknown installer. Enter a name and check the guest OS and hardware.",
         _ => "Review these suggestions. Saving creates a definition only.",
     };
     let name = if preset.is_some() { guest.to_owned() } else { String::new() };
-    let config = Definition { name, guest: guest.into(), cpus, memory_mib, disk_gib, ..defaults };
+    let firmware = match (guest, architecture) {
+        (_, Some("x86")) => Firmware::Bios,
+        ("Windows 11", _) | (_, Some("aarch64")) => Firmware::Uefi,
+        _ => Firmware::Auto,
+    };
+    let config = Definition {
+        name,
+        guest: guest.into(),
+        cpus,
+        memory_mib,
+        disk_gib,
+        firmware,
+        architecture: architecture.and_then(|a| a.parse().ok()).unwrap_or_default(),
+        ..defaults
+    };
     Ok(SetupPlan { config, volume, source, architecture, guidance })
 }

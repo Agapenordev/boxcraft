@@ -1,12 +1,28 @@
-//! A disposable external console. Only CPU and RAM come from the definition.
+//! Temporary ISO sessions with an embedded or platform console.
 use std::path::Path;
 use std::process::{Child, ExitStatus};
 
-use boxcraft_model::Definition;
+use super::Passthrough;
+use boxcraft_model::{Architecture, Definition, Firmware};
 
-pub struct LiveSession(Child);
+pub struct LiveSession(pub(crate) Child, pub(crate) Option<super::Console>);
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        if self.1.is_some() && self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
 
 impl LiveSession {
+    pub fn console(&self) -> Option<&super::Console> {
+        self.1.as_ref()
+    }
+    pub fn force_stop(&mut self) -> std::io::Result<()> {
+        self.0.kill()
+    }
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.0.try_wait()
     }
@@ -16,47 +32,161 @@ impl LiveSession {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// The resolved firmware for a supported, temporary live session.
+pub fn compatibility(config: &Definition) -> Result<Firmware, String> {
+    let arch = config.architecture.resolved();
+    let firmware = match (arch, config.firmware) {
+        (Architecture::X86, Firmware::Uefi) => return Err("32-bit guests currently need BIOS".into()),
+        (Architecture::X86, Firmware::Auto) => Firmware::Bios,
+        (_, Firmware::Auto) if cfg!(target_os = "linux") => Firmware::Bios,
+        (_, Firmware::Auto) => Firmware::Uefi,
+        (_, f) => f,
+    };
+    if cfg!(target_os = "macos") {
+        if arch != Architecture::Native.resolved() || firmware != Firmware::Uefi {
+            return Err("Apple virtualization requires native-architecture UEFI media".into());
+        }
+    } else if cfg!(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64")) {
+        if arch == Architecture::Aarch64 {
+            return Err("This provider requires x86 media".into());
+        }
+    } else {
+        return Err("No live boot provider for this host".into());
+    }
+    Ok(firmware)
+}
+
 pub fn boot_live(config: &Definition, iso: &Path) -> Result<LiveSession, String> {
+    boot_with_devices(config, iso, &Passthrough::default())
+}
+
+pub fn boot_with_devices(config: &Definition, iso: &Path, devices: &Passthrough) -> Result<LiveSession, String> {
+    boot(config, iso, devices, false)
+}
+pub fn boot_desktop(config: &Definition, iso: &Path, devices: &Passthrough) -> Result<LiveSession, String> {
+    boot(config, iso, devices, true)
+}
+fn boot(config: &Definition, iso: &Path, devices: &Passthrough, embedded: bool) -> Result<LiveSession, String> {
+    config.validate().map_err(|e| e.to_string())?;
+    let firmware = compatibility(config)?;
+    let iso = iso.canonicalize().map_err(|e| format!("Cannot locate ISO ({e})"))?;
+    if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
+        return Err("Choose a regular .iso file".into());
+    }
+    if !devices.is_empty() {
+        devices.validate(&super::devices())?
+    }
+    launch(config, &iso, firmware, devices, embedded)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn launch(
+    config: &Definition,
+    iso: &Path,
+    firmware: Firmware,
+    _: &Passthrough,
+    _: bool,
+) -> Result<LiveSession, String> {
+    use std::process::Stdio;
+    let path = iso.to_str().ok_or("Expected a Unicode image path")?;
+    #[cfg(target_os = "windows")]
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    #[cfg(target_os = "windows")]
+    if !matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]) {
+        return Err("Choose a local drive for Hyper-V media".into());
+    }
+    super::platform::command("live")?
+        .env("BOXCRAFT_FIRMWARE", firmware.label())
+        .env("BOXCRAFT_ISO", path)
+        .env("BOXCRAFT_CPUS", config.cpus.to_string())
+        .env("BOXCRAFT_MIB", config.memory_mib.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .map(|child| LiveSession(child, None))
+        .map_err(|e| format!("Cannot open the native VM console ({e})"))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
+fn launch(_: &Definition, _: &Path, _: Firmware, _: &Passthrough, _: bool) -> Result<LiveSession, String> {
+    Err("Unsupported host".into())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn launch(
+    config: &Definition,
+    iso: &Path,
+    firmware: Firmware,
+    devices: &Passthrough,
+    embedded: bool,
+) -> Result<LiveSession, String> {
     use super::{Host, Status};
-    config.validate().map_err(|err| err.to_string())?;
     match Host::probe().status {
         Status::Available { max_vcpus, .. } if usize::from(config.cpus) <= max_vcpus => {}
         Status::Available { max_vcpus, .. } => return Err(format!("KVM allows up to {max_vcpus} vCPUs")),
         Status::Unavailable { reason } => return Err(reason),
         _ => return Err("KVM is unavailable".into()),
     }
-    let iso = iso.canonicalize().map_err(|err| format!("Cannot locate ISO ({err})"))?;
-    if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
-        return Err("Choose a regular .iso file".into());
+    let mut cmd = command(config, iso.to_str().ok_or("Expected a UTF-8 image path")?, embedded);
+    if firmware == Firmware::Uefi {
+        // Stateless ROM or immutable code plus a temporary QEMU overlay for the variable store.
+        if Path::new("/usr/share/edk2/ovmf/OVMF.stateless.fd").is_file() {
+            cmd.args(["-bios", "/usr/share/edk2/ovmf/OVMF.stateless.fd"]);
+        } else {
+            let (code, vars) = [
+                ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+                ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+            ]
+            .into_iter()
+            .find(|(a, b)| Path::new(a).is_file() && Path::new(b).is_file())
+            .ok_or("Install OVMF firmware for UEFI boot")?;
+            cmd.arg("-drive")
+                .arg(format!("if=pflash,format=raw,unit=0,readonly=on,file={code}"))
+                .arg("-drive")
+                .arg(format!("if=pflash,format=raw,unit=1,snapshot=on,file={vars}"));
+        }
     }
-    let path = iso.to_str().ok_or("The ISO path must be UTF-8")?;
-    command(config, path)
-        .spawn()
-        .map(LiveSession)
-        .map_err(|err| format!("Cannot launch qemu-system-x86_64. Check your QEMU installation ({err})."))
+    if let Some(usb) = &devices.usb {
+        let parts: Vec<_> = usb.split(':').collect();
+        let [bus, addr, vendor, product] = parts[..] else { return Err("Invalid USB selection".into()) };
+        cmd.args(["-device", "qemu-xhci,id=usb", "-device"])
+            .arg(format!("usb-host,bus=usb.0,hostbus={bus},hostaddr={addr},vendorid=0x{vendor},productid=0x{product}"));
+    }
+    if let Some(pci) = &devices.gpu {
+        cmd.arg("-device").arg(format!("vfio-pci,host={pci}"));
+    }
+    if embedded {
+        if config.architecture.resolved() != Architecture::X86 {
+            cmd.args(["-device", "qemu-xhci,id=pointer", "-device", "usb-tablet,bus=pointer.0"]);
+        }
+        return super::console::qemu::launch(cmd).map_err(|e| format!("Cannot start embedded QEMU ({e})"));
+    }
+    cmd.spawn()
+        .map(|child| LiveSession(child, None))
+        .map_err(|e| format!("Cannot start QEMU. Install qemu-system-x86_64 and GTK ({e})"))
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn command(config: &Definition, path: &str) -> std::process::Command {
+fn command(config: &Definition, path: &str, embedded: bool) -> std::process::Command {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new("qemu-system-x86_64");
     // QEMU parses commas in -drive even when the OS passes one argument.
     // Explicit raw + an absolute local path prevent format and URI probing.
     let media = format!("media=cdrom,readonly=on,format=raw,file={}", path.replace(',', ",,"));
+    let legacy = config.architecture.resolved() == Architecture::X86;
     cmd.args([
         "-no-user-config",
         "-nodefaults",
         "-name",
         "BoxCraft Live",
         "-machine",
-        "q35",
+        if legacy { "pc" } else { "q35" },
         "-accel",
         "kvm",
         "-cpu",
-        "host",
+        if legacy { "host,-lm" } else { "host" },
         "-display",
-        "gtk",
+        if embedded { "none" } else { "gtk" },
         "-device",
         "VGA",
         "-nic",
@@ -75,16 +205,24 @@ fn command(config: &Definition, path: &str) -> std::process::Command {
     cmd
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub fn boot_live(_config: &Definition, _iso: &Path) -> Result<LiveSession, String> {
-    Err("Live ISO boot currently requires Linux x86-64 and KVM".into())
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn media_cannot_add_drive_options() {
+    let cmd = command(&Definition::default(), "/tmp/live,readonly=off.iso", false);
+    let args: Vec<_> = cmd.get_args().collect();
+    let drive = args.windows(2).find(|pair| pair[0] == "-drive").unwrap();
+    assert_eq!(drive[1], "media=cdrom,readonly=on,format=raw,file=/tmp/live,,readonly=off.iso");
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn media_cannot_add_drive_options() {
-    let cmd = command(&Definition::default(), "/tmp/live,readonly=off.iso");
-    let args: Vec<_> = cmd.get_args().collect();
-    let drive = args.windows(2).find(|pair| pair[0] == "-drive").unwrap();
-    assert_eq!(drive[1], "media=cdrom,readonly=on,format=raw,file=/tmp/live,,readonly=off.iso");
+fn firmware_and_architecture_match_the_linux_guest() {
+    let mut config = Definition { architecture: Architecture::X86, ..Default::default() };
+    assert_eq!(compatibility(&config), Ok(Firmware::Bios));
+    config.firmware = Firmware::Uefi;
+    assert!(compatibility(&config).is_err());
+    config.architecture = Architecture::X86_64;
+    assert_eq!(compatibility(&config), Ok(Firmware::Uefi));
+    config.architecture = Architecture::Aarch64;
+    assert!(compatibility(&config).is_err());
 }

@@ -39,6 +39,39 @@ impl std::str::FromStr for Network {
     }
 }
 
+macro_rules! choices {
+    ($name:ident, $first:ident, $($variant:ident => $label:literal),+) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum $name { $($variant),+ }
+        impl Default for $name { fn default() -> Self {Self::$first} }
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+            pub fn label(self) -> &'static str {match self {$(Self::$variant => $label),+}}
+        }
+        impl std::str::FromStr for $name {
+            type Err = String;
+            fn from_str(value:&str)->Result<Self,String>{
+                $(if value.eq_ignore_ascii_case(stringify!($variant)){return Ok(Self::$variant)})+
+                Err(format!("Choose one of {}",[ $(stringify!($variant).to_ascii_lowercase()),+ ].join(", ")))
+            }
+        }
+    }
+}
+
+choices!(Firmware, Auto, Auto => "Auto", Bios => "BIOS", Uefi => "UEFI");
+choices!(Architecture, Native, Native => "Native", X86 => "x86 (32-bit)", X86_64 => "x86-64", Aarch64 => "Arm64");
+
+impl Architecture {
+    pub fn resolved(self) -> Self {
+        match self {
+            Self::Native if cfg!(target_arch = "aarch64") => Self::Aarch64,
+            Self::Native => Self::X86_64,
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -48,6 +81,10 @@ pub struct Definition {
     pub memory_mib: u32,
     pub disk_gib: u32,
     pub network: Network,
+    #[serde(default)]
+    pub architecture: Architecture,
+    #[serde(default)]
+    pub firmware: Firmware,
 }
 
 impl Default for Definition {
@@ -59,6 +96,8 @@ impl Default for Definition {
             memory_mib: 2048,
             disk_gib: 30,
             network: Network::default(),
+            architecture: Architecture::default(),
+            firmware: Firmware::default(),
         }
     }
 }

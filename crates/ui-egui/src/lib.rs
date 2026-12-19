@@ -1,12 +1,17 @@
 //! The native Craft manager. Media selections live only in this window.
+mod console;
+mod download;
 mod editor;
+mod manager;
+use boxcraft_engine::{Device, Passthrough};
+use console::Running;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use boxcraft_engine::{
-    Appliance, Definition, Host, LiveSession, MachineId, Manager, Status, check_vm_creation, inspect, plan_install,
+    Appliance, Definition, Host, MachineId, Manager, Status, check_vm_creation, inspect, plan_install,
 };
 use craft_behavior::IconId;
 use craft_dialogs::{Answer, Dialogs, FileDialog, Wake};
@@ -37,7 +42,11 @@ pub struct Desktop {
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
     preview: Option<(PathBuf, Appliance)>,
-    session: Option<(MachineId, LiveSession)>,
+    session: Option<Running>,
+    catalog: Option<download::Catalog>,
+    devices: Option<Vec<Device>>,
+    selected_devices: Passthrough,
+    about: bool,
 }
 
 impl Desktop {
@@ -61,13 +70,17 @@ impl Desktop {
             host: Host::probe(),
             appearance,
             selection,
-            editor: selection.is_none().then(|| Editor::new(None, Definition::default())),
+            editor: None,
             filter: String::new(),
             confirm_remove: false,
             message: String::new(),
             media: HashMap::new(),
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
             session: None,
+            catalog: None,
+            devices: None,
+            selected_devices: Passthrough::default(),
+            about: false,
             preview: None,
         };
         if let Some(iso) = installer {
@@ -80,7 +93,11 @@ impl Desktop {
     fn select(&mut self, id: Option<MachineId>) {
         self.preview = None;
         self.selection = id;
-        self.editor = id.is_none().then(|| Editor::new(None, Definition::default()));
+        self.editor = None;
+        self.devices = None;
+        self.selected_devices = Passthrough::default();
+        self.catalog = None;
+        self.about = false;
         self.confirm_remove = false;
         self.message.clear();
     }
@@ -126,19 +143,26 @@ impl Desktop {
                 let selected = self.preview.is_none()
                     && self.editor.as_ref().is_none_or(|e| e.id.is_some())
                     && Some(machine.id) == self.selection;
-                let clicked = ui
-                    .allocate_ui(egui::vec2(ui.available_width(), 34.), |ui| {
-                        Button::new(cfg.name.clone())
+                let status =
+                    self.session.as_ref().filter(|r| r.id == machine.id).map_or("Powered off", Running::status);
+                if selected {
+                    let bounds =
+                        egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(ui.available_width(), 44.));
+                    ui.painter().rect_filled(bounds, 5., ui.visuals().selection.bg_fill.gamma_multiply(0.65));
+                }
+                let row = ui
+                    .allocate_ui(egui::vec2(ui.available_width(), 44.), |ui| {
+                        craft_ui::list::ListRow::new(cfg.name.clone())
+                            .detail(format!("{}   ·   {status}", cfg.guest))
+                            .icon(IconId::new(if status == "Powered off" { "monitor" } else { "play_filled" }).into())
+                            .state(craft_ui::contract::RowState { selected, ..Default::default() })
                             .id_salt(machine.id.as_u128())
-                            .icon(IconId::new("monitor"))
-                            .variant(if selected { Variant::PRIMARY } else { Variant::GHOST })
-                            .selected(selected)
-                            .enabled(self.editor.is_none())
+                            .enabled(self.editor.is_none() && self.catalog.is_none())
                             .sizing(Sizing::Fill)
                             .show(ui)
-                            .clicked()
                     })
                     .inner;
+                let clicked = row.response.clicked();
                 if clicked {
                     chosen = Some(machine.id);
                 }
@@ -163,11 +187,11 @@ impl Desktop {
         section(ui, "This computer");
         Text::new(format!("{}  ·  {}", self.host.os, self.host.arch)).show(ui);
         match &self.host.status {
-            Status::Available { api_version, .. } => {
-                caption(ui, &format!("{} API {api_version} available", self.host.backend));
+            Status::Available { .. } | Status::NativeReady => {
+                caption(ui, &format!("{} available", self.host.backend));
                 if action(ui, "Check virtualization", "check", Variant::SECONDARY) {
                     self.message =
-                        check_vm_creation().err().unwrap_or_else(|| "KVM created and released an empty VM.".into());
+                        check_vm_creation().err().unwrap_or_else(|| "Created and released an empty VM.".into());
                 }
             }
             Status::Unavailable { reason } => caption(ui, reason),
@@ -223,113 +247,34 @@ impl Desktop {
         Ok(())
     }
 
-    fn details(&mut self, ui: &mut Ui, id: MachineId) {
-        let Ok(machine) = self.manager.get(id) else { return };
-        let cfg = machine.config.clone();
-        heading(ui, &cfg.name);
-        caption(ui, &cfg.guest);
-        ui.add_space(20.);
-        section(ui, "Configuration");
-        ui.vertical(|ui| {
-            for (label, value) in [
-                ("Virtual CPUs", cfg.cpus.to_string()),
-                ("Memory", format!("{} MiB", cfg.memory_mib)),
-                ("Planned disk", format!("{} GiB", cfg.disk_gib)),
-                ("Planned network", cfg.network.label().into()),
-                ("Machine ID", id.to_string()),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(150.);
-                        caption(ui, label);
-                    });
-                    Text::new(value).show(ui);
-                });
-            }
-        });
-        ui.add_space(16.);
-        if self.confirm_remove {
-            Text::new("Remove this definition? Files on disk will be kept.").show(ui);
-            ui.horizontal(|ui| {
-                if action(ui, "Remove definition", "trash", Variant::DANGER) {
-                    match self.manager.remove(id) {
-                        Ok(()) => {
-                            self.media.remove(&id);
-                            self.select(self.manager.machines().first().map(|m| m.id));
-                        }
-                        Err(err) => self.message = err.to_string(),
-                    }
-                }
-                if Button::new("Cancel").show(ui).clicked() {
-                    self.confirm_remove = false;
-                }
-            });
-            return;
-        }
-        let running = self.session.as_ref().is_some_and(|(active, _)| *active == id);
-        if !running {
-            ui.horizontal(|ui| {
-                if action(ui, "Edit", "pencil", Variant::SECONDARY) {
-                    self.editor = Some(Editor::new(Some(id), cfg));
-                    self.message.clear();
-                }
-                if action(ui, "Remove", "trash", Variant::GHOST) {
-                    self.confirm_remove = true;
-                }
-            });
-        }
-        ui.add_space(20.);
-        ui.separator();
-        ui.add_space(16.);
-        section(ui, "Live session");
-        if running {
-            Text::new("Console open in QEMU").role(TypeRole::Title).show(ui);
-            caption(ui, "Close the console to end the session. Closing BoxCraft leaves the console open.");
-            return;
-        }
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            || !matches!(self.host.status, Status::Available { .. })
-        {
-            caption(ui, "Live boot requires Linux x86-64 with KVM and QEMU.");
-            return;
-        }
-        caption(ui, "Boot a trusted BIOS ISO in QEMU. Changes are discarded on exit.");
-        caption(ui, "Read-only ISO  ·  No writable disk  ·  No network");
-        ui.add_space(12.);
-        if let Some(path) = self.media.get(&id) {
-            Text::new(path.display().to_string()).show(ui);
-        }
-        ui.horizontal(|ui| {
-            if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
-                self.choose_iso(Some(id));
-            }
-            if let Some(path) = self.media.get(&id)
-                && Button::new("Boot live ISO")
-                    .icon(IconId::new("play"))
-                    .variant(Variant::PRIMARY)
-                    .enabled(self.session.is_none())
-                    .show(ui)
-                    .clicked()
-            {
-                match self.manager.boot_live(id, path) {
-                    Ok(session) => {
-                        self.session = Some((id, session));
-                        ui.ctx().request_repaint();
-                        self.message = "Live session launched in a separate window".into();
-                    }
-                    Err(err) => self.message = err,
-                }
-            }
-        });
-        if self.session.is_some() {
-            caption(ui, "Close the other live console before starting another.");
-        }
-    }
-
     fn body(&mut self, ui: &mut Ui) {
-        ui.set_max_width(640.);
+        ui.set_max_width(ui.available_width().min(920.));
         ui.spacing_mut().item_spacing.y = 7.;
-        if let Some((path, preview)) = &self.preview {
+        if let Some(catalog) = &mut self.catalog {
+            match catalog.show(ui, self.manager.path().with_file_name("Media")) {
+                Some(download::Event::Close) => self.catalog = None,
+                Some(download::Event::Use(path)) => {
+                    self.catalog = None;
+                    if self.editor.is_none() {
+                        self.editor = Some(Editor::new(None, Definition::default()));
+                    }
+                    self.attach(None, path);
+                    self.message = "Image verified. Review the configuration before creating the machine.".into();
+                }
+                None => {}
+            }
+        } else if self.about {
+            heading(ui, "About BoxCraft");
+            caption(ui, "Rust desktop virtualization   ·   Experimental build");
+            Text::new(format!("Version {}   ·   {}", env!("CARGO_PKG_VERSION"), self.host.backend)).show(ui);
+            caption(
+                ui,
+                "Click a running display to send input. Press Ctrl+Alt to release. F11 toggles full screen after release.",
+            );
+            if action(ui, "Back", "arrow_left_fixed", Variant::SECONDARY) {
+                self.about = false;
+            }
+        } else if let Some((path, preview)) = &self.preview {
             heading(ui, "Appliance preview");
             caption(ui, &path.display().to_string());
             ui.add_space(14.);
@@ -356,8 +301,9 @@ impl Desktop {
                 caption(ui, "Showing the first 128 systems. Use the CLI to list all systems.");
             }
         } else if let Some(editor) = &mut self.editor {
-            let event = ui.push_id(editor.id, |ui| editor.show(ui, self.selection.is_some())).inner;
+            let event = ui.push_id(editor.id, |ui| editor.show(ui, true)).inner;
             match event {
+                Some(Event::Catalog) => self.catalog = Some(Default::default()),
                 Some(Event::ChooseIso) => self.choose_iso(None),
                 Some(Event::Save) => {
                     if let Err(err) = self.save() {
@@ -369,6 +315,8 @@ impl Desktop {
             }
         } else if let Some(id) = self.selection {
             self.details(ui, id);
+        } else {
+            self.welcome(ui)
         }
     }
 }
@@ -397,59 +345,34 @@ impl ShellApp for Desktop {
                 _ => {}
             }
         }
-        if let Some((_, session)) = &mut self.session {
-            match session.try_wait() {
+        if let Some(active) = &mut self.session {
+            active.update(ctx);
+            match active.session.try_wait() {
                 Ok(None) => {
-                    ctx.request_repaint_after(Duration::from_millis(500));
+                    ctx.request_repaint_after(Duration::from_millis(if active.visible { 20 } else { 350 }));
                     return;
                 }
-                Ok(Some(status)) if status.success() => self.message = "Live session ended".into(),
-                Ok(Some(status)) => self.message = format!("QEMU exited with {status}. Check GTK and the ISO."),
+                Ok(Some(status)) if status.success() || active.stopping.is_some() => {
+                    self.message = "Live session ended".into()
+                }
+                Ok(Some(status)) => {
+                    self.message = format!("Live console ended ({status}). Check firmware, device access and media.")
+                }
                 Err(err) => self.message = err.to_string(),
             }
+            active.finished(ctx);
             self.session = None;
         }
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        Panel::top("toolbar").resizable(false).show(ui, |ui| {
-            ui.add_space(6.);
-            ui.horizontal(|ui| {
-                ui.add_space(8.);
-                Icon::new(IconId::new("cube").into()).show(ui);
-                Text::new("BoxCraft").role(TypeRole::Heading).show(ui);
-                ui.add_space(18.);
-                if Button::new("New machine")
-                    .icon(IconId::new("plus"))
-                    .variant(Variant::PRIMARY)
-                    .enabled(self.editor.is_none())
-                    .show(ui)
-                    .clicked()
-                {
-                    self.preview = None;
-                    self.editor = Some(Editor::new(None, Definition::default()));
-                    self.message.clear();
-                }
-                if action(ui, "Inspect appliance", "file_text", Variant::GHOST) {
-                    self.dialogs.ask(
-                        FileDialog::open()
-                            .title("Inspect a virtual appliance")
-                            .filter("Virtual appliance", &["ova", "ovf"]),
-                        Pick::Appliance,
-                    );
-                }
-                if Button::new("Reload")
-                    .icon(IconId::new("refresh"))
-                    .variant(Variant::GHOST)
-                    .enabled(self.editor.is_none() || self.manager.machines().is_empty())
-                    .show(ui)
-                    .clicked()
-                {
-                    self.reload();
-                }
-            });
-            ui.add_space(6.);
-        });
+        if let Some(running) = &mut self.session
+            && running.visible
+        {
+            running.show(ui, self.manager.path().with_file_name("Screenshots"));
+            return;
+        }
+        Panel::top("toolbar").resizable(false).show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status").resizable(false).show(ui, |ui| {
             ui.add_space(4.);
             if self.message.is_empty() {
@@ -459,7 +382,7 @@ impl ShellApp for Desktop {
             }
             ui.add_space(4.);
         });
-        Panel::left("sidebar").exact_size(248.).resizable(false).show(ui, |ui| {
+        Panel::left("sidebar").exact_size(260.).resizable(false).show(ui, |ui| {
             Panel::bottom("host").resizable(false).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(12).show(ui, |ui| self.host_info(ui));
             });
@@ -467,7 +390,7 @@ impl ShellApp for Desktop {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(26).show(ui, |ui| self.body(ui));
+                egui::Frame::NONE.inner_margin(18).show(ui, |ui| self.body(ui));
             });
         });
         self.dialogs.show_pending::<eframe::Frame>(None);

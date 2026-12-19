@@ -4,10 +4,14 @@ pub use setup::{SetupPlan, plan_install};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-pub use boxcraft_host::{Host, LiveSession, Status, check_vm_creation};
+pub use boxcraft_host::{
+    Console, Control, Device, Frame, Host, LiveSession, Notice, Passthrough, Status, boot_desktop, boot_with_devices,
+    check_vm_creation, compatibility, devices,
+};
+pub use boxcraft_io::catalog;
 pub use boxcraft_io::{Appliance, inspect};
 use boxcraft_model::Library;
-pub use boxcraft_model::{Definition, Machine, MachineId, Network};
+pub use boxcraft_model::{Architecture, Definition, Firmware, Machine, MachineId, Network};
 
 #[derive(Debug, Error)]
 pub enum Error {
