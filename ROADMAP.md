@@ -12,6 +12,8 @@ The [feature matrix](docs/FEATURES.md) tracks scope. A milestone is complete onl
 
 ## M1 progress and release checks
 
+On a Linux x86-64 development host we installed Ubuntu Server 24.04.5 automatically and 32-bit Alpine 3.25.1 manually. Both accepted a login from disk and retained a marker across a cold boot. We restored the Alpine marker from a snapshot, booted an independent clone and delivered a TCP message from a host loopback port to the guest. Closing the manager with Keep running and reconnecting preserved a paused guest. These runs are development evidence. The clean-host and interruption cases below remain release checks.
+
 M1 is in progress on Linux x86-64. Begin each item with the negative test. Land a runnable operation in the shared engine and expose it through the CLI before adding the desktop action. Record the fixture, version and actual outcome against the matrix ID.
 
 | Area | Available in the experiment | Release check |

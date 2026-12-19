@@ -199,6 +199,7 @@ impl Desktop {
         });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
+            let width = ui.available_width();
             ui.add_space(7.);
             for (name, icon, cmd, enabled) in [
                 ("New", "plus", New, available),
@@ -207,8 +208,30 @@ impl Desktop {
                 ("Settings", "settings", Settings, idle),
                 ("Choose ISO", "folder_open", Media, idle),
             ] {
-                if Button::new(name).icon(IconId::new(icon)).variant(Variant::GHOST).enabled(enabled).show(ui).clicked()
-                {
+                let compact = width
+                    < match cmd {
+                        Inspect => 900.,
+                        Download => 760.,
+                        Settings | Media => 620.,
+                        _ => 470.,
+                    };
+                let clicked = if compact {
+                    craft_ui::buttons::IconButton::new(IconId::new(icon))
+                        .label(name)
+                        .tooltip(name)
+                        .variant(Variant::GHOST)
+                        .enabled(enabled)
+                        .show(ui)
+                        .clicked()
+                } else {
+                    Button::new(name)
+                        .icon(IconId::new(icon))
+                        .variant(Variant::GHOST)
+                        .enabled(enabled)
+                        .show(ui)
+                        .clicked()
+                };
+                if clicked {
                     pick.set(Some(cmd))
                 }
             }
@@ -267,6 +290,12 @@ impl Desktop {
         let attached = m.disk.is_some();
         let snapshots = snapshots_supported(m);
         let background = self.background.contains(&id);
+        let sample = self
+            .session
+            .as_mut()
+            .filter(|s| s.id == id && s.session.persistent() && !s.visible)
+            .and_then(|s| s.meter.sample(ui.ctx(), &self.manager, id))
+            .cloned();
         let running = self.session.as_ref().filter(|s| s.id == id);
         ui.horizontal_wrapped(|ui| {
             heading(ui, &cfg.name);
@@ -333,12 +362,12 @@ impl Desktop {
                     ],
                 );
                 if attached {
-                    group(
-                        ui,
-                        "Storage",
-                        "drive",
-                        &[("Virtual disk", &format!("{} GiB QCOW2", cfg.disk_gib)), ("Selected ISO", &file)],
-                    );
+                    let optical = match sample.as_ref() {
+                        Some(s) if s.optical_media => ("Optical drive", "Installer ISO inserted"),
+                        Some(_) => ("Optical drive", "Empty"),
+                        None => ("Selected ISO", file.as_str()),
+                    };
+                    group(ui, "Storage", "drive", &[("Virtual disk", &format!("{} GiB QCOW2", cfg.disk_gib)), optical]);
                     if running.is_some_and(|r| !r.session.has_network()) {
                         group(ui, "Network", "network", &[("This session", "Offline   ·   Rules inactive")]);
                     } else {
@@ -377,11 +406,17 @@ impl Desktop {
                     }
                     ui.add_space(10.);
                     if attached && running.is_none_or(|r| r.session.persistent()) {
-                        section(ui, "Persistent storage");
+                        if let Some(sample) = &sample {
+                            activity::show(ui, sample);
+                        } else {
+                            section(ui, "Persistent storage");
+                            if running.is_none() {
+                                caption(ui, "Start from disk keeps changes and leaves the ISO out.");
+                            }
+                        }
                         if let Some(state) = self.manager.install_state(id) {
                             caption(ui, &state);
                         }
-                        caption(ui, "Start from disk keeps changes and leaves the ISO out.");
                     } else {
                         section(ui, "Live session");
                         caption(ui, "Read-only ISO. No writable guest disk or network. Changes are lost at power off.");
@@ -390,6 +425,11 @@ impl Desktop {
             }
         });
         if let Some(r) = running {
+            if width < 570.
+                && let Some(sample) = &sample
+            {
+                activity::show(ui, sample);
+            }
             if r.session.console().is_some() {
                 let persistent = r.session.persistent();
                 ui.horizontal_wrapped(|ui| {

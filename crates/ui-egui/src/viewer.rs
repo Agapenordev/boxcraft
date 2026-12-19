@@ -1,5 +1,6 @@
 //! Console menus and display geometry. Retain the view while switching VMs or reconnecting.
 use super::*;
+use crate::commands::{self, Command, Options};
 use craft_ui::menu::{MenuBar, MenuItem, MenuTitle};
 use egui::{Rect, Vec2};
 
@@ -12,6 +13,7 @@ pub(super) struct View {
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
     Keys(&'static [u32]),
+    Host(Command),
     Fit,
     Actual,
     Center,
@@ -19,20 +21,18 @@ pub(super) enum Choice {
     Network(bool),
 }
 
-pub(super) struct Options {
-    pub active: bool,
-    pub captured: bool,
-    pub optical: bool,
-    pub network: bool,
-}
-
 impl View {
     pub fn menus(&self, ui: &mut Ui, options: Options) -> (bool, Option<Choice>) {
         let pick = std::cell::Cell::new(None);
         let mut titles = vec![
+            MenuTitle::new("&Console", |ui| {
+                if let Some(command) = commands::menu(ui, options) {
+                    pick.set(Some(Choice::Host(command)));
+                }
+            }),
             MenuTitle::new("Keys", |ui| {
                 for &(label, chord) in CHORDS {
-                    if MenuItem::new(label).enabled(options.active).show(ui).ran {
+                    if MenuItem::new(label).enabled(options.active && !options.blocked).show(ui).ran {
                         pick.set(Some(Choice::Keys(chord)));
                     }
                 }
@@ -51,12 +51,14 @@ impl View {
         ];
         if options.optical || options.network {
             titles.push(MenuTitle::new("Devices", |ui| {
-                if options.optical && MenuItem::new("Eject installer ISO").enabled(options.active).show(ui).ran {
+                if options.optical
+                    && MenuItem::new("Eject installer ISO").enabled(options.active && !options.blocked).show(ui).ran
+                {
                     pick.set(Some(Choice::Eject));
                 }
                 if options.network {
                     for (label, on) in [("Connect network", true), ("Disconnect network", false)] {
-                        if MenuItem::new(label).enabled(options.active).show(ui).ran {
+                        if MenuItem::new(label).enabled(options.active && !options.blocked).show(ui).ran {
                             pick.set(Some(Choice::Network(on)));
                         }
                     }

@@ -1,6 +1,6 @@
-# Live boot and host testing
+# Boot modes and host testing
 
-Live media opens without a persistent guest disk or a configured network adapter. The selected firmware and architecture are saved on the definition. **Auto** defaults to BIOS on Linux and UEFI for native 64-bit guests on Windows and macOS. The 32-bit x86 profile selects BIOS. Pick native images for the target architecture. There is no cross-architecture CPU emulation in this build.
+Live media opens without a persistent guest disk or a configured network adapter. On Linux x86-64, [managed disk sessions](STORAGE.md) can keep an installed OS and use NAT. The selected firmware and architecture are saved on the definition. **Auto** defaults to BIOS on Linux and UEFI for native 64-bit guests on Windows and macOS. The 32-bit x86 profile selects BIOS. Pick native images for the target architecture. There is no cross-architecture CPU emulation in this build.
 
 | Host | Provider and display | Status |
 | --- | --- | --- |
@@ -11,7 +11,9 @@ Live media opens without a persistent guest disk or a configured network adapter
 
 ## Linux
 
-Install QEMU with x86 system emulation, VGA, VNC and KVM support. The CLI also needs GTK. Use SeaBIOS for ordinary or legacy boot. For UEFI install the distribution's OVMF package. Detection checks the Fedora stateless firmware and raw code/variable pairs in /usr/share/OVMF. BoxCraft uses a temporary overlay for writable variables. 32-bit UEFI, Secure Boot, floppy images, suspend and TPM are pending. Booting a 16-bit DOS payload uses a legacy PC profile, not a 16-bit host.
+Install QEMU with x86 system emulation, VGA, VNC and KVM support. CLI live boot also needs GTK. Install qemu-img for disk operations. [Guided setup](GUIDED-SETUP.md) uses xorriso and OpenSSL. Use SeaBIOS for ordinary or legacy boot. For UEFI install the distribution's OVMF package. Detection checks the Fedora stateless firmware and raw code/variable pairs in /usr/share/OVMF. Live boot uses a temporary overlay for writable variables. A persistent UEFI guest needs raw code and variable templates and receives a private writable copy of the variables. 32-bit UEFI, Secure Boot, floppy images, suspend and TPM are pending. Booting a 16-bit DOS payload uses a legacy PC profile on the 64-bit host.
+
+We installed 32-bit Alpine Linux 3.25.1 with BIOS on an 8 GiB managed disk. The installed guest booted without the ISO. We logged in, saved a file, cloned the disk and checked that a change in the clone stayed there. An offline snapshot restore brought back the original file. With NAT, a TCP message sent to the host’s loopback port reached a listener inside Alpine. Debian 13.8 also reached the UEFI installer from an optical drive alongside a writable disk.
 
 The FreeDOS 1.4 LiveCD uses a fallback RAM-disk driver on QEMU. Its startup script warns that some packages are unavailable even with 1 GiB RAM. The default 512 MiB preset reaches a working shell with the CD mounted. Use the live environment option. BoxCraft has no installation disk in this mode.
 

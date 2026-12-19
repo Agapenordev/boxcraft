@@ -1,6 +1,8 @@
 use super::*;
+use crate::commands::{self, Command, Options};
 use crate::viewer::{self, Choice, View};
 use boxcraft_engine::{Control, Frame, LiveSession, Notice};
+use craft_ui::display::Elide;
 use egui::{Color32, Event as Input, Key, TextureHandle, TextureOptions, ViewportCommand};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -11,12 +13,14 @@ pub(super) struct Running {
     pub session: LiveSession,
     pub visible: bool,
     pub texture: Option<TextureHandle>,
+    pub meter: activity::Meter,
     frame: Option<Frame>,
     status: &'static str,
     pressed: BTreeSet<u32>,
     pointer: (u16, u16, u8),
     captured: bool,
     menu_open: bool,
+    wait_for_ctrl_release: bool,
     fullscreen: bool,
     started: Instant,
     confirm: Option<Control>,
@@ -35,12 +39,14 @@ impl Running {
             session,
             visible,
             texture: None,
+            meter: Default::default(),
             frame: None,
             status: if visible { "Starting" } else { "External console" },
             pressed: BTreeSet::new(),
             pointer: (0, 0, 0),
             captured: false,
             menu_open: false,
+            wait_for_ctrl_release: false,
             fullscreen: false,
             started: Instant::now(),
             confirm: None,
@@ -66,6 +72,7 @@ impl Running {
     }
     fn release(&mut self) {
         self.captured = false;
+        self.wait_for_ctrl_release = false;
         for key in self.pressed.clone() {
             self.key(key, false);
         }
@@ -158,8 +165,31 @@ impl Running {
             Err(e) => e.to_string(),
         };
     }
-    fn menu_choice(&mut self, choice: Choice, view: &mut View) {
+    fn run_command(&mut self, cmd: Command, ctx: &Context, dir: PathBuf) {
+        self.release();
+        match cmd {
+            Command::Manager => self.hide(ctx),
+            Command::Capture => {
+                self.captured = true;
+                self.wait_for_ctrl_release = ctx.input(|i| i.modifiers.ctrl);
+            }
+            Command::Pause => self.send(if self.status == "Paused" { Control::Resume } else { Control::Pause }),
+            Command::SecureAttention => self.send(Control::CtrlAltDel),
+            Command::Screenshot => self.snapshot(dir),
+            Command::FullScreen => self.toggle_fullscreen(ctx),
+            Command::Shutdown => {
+                if self.dispatch(Control::Shutdown) {
+                    self.info = "Shutdown requested. Guest support is required.".into();
+                }
+            }
+            Command::Reset => self.confirm = Some(Control::Reset),
+            Command::PowerOff => self.confirm = Some(Control::PowerOff),
+        }
+    }
+
+    fn menu_choice(&mut self, choice: Choice, view: &mut View, command: &mut Option<Command>) {
         match choice {
+            Choice::Host(cmd) => *command = Some(cmd),
             Choice::Fit => view.set_size(false),
             Choice::Actual | Choice::Center => view.set_size(true),
             Choice::Eject => self.send(Control::Eject),
@@ -187,39 +217,62 @@ impl Running {
             "Live ISO"
         };
         let elapsed = self.started.elapsed().as_secs();
+        let options = Options {
+            active: ready,
+            paused,
+            captured: self.captured,
+            frame: self.frame.is_some(),
+            fullscreen: self.fullscreen,
+            blocked: self.confirm.is_some() || self.closing || self.stopping.is_some(),
+            optical: self.session.can_eject(),
+            network: self.session.has_network(),
+        };
         let mut block_input = self.menu_open;
-        if !self.captured && !self.menu_open && ui.input(|i| i.key_pressed(Key::F11)) {
-            self.toggle_fullscreen(ui.ctx());
+        let mut command = None;
+        if !self.menu_open {
+            if options.blocked
+                && (!craft_ui::runtime::keys::escape_places(ui.ctx()).is_empty()
+                    || ui.input(|i| i.key_pressed(Key::Escape)))
+            {
+                self.confirm = None;
+                self.closing = false;
+                block_input = true;
+            } else {
+                command = commands::take_shortcut(ui.ctx(), options);
+            }
         }
         Panel::top("session_header").resizable(false).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if action(ui, "Manager", "arrow_left_fixed", Variant::GHOST) && !self.closing {
-                        self.confirm = None;
-                        self.hide(ui.ctx());
+                    let width = ui.available_width();
+                    if Command::manager(ui, options) {
+                        command = Some(Command::Manager);
                     }
                     ui.separator();
-                    Icon::new(IconId::new("monitor").into()).show(ui);
-                    Text::new(self.name.clone()).role(TypeRole::Heading).show(ui);
+                    if width > 510. {
+                        if width >= 760. {
+                            Icon::new(IconId::new("monitor").into()).show(ui);
+                        }
+                        // Reserve space for the status and menus before laying out long VM names.
+                        let reserve = if width >= 760. { 435. } else { 350. };
+                        ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() - reserve).max(48.));
+                            Text::new(self.name.clone()).role(TypeRole::Heading).elide(Elide::End).show(ui);
+                        });
+                    }
                     Badge::new(self.status).show(ui);
-                    caption(ui, &format!("{:02}:{:02}:{:02}", elapsed / 3600, (elapsed / 60) % 60, elapsed % 60));
+                    if width >= 760. {
+                        caption(ui, &format!("{:02}:{:02}:{:02}", elapsed / 3600, (elapsed / 60) % 60, elapsed % 60));
+                    }
                     ui.separator();
-                    let (open, choice) = view.menus(
-                        ui,
-                        viewer::Options {
-                            active: ready && self.confirm.is_none() && !self.closing,
-                            captured: self.captured,
-                            optical: self.session.can_eject(),
-                            network: self.session.has_network(),
-                        },
-                    );
-                    self.menu_open = open;
+                    let (open, choice) = view.menus(ui, options);
+                    self.menu_open = open && choice.is_none();
                     block_input |= open || choice.is_some();
                     if block_input {
                         self.release();
                     }
                     if let Some(choice) = choice {
-                        self.menu_choice(choice, view);
+                        self.menu_choice(choice, view, &mut command);
                     }
                 });
                 ui.add_space(5.);
@@ -236,9 +289,18 @@ impl Running {
                     } else {
                         "Cut power to this guest? All live changes will be lost."
                     };
-                    ui.horizontal_wrapped(|ui| {
+                    let compact = ui.available_width() < 880.;
+                    let warning = |ui: &mut Ui| {
                         Icon::new(IconId::new("warning").into()).show(ui);
                         Text::new(label).show(ui);
+                    };
+                    if compact {
+                        ui.horizontal(warning);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if !compact {
+                            warning(ui);
+                        }
                         if self.closing && persistent && action(ui, "Keep running", "play", Variant::PRIMARY) {
                             self.closing = false;
                             self.exit_after_stop = true;
@@ -262,82 +324,59 @@ impl Running {
                         }
                     });
                 } else {
-                    ui.horizontal_wrapped(|ui| {
-                        if control(
-                            ui,
-                            if paused { "Resume" } else { "Pause" },
-                            if paused { "play" } else { "pause" },
-                            ready || paused,
-                        ) {
-                            self.release();
-                            self.send(if paused { Control::Resume } else { Control::Pause });
-                        }
-                        if control(ui, "Ctrl+Alt+Del", "keyboard", ready) {
-                            self.release();
-                            self.send(Control::CtrlAltDel);
-                        }
-                        if control(ui, "Screenshot", "camera", self.frame.is_some()) {
-                            self.release();
-                            self.snapshot(dir);
-                        }
-                        if control(ui, if self.fullscreen { "Window" } else { "Full screen" }, "monitor", true) {
-                            self.toggle_fullscreen(ui.ctx());
-                        }
-                        ui.separator();
-                        if control(ui, "Shut down", "circle", ready) {
-                            self.release();
-                            self.send(Control::Shutdown);
-                            self.info = "Shutdown requested. Guest support is required.".into();
-                        }
-                        if control(ui, "Reset", "refresh", ready) {
-                            self.release();
-                            self.confirm = Some(Control::Reset);
-                        }
-                        if action(ui, "Power off", "square", Variant::SECONDARY) {
-                            self.release();
-                            self.confirm = Some(Control::PowerOff);
-                        }
-                    });
+                    if let Some(cmd) = commands::toolbar(ui, options) {
+                        command = Some(cmd);
+                    }
                 }
             });
         });
+        if let Some(cmd) = command {
+            self.run_command(cmd, ui.ctx(), dir);
+            block_input = true;
+        }
         Panel::bottom("capture").resizable(false).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
+                    let width = ui.available_width();
                     Icon::new(IconId::new("keyboard").into()).show(ui);
-                    Text::new(if paused {
-                        "Input paused  ·  Resume to interact"
+                    let hint = if self.confirm.is_some() || self.closing {
+                        "Esc to cancel"
+                    } else if paused {
+                        "Paused  ·  Ctrl+P to resume"
                     } else if self.captured {
                         "Guest has input  ·  Ctrl+Alt to release"
                     } else if view.actual() {
                         "Click to enter   ·   Middle-drag to pan"
                     } else {
-                        "Click the display to send input"
-                    })
-                    .show(ui);
+                        "Click or Ctrl+G to send input"
+                    };
+                    Text::new(hint).show(ui);
                     if let Some(frame) = self.frame.as_ref() {
                         ui.separator();
-                        caption(
-                            ui,
-                            &format!(
-                                "{} × {}    ·    {}    ·    KVM    ·    {mode}    ·    {}    ·    {}",
-                                frame.width,
-                                frame.height,
-                                if view.actual() { "Actual size" } else { "Fit" },
-                                if self.session.has_network() { "NAT" } else { "Offline" },
-                                if self.captured {
-                                    "US keyboard"
-                                } else if self.fullscreen {
-                                    "F11 exit full screen"
-                                } else {
-                                    "F11 full screen"
-                                }
-                            ),
-                        );
+                        let scale = if view.actual() { "Actual size" } else { "Fit" };
+                        let network = if self.session.has_network() { "NAT" } else { "Offline" };
+                        let keys = if self.captured {
+                            "US keyboard"
+                        } else if self.fullscreen {
+                            "F10 menus   ·   F11 window"
+                        } else {
+                            "F10 menus   ·   F11 full screen"
+                        };
+                        let description = if width >= 865. {
+                            format!(
+                                "{} × {}    ·    {scale}    ·    KVM    ·    {mode}    ·    {network}    ·    {keys}",
+                                frame.width, frame.height
+                            )
+                        } else if width >= 660. {
+                            format!("{} × {}   ·   {scale}   ·   {network}   ·   {keys}", frame.width, frame.height)
+                        } else {
+                            keys.to_string()
+                        };
+                        Text::new(description).shade(Shade::Muted).elide(Elide::End).show(ui);
                     }
                 });
                 if !self.info.is_empty() {
-                    caption(ui, &self.info);
+                    Text::new(self.info.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
                 }
             });
         });
@@ -349,6 +388,10 @@ impl Running {
                 return;
             };
             let area = ui.available_rect_before_wrap();
+            if !area.is_positive() {
+                self.release();
+                return;
+            }
             let size = texture.size_vec2();
             let available = !block_input && self.confirm.is_none() && !self.closing;
             let pan = view.pan_delta(ui, !self.captured && available && ui.rect_contains_pointer(area));
@@ -372,37 +415,60 @@ impl Running {
             } else if ready && available && pan.is_none() {
                 self.input(ui, area, rect, size);
             }
+            // The framebuffer owns keyboard navigation while captured. Without this focus lock
+            // Tab can arm a host toolbar button and the guest's next Enter activates it.
+            let target = egui::Id::unique(("guest keyboard", self.id));
+            if self.captured {
+                let display = ui.interact(rect.intersect(area), target, egui::Sense::focusable_noninteractive());
+                if !display.has_focus() {
+                    display.request_focus();
+                }
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        target,
+                        egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true },
+                    )
+                });
+            } else {
+                ui.memory_mut(|memory| memory.surrender_focus(target));
+            }
         });
     }
     fn input(&mut self, ui: &mut Ui, area: egui::Rect, rect: egui::Rect, size: egui::Vec2) {
         let visible = rect.intersect(area);
-        let (position, down, mods) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed(), i.modifiers));
-        if down {
-            if position.is_some_and(|p| visible.contains(p)) {
-                self.captured = true;
-            } else {
-                self.release();
+        let mods = ui.input(|i| i.modifiers);
+        // Craft's keyboard router owns Tab, Escape and menu keys. Its pass record preserves
+        // their original order alongside pointer presses, even after host widgets have read them.
+        let events = craft_ui::runtime::keys::pass_events(ui.ctx());
+        if self.wait_for_ctrl_release {
+            self.wait_for_ctrl_release = mods.ctrl;
+            if self.wait_for_ctrl_release {
                 return;
             }
         }
-        if !self.captured {
-            return;
-        }
-        if mods.ctrl && mods.alt {
-            self.release();
-            return;
-        }
-        for (sym, on) in [(0xffe1, mods.shift), (0xffe3, mods.ctrl), (0xffe9, mods.alt), (0xffeb, mods.mac_cmd)] {
-            if self.pressed.contains(&sym) != on {
-                self.key(sym, on);
+        for (_, event) in events {
+            if let Input::PointerButton { pos, pressed: true, .. } = event {
+                if !visible.contains(pos) {
+                    self.release();
+                    return;
+                }
+                self.captured = true;
             }
-        }
-        let events = ui.input(|i| i.events.clone());
-        for event in events {
+            if !self.captured {
+                continue;
+            }
+            if let Input::Key { modifiers, .. } | Input::PointerButton { modifiers, .. } = event
+                && !self.modifiers(modifiers)
+            {
+                return;
+            }
             match event {
                 Input::Key { key, physical_key, pressed, repeat: false, .. } => {
-                    if let Some(sym) = keysym(physical_key.unwrap_or(key)) {
-                        self.key(sym, pressed);
+                    if let Some(sym) = keysym(physical_key.unwrap_or(key))
+                        && !self.key(sym, pressed)
+                    {
+                        self.release();
+                        return;
                     }
                 }
                 Input::PointerMoved(p) => self.point(visible.clamp(p), rect, size, self.pointer.2),
@@ -416,14 +482,34 @@ impl Running {
                     let buttons = if pressed { self.pointer.2 | mask } else { self.pointer.2 & !mask };
                     self.point(visible.clamp(pos), rect, size, buttons);
                 }
-                Input::MouseWheel { delta, .. } if delta.y != 0. => {
-                    let (x, y, b) = self.pointer;
-                    self.send(Control::Pointer(x, y, b | if delta.y > 0. { 8 } else { 16 }));
-                    self.send(Control::Pointer(x, y, b));
-                }
                 _ => {}
             }
         }
+        if !self.captured || !self.modifiers(mods) {
+            return;
+        }
+        for event in ui.input(|i| i.events.clone()) {
+            if let Input::MouseWheel { delta, .. } = event
+                && delta.y != 0.
+            {
+                let (x, y, b) = self.pointer;
+                self.send(Control::Pointer(x, y, b | if delta.y > 0. { 8 } else { 16 }));
+                self.send(Control::Pointer(x, y, b));
+            }
+        }
+    }
+    fn modifiers(&mut self, mods: egui::Modifiers) -> bool {
+        if mods.ctrl && mods.alt {
+            self.release();
+            return false;
+        }
+        for (sym, on) in [(0xffe1, mods.shift), (0xffe3, mods.ctrl), (0xffe9, mods.alt), (0xffeb, mods.mac_cmd)] {
+            if !self.key(sym, on) {
+                self.release();
+                return false;
+            }
+        }
+        true
     }
     fn key(&mut self, sym: u32, down: bool) -> bool {
         if self.pressed.contains(&sym) == down {
@@ -471,10 +557,6 @@ fn actual_pixels_translate_from_the_panned_viewport() {
     let rect = view.rect(area, size, 2., egui::vec2(-40., 20.));
     assert_eq!(guest_position(area.center(), rect, size), (1040, 500));
     assert_eq!(guest_position(area.min, rect, size), (400, 180));
-}
-
-fn control(ui: &mut Ui, name: &'static str, icon: &'static str, enabled: bool) -> bool {
-    Button::new(name).icon(IconId::new(icon)).variant(Variant::GHOST).enabled(enabled).show(ui).clicked()
 }
 
 fn keysym(key: Key) -> Option<u32> {

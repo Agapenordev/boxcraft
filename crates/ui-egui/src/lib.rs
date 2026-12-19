@@ -1,4 +1,6 @@
 //! The native Craft manager. Media selections live only in this window.
+mod activity;
+mod commands;
 mod console;
 mod download;
 mod drives;
@@ -107,6 +109,9 @@ impl Desktop {
     }
 
     fn select(&mut self, id: Option<MachineId>) {
+        if let Some(r) = &mut self.session {
+            r.meter = Default::default();
+        }
         self.preview = None;
         self.page = None;
         self.selection = id;
@@ -289,7 +294,7 @@ impl Desktop {
             Text::new(format!("Version {}   ·   {}", env!("CARGO_PKG_VERSION"), self.host.backend)).show(ui);
             caption(
                 ui,
-                "Click a running display to send input. Press Ctrl+Alt to release. F11 toggles full screen after release.",
+                "Click the display or press Ctrl+G to send input. Ctrl+Alt releases it. Press F10 for console shortcuts or F11 for full screen.",
             );
             if action(ui, "Back", "arrow_left_fixed", Variant::SECONDARY) {
                 self.about = false;
@@ -405,9 +410,21 @@ impl ShellApp for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        if !self.busy()
+            && !self.confirm_remove
+            && self.preview.is_none()
+            && !self.about
+            && let Some(r) = &mut self.session
+            && !r.visible
+            && r.session.console().is_some()
+            && commands::return_to_console(ui.ctx())
+        {
+            r.visible = true;
+        }
         if let Some(running) = &mut self.session
             && running.visible
         {
+            running.meter = Default::default();
             let view = self.views.entry(running.id).or_default();
             running.show(ui, self.manager.path().with_file_name("Screenshots"), view);
             return;

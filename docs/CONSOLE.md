@@ -18,6 +18,7 @@ The test for a good console is whether someone can get into a guest, operate it 
 
 ## Operating the embedded console
 
+- Press **F10** or **Alt+C** with input released to explore the **Console** menu. The same commands appear in the toolbar. On narrow windows, point at an icon to see its label and shortcut.
 - Click inside the display to send keyboard and pointer input to the guest. Hold **Ctrl+Alt** to release it, then press **F11** for full screen. You can always click **Manager** to leave the display. **Show console** returns to the same guest.
 - Use **Keys** for Escape, Print Screen, Super, Ctrl+Esc, Alt+Tab, Alt+F4 or Ctrl+Alt+F1 through F12. BoxCraft releases held input before sending a sequence, presses the keys in order and releases them in reverse. The toolbar sends **Ctrl+Alt+Del** directly.
 - **View → Fit to window** scales the image without stretching it. **Actual size** maps one guest pixel to one physical display pixel. With input released, middle-drag or scroll to pan. **Center display** recenters the image. BoxCraft remembers the view per machine until the app closes. Changing the view leaves the guest resolution unchanged.
@@ -25,6 +26,23 @@ The test for a good console is whether someone can get into a guest, operate it 
 - **Devices** appears for eligible persistent guests. **Eject installer ISO** requests removal of the manual installer. NAT guests offer **Connect network** and **Disconnect network** for the virtual cable. These commands leave the saved settings alone. **Machine → Port forwarding** edits TCP and UDP rules while the machine is off. A NAT boot listens on the host’s IPv4 loopback address for configured ports. Live ISO and guided installation sessions run offline with no port forwarding.
 - **Shut down** sends an ACPI request. A guest without ACPI support may keep running. **Power off** cuts power after confirmation and can corrupt a writable disk. **Pause** freezes the guest in memory and keeps it open.
 - **Detach console** in the manager leaves a persistent VM running in the background. The same choice appears as **Keep running** when closing BoxCraft. Use **Reconnect** after reopening the app. A live ISO session ends when you confirm closing the app and loses all guest changes. Detaching does not save RAM across a host reboot.
+- The manager samples disk reads and writes for the attached persistent guest while its details are visible. Totals come from QEMU, update about every three seconds and cover the current run. An unavailable reading is hidden.
+
+### Host shortcuts
+
+Hold **Ctrl+Alt** to release guest input first. The guest has priority while captured, including for Alt, F10 and F11. Close an open menu before using a host shortcut.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+G | Give the guest keyboard and pointer input. |
+| Ctrl+M | Switch between the attached console and the manager. |
+| Ctrl+P | Pause or resume the guest. |
+| Ctrl+Del | Send Ctrl+Alt+Del to the running guest. |
+| Ctrl+Shift+S | Save the current guest framebuffer as a PNG. |
+| Ctrl+R | Ask to reset the running guest. Confirmation is required. |
+| Esc | Cancel a pending reset, power-off or close request. |
+| F10 | Focus the console menu bar. Use arrows and Enter to select a command. |
+| F11 | Toggle full screen. |
 
 ## Transport and scope
 
@@ -40,6 +58,8 @@ On 2026-12-19 we drove a 1000 × 700 Linux desktop on an isolated X display with
 - **Pause and return.** The display dimmed and stopped accepting input. The central Resume button resumed the same installer. We used Manager, checked the live preview, then returned with Show console. Cancelling Reset kept the installer open. Confirming it brought back the boot menu.
 - **Persistent guest.** We booted an empty BIOS disk, opened the Keys menu and switched the 720 × 400 firmware display to Actual size. Detaching and reconnecting retained the view and pause state. Choosing Keep running closed the manager. Reopening the library found the background guest and reconnected to the same paused frame. Resuming and confirming Power off returned it to Powered off.
 - **Network controls.** We staged TCP and UDP rules with the same host port on a disconnected guest and checked both entries in the test library. On a separate NAT guest, the Devices menu disconnected and reconnected the virtual cable. Both requests received confirmation from QEMU.
+- **Small windows.** We opened a persistent guest with a long name at 1000 × 700, then resized to 790 × 520 and 640 × 430. The title shortened and toolbar labels collapsed to icons. We opened the Console menu with Alt+C and with F10 followed by Down. We panned the paused Debian display at actual size with a middle drag.
+- **Keyboard control.** Ctrl+G gave input to Debian. Down selected a different installer entry, Tab opened its boot options and Escape returned to the boot menu. After releasing input, we paused and resumed with Ctrl+P, cancelled a Ctrl+R request with Escape, saved a PNG with Ctrl+Shift+S, sent Ctrl+Alt+Del with Ctrl+Del and switched to the manager with Ctrl+M.
 - **FreeDOS 1.4** accepted arrow keys, Enter, `ver`, `dir` and `mem`. The legacy BIOS guest reached a working shell with [a LiveCD package warning](HOSTS.md#linux). Ctrl+Alt returned control to the host. The toolbar’s Ctrl+Alt+Del rebooted FreeDOS. The boot menu ignored the ACPI request, and the console correctly continued to report Running. Cancelling close preserved the session. Confirmed power-off returned to the library, while confirming close ended both processes.
 - **Capture.** The Screenshot command produced guest-only PNGs at the original pixel dimensions. We used separate application captures to show the toolbar, hints, preview and pause state. Full-screen window management, physical keyboards with other layouts and multi-monitor behavior still need desktop tests.
 

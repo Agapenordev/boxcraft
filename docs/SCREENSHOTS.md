@@ -17,6 +17,12 @@ The command boots both live images. It uses a private X display, temporary machi
 
 The driver waits for visible states at 1000 × 700 and 1× scale. It navigates the catalog, creates machines, enters the guests, pauses, resumes, takes guest screenshots and returns through the manager. It publishes a new candidate directory under target only after both runs succeed. The tracked images stay untouched.
 
+## Installed Ubuntu guest
+
+The live driver does not create an installed OS. For `guest-ubuntu.png`, use a disposable test library and [Guided setup](GUIDED-SETUP.md) with the approved Ubuntu Server image. Use synthetic credentials, and choose a short neutral name such as Server. Boot from disk, create a marker with `touch ~/persistent`, power down, then boot from disk again. For the network example use NAT with no port forwards. Avoid any machine with private files, credentials or personal account details on screen.
+
+Sign in, clear the terminal, and show the OS, login, virtualization type, root disk and saved file. Useful commands include `head -n 4 /etc/os-release`, `whoami`, `systemd-detect-virt`, `lsblk /dev/sda`, `df -h /`, `free -h`, `ip -4 -color -brief address` and `ls -l ~`. Release guest input, open the Console menu and capture the complete 1000 × 700 application window on the isolated display. Verify the actions and shortcuts do not obscure the guest results. Review the saved image and shut down before removing the disposable library.
+
 ## Review before copying
 
 | File in docs | Review |
