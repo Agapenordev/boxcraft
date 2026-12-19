@@ -55,9 +55,9 @@ impl Default for Definition {
         Self {
             name: String::new(),
             guest: "Linux".into(),
-            cpus: 2,
-            memory_mib: 4096,
-            disk_gib: 40,
+            cpus: 1,
+            memory_mib: 2048,
+            disk_gib: 30,
             network: Network::default(),
         }
     }

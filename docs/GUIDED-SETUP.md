@@ -10,6 +10,10 @@ Recognized media gets a compact hardware summary with **Customize hardware**. Ch
 
 **Create machine** saves metadata and keeps the selected path in memory for this window only. **Boot live ISO** is a separate, explicit action for trusted BIOS-compatible x86 media. There is no installed system, writable disk, answer file or credential collection yet.
 
+### Resource recommendations
+
+Blank definitions and unknown media start with **1 vCPU, 2 GiB RAM and 30 GiB disk**, matching the [GNOME Boxes 50.2 fallback](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/os-database.vala#L22-L41). The [Boxes assistant](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/assistant/assistant.vala#L98-L118) prefers recommendations from OS metadata. BoxCraft uses its own editable profiles for known media. Smaller disks are allowed, including the 8 GiB Alpine profile. The starting size is a proposed logical capacity. Existing definitions keep their values.
+
 ## Intended flow
 
 | Step | What the user sees | Behavior to implement |

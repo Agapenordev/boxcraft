@@ -15,7 +15,7 @@ pub struct SetupPlan {
 fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
     let hint = hint.to_ascii_lowercase().replace([' ', '-', '_'], "");
     if hint.contains("ubuntu") && hint.contains("server") {
-        return Some(("Ubuntu Server", 2, 2048, 25));
+        return Some(("Ubuntu Server", 2, 2048, 30));
     }
     [
         ("win11", "Windows 11", 4, 8192, 80),
@@ -25,12 +25,12 @@ fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
         ("windowsserver", "Windows Server", 4, 8192, 80),
         ("ubuntu", "Ubuntu", 2, 4096, 40),
         ("fedora", "Fedora", 2, 4096, 40),
-        ("debian", "Debian", 2, 2048, 25),
+        ("debian", "Debian", 2, 2048, 30),
         ("linuxmint", "Linux Mint", 2, 4096, 40),
         ("opensuse", "openSUSE", 2, 4096, 40),
-        ("archlinux", "Arch Linux", 2, 2048, 25),
+        ("archlinux", "Arch Linux", 2, 2048, 30),
         ("alpine", "Alpine Linux", 1, 1024, 8),
-        ("freebsd", "FreeBSD", 2, 2048, 25),
+        ("freebsd", "FreeBSD", 2, 2048, 30),
         ("rhel", "Red Hat Enterprise Linux", 2, 4096, 40),
     ]
     .into_iter()
@@ -60,7 +60,9 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         (None, "Manual setup")
     };
     let architecture = volume.as_deref().and_then(architecture).or_else(|| architecture(&filename));
-    let (guest, cpus, memory_mib, disk_gib) = preset.unwrap_or(("Other", 2, 4096, 40));
+    let defaults = Definition::default();
+    let (guest, cpus, memory_mib, disk_gib) =
+        preset.unwrap_or(("Other", defaults.cpus, defaults.memory_mib, defaults.disk_gib));
     let guidance = match (guest, architecture) {
         (_, Some("aarch64")) => "Arm media suggested. This live console requires x86 media.",
         ("Windows 11", _) => "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11.",
@@ -68,6 +70,6 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         _ => "Review these suggestions. Saving creates a definition only.",
     };
     let name = if preset.is_some() { guest.to_owned() } else { String::new() };
-    let config = Definition { name, guest: guest.into(), cpus, memory_mib, disk_gib, ..Definition::default() };
+    let config = Definition { name, guest: guest.into(), cpus, memory_mib, disk_gib, ..defaults };
     Ok(SetupPlan { config, volume, source, architecture, guidance })
 }

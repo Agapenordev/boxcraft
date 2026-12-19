@@ -91,3 +91,14 @@ fn profiles_include_manual_fallback_and_windows_firmware_warning() {
     assert_eq!(alpine.architecture, Some("aarch64"));
     assert!(plan("unknown.iso").config.name.is_empty());
 }
+
+#[test]
+fn blank_and_unknown_installers_use_boxes_defaults_with_editable_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unknown.iso");
+    fs::write(&path, []).unwrap();
+    for config in [Definition::default(), plan_install(&path).unwrap().config] {
+        assert_eq!((config.cpus, config.memory_mib, config.disk_gib), (1, 2048, 30));
+        Definition { name: "Tiny".into(), disk_gib: 8, ..config }.validate().unwrap();
+    }
+}
