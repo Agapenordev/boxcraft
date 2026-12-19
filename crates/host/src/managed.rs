@@ -274,14 +274,41 @@ impl Instance {
         let counters = query("query-blockstats")?;
         sample(self.network, &status, &cpus, &memory, &blocks, &counters)
     }
+    fn stopped_state(&self) -> Result<Option<String>, String> {
+        Ok(self.try_wait().map_err(text)?.map(|exit| if exit.success() { "off" } else { "interrupted" }.into()))
+    }
+
     pub fn state(&self) -> Result<String, String> {
-        if let Some(exit) = self.try_wait().map_err(text)? {
-            return Ok(if exit.success() { "off" } else { "interrupted" }.into());
+        if let Some(state) = self.stopped_state()? {
+            return Ok(state);
         }
-        let _lock = lock(&self.dir, "command.lock")?;
-        let mut stream = self.monitor("commands").map_err(text)?;
-        let state = request(&mut stream, "query-status").map_err(text)?;
-        Ok(state["status"].as_str().unwrap_or("unknown").into())
+        let result = {
+            let _lock = lock(&self.dir, "command.lock")?;
+            self.monitor("commands").and_then(|mut stream| request(&mut stream, "query-status"))
+        };
+        self.status_result(result)
+    }
+
+    fn status_result(&self, result: io::Result<Value>) -> Result<String, String> {
+        let error = match result {
+            Ok(state) => return Ok(state["status"].as_str().unwrap_or("unknown").into()),
+            Err(error) => error,
+        };
+        // QEMU closes QMP before removing its pid file. Recheck process
+        // identity without holding the command lease or replaying commands.
+        use io::ErrorKind::*;
+        if matches!(
+            error.kind(),
+            ConnectionReset | ConnectionAborted | ConnectionRefused | BrokenPipe | UnexpectedEof | NotFound
+        ) {
+            for _ in 0..12 {
+                if let Some(state) = self.stopped_state()? {
+                    return Ok(state);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        self.stopped_state()?.ok_or_else(|| text(error))
     }
     pub fn quit(&self) -> io::Result<()> {
         self.control(Control::PowerOff).map_err(io::Error::other)
@@ -489,8 +516,10 @@ fn stale_pid_is_not_an_orderly_exit_or_permission_to_control() {
     .unwrap();
     let session = Instance::load(dir, id).unwrap();
     assert_eq!(session.state().unwrap(), "off");
+    assert_eq!(session.status_result(Err(io::ErrorKind::ConnectionReset.into())).unwrap(), "off");
     fs::write(dir.join("qemu.pid"), std::process::id().to_string()).unwrap();
     assert_eq!(session.state().unwrap(), "interrupted");
+    assert_eq!(session.status_result(Err(io::ErrorKind::UnexpectedEof.into())).unwrap(), "interrupted");
     assert!(session.quit().is_err());
 }
 
