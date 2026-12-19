@@ -64,3 +64,104 @@ fn installer_suggestions_respect_overrides_and_do_not_store_paths() {
     assert_eq!(machine["config"]["cpus"], 6);
     assert!(!std::fs::read_to_string(&path).unwrap().contains(".iso"));
 }
+
+#[test]
+fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lab.json");
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_boxcraft-cli"));
+        command.arg("--library").arg(&path);
+        command
+    };
+    let create = |name: &str| {
+        let result = cli().args(["create", name]).output().unwrap();
+        assert!(result.status.success());
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let id = create("Visible");
+    let other = create("Hidden");
+    let before = std::fs::read(&path).unwrap();
+    let request = |flags: &[&str]| {
+        let mut process = cli().arg("mcp").args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = process.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","method":"tools/list","id":2}),
+            json!({"jsonrpc":"2.0","method":"resources/read","params":{"uri":"boxcraft://machines"},"id":3}),
+            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"get_machine","arguments":{"id":other}},"id":4}),
+        ] {
+            writeln!(input, "{message}").unwrap();
+        }
+        drop(input);
+        let output = process.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 4);
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "boxcraft");
+        let tools = replies[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let inventory: Value =
+            serde_json::from_str(replies[2]["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        (tools, inventory, replies[3]["result"].clone())
+    };
+    let (tools, inventory, reply) = request(&[]);
+    assert_eq!(tools.len(), 7);
+    for name in ["power", "screenshot", "send_key", "create_machine"] {
+        assert!(!tools.iter().any(|item| item == name));
+    }
+    assert_eq!(inventory["machines"].as_array().unwrap().len(), 2);
+    assert!(reply.to_string().contains("Hidden"));
+    assert!(!cli().args(["mcp", "--allow-input"]).output().unwrap().status.success());
+    let (tools, inventory, reply) = request(&["--allow-input", "--allow-capture", "--machine", &id]);
+    assert!(tools.iter().any(|item| item == "send_key"));
+    assert!(tools.iter().any(|item| item == "screenshot"));
+    assert!(!tools.iter().any(|item| item == "power"));
+    assert_eq!(inventory["machines"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["machines"][0]["id"], id);
+    assert_eq!(reply["isError"], true);
+    assert!(!reply.to_string().contains("Hidden"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn guided_setup_rejects_extra_password_lines_without_echoing_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lab.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_boxcraft-cli"))
+        .arg("--library")
+        .arg(&path)
+        .args([
+            "install",
+            "00000000-0000-4000-8000-000000000000",
+            "unused.iso",
+            "--user",
+            "fixture",
+            "--hostname",
+            "guest",
+            "--password-stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"synthetic-value\nextra\n").unwrap();
+    let result = child.wait_with_output().unwrap();
+    let error = std::str::from_utf8(&result.stderr).unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty() && error.contains("exactly one password line"));
+    assert!(!error.contains("synthetic-value"));
+    assert!(!path.exists());
+}

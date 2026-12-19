@@ -8,15 +8,58 @@ Choose **New → Choose ISO**, use [Download ISO](CATALOG.md) or run `boxcraft-c
 
 Recognized media gets a compact hardware summary with **Customize hardware**. Changing the installer updates fields that still match the previous defaults. A user can start from a blank form or defer choosing media. Unknown images stay on the manual path. See the [Debian comparison](REFERENCE-AUDIT.md#interoperability-findings).
 
-**Create machine** saves metadata and keeps the selected path in memory for this window only. **Start live ISO** opens the [guest console](CONSOLE.md) for trusted media. Check the [host, firmware and architecture combinations](HOSTS.md) before booting. There is no installed system, writable disk, answer file or credential collection yet.
+**Create machine** saves metadata and keeps the selected path in memory for this window only. **Start live ISO** opens the [guest console](CONSOLE.md) for trusted media. Check the [host, firmware and architecture combinations](HOSTS.md) before booting. A live session has no disk or network. On Linux x86-64, **Install OS** opens a second review step. Choose **Guided setup**, **Manual install** or **Blank disk**. Once a disk exists, **Start from disk** leaves the installer out. See [storage and recovery](STORAGE.md).
 
 ![BoxCraft proposing editable hardware for a verified Debian installer based on its ISO volume label](guided-setup.png)
 
+### Install Ubuntu Server unattended
+
+1. Choose **Download ISO → Ubuntu Server 24.04.5 LTS** for amd64 or use a local copy of the same image. BoxCraft verifies the complete staged ISO against the pinned digest before allocating a disk. A name or volume label can suggest the workflow but cannot authorize it.
+2. Use a Linux x86-64 KVM host, QEMU with VNC, SeaBIOS, qemu-img, xorriso, OpenSSL and writable private staging space under `/var/tmp` and `/dev/shm`. Allow about 5 GiB for installer staging in addition to guest storage. Choose x86-64, BIOS, at least two CPUs, 2048 MiB RAM and a new disk of at least 12 GiB.
+3. Choose **Install OS → Guided setup**. Enter a new non-root account, hostname and a guest-specific password. Review the disk and network summary. **Install Ubuntu Server** prepares the installer and boots the guest without a virtual NIC or host devices.
+4. Follow the console or detach and reconnect. The [Ubuntu autoinstall recipe](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html) uses a separate NoCloud seed with a salted password hash. Host staging files are removed after launch. The guest may retain copies of installer data. The installer reports completion and powers off. A missing completion marker leaves the disk available for inspection.
+5. Choose **Start from disk**, sign in, save a file and shut down cleanly. A second disk boot should keep the file. The installer cannot run unattended against an existing disk. Choose manual setup for other releases or firmware.
+
+![The Ubuntu Server guided installer asking for an account and showing the target disk, offline network and storage directory before installation](ubuntu-setup.png)
+
+For a headless install, start with a new definition in a Bash shell. Keep the password out of the command line. Open the same library in the desktop to reconnect during installation or at login.
+
+```bash
+cli=target/debug/boxcraft-cli
+iso=/path/to/ubuntu-24.04.5-live-server-amd64.iso
+"$cli" create "Ubuntu lab" --iso "$iso" --cpus 2 --memory-mib 4096 --firmware bios
+# Use the machine ID returned above.
+id=REPLACE_WITH_MACHINE_UUID
+read -r -s -p "New guest password " guest_password
+printf '%s\n' "$guest_password" | "$cli" install "$id" "$iso" --user labuser --hostname lab --password-stdin
+unset guest_password
+"$cli" status "$id"
+"$cli" activity "$id"
+# After setup reports completion and the VM powers off
+"$cli" start "$id"
+```
+
+### Boot and networking checks
+
+On Linux KVM, we verified a disk-only boot, non-root login, a saved marker after a cold restart and no installer or seed in the disk boot. The CLI reports a successful install only after the guest writes its completion marker and QEMU exits. Sign in to verify the account.
+
+A [late command](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html#late-commands) writes a [Netplan configuration](https://netplan.readthedocs.io/en/stable/netplan-yaml/) for the virtual e1000 adapter inside the new guest. DHCP is optional at boot. A [systemd unit condition](https://manpages.ubuntu.com/manpages/noble/man5/systemd.unit.5.html) skips the network wait when the guest has only loopback. Switching a powered-off VM from Disconnected to NAT then enables DHCP on the next boot. No host network settings change. Older guests retain their original configuration.
+
+### Repeat the full test
+
+Run [the opt-in Ubuntu test](../scripts/smoke-ubuntu.py) with the approved ISO on a Linux x86-64 KVM host. It needs the tools above, Python 3 with Pillow, a writable `/var/tmp` and enough space for staging and the guest. Allow several minutes for the full install and two cold boots.
+
+```sh
+scripts/smoke-ubuntu.py /path/to/ubuntu-24.04.5-live-server-amd64.iso
+```
+
+The test creates a private library, a disposable disk and a random guest-only password. It verifies shutdown, the serial completion marker, seed removal and the absence of installation media at disk boot. It uses the guest console to sign in twice. The first login checks UID 1000 and writes a random file. The second checks that UID and file again. The test removes the guest after shutdown. It retains the test directory if it cannot confirm exit.
+
 ### Resource recommendations
 
-Blank definitions and unknown media start with **1 vCPU, 2 GiB RAM and 30 GiB disk**, matching the [GNOME Boxes 50.2 fallback](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/os-database.vala#L22-L41). The [Boxes assistant](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/assistant/assistant.vala#L98-L118) prefers recommendations from OS metadata. BoxCraft uses its own editable profiles for known media. Smaller disks are allowed, including the 8 GiB Alpine profile. The starting size is a proposed logical capacity. Existing definitions keep their values.
+Blank definitions and unknown media start with **1 vCPU, 2 GiB RAM and 30 GiB disk**, matching the [GNOME Boxes 50.2 fallback](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/os-database.vala#L22-L41). The [Boxes assistant](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/assistant/assistant.vala#L98-L118) prefers recommendations from OS metadata. BoxCraft uses its own editable profiles for known media. Ubuntu Server defaults to two CPUs, 4 GiB of RAM and a 30 GiB disk. Smaller disks are allowed, including the 8 GiB Alpine profile. The starting size is a proposed logical capacity. Existing definitions keep their values.
 
-## Intended flow
+## Target workflow across guest families
 
 | Step | What the user sees | Behavior to implement |
 | --- | --- | --- |

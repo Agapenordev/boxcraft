@@ -85,6 +85,11 @@ fn profiles_include_manual_fallback_and_windows_firmware_warning() {
         fs::write(&path, []).unwrap();
         plan_install(&path).unwrap()
     };
+    let server = plan("ubuntu-24.04.5-live-server-amd64.iso").config;
+    assert_eq!(server.guest, "Ubuntu Server");
+    assert_eq!((server.cpus, server.memory_mib, server.disk_gib), (2, 4096, 30));
+    let unknown = plan("unknown.iso").config;
+    assert_eq!((unknown.cpus, unknown.memory_mib, unknown.disk_gib), (1, 2048, 30));
     let windows = plan("Win11_English_x64.iso");
     let alpine = plan("alpine-standard-aarch64.iso");
     assert!(windows.guidance.contains("TPM"));

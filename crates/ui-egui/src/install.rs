@@ -173,12 +173,13 @@ impl Review {
             ),
         );
         if !existing {
-            let directory = library.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let mut directory = library.as_os_str().to_os_string();
+            directory.push(".machines");
             caption(
                 ui,
                 &format!(
-                    "Grows with use in {}. Firmware, architecture and capacity are fixed after creation.",
-                    directory.display()
+                    "The disk grows as you use it. Firmware, architecture and capacity are fixed at creation.\nStorage   ·   {}",
+                    Path::new(&directory).display()
                 ),
             );
         }

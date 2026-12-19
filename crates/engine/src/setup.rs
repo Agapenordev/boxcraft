@@ -16,7 +16,7 @@ pub struct SetupPlan {
 fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
     let hint = hint.to_ascii_lowercase().replace([' ', '-', '_'], "");
     if hint.contains("ubuntu") && hint.contains("server") {
-        return Some(("Ubuntu Server", 2, 2048, 30));
+        return Some(("Ubuntu Server", 2, 4096, 30));
     }
     [
         ("freedos", "FreeDOS", 1, 512, 2),

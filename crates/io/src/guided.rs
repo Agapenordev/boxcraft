@@ -121,6 +121,8 @@ fn private_dir(parent: &str) -> Result<TempDir, String> {
 fn write_seed(dir: &Path, user: &str, hostname: &str, password: &str) -> Result<(), String> {
     let encoded = password_hash(password)?;
     let hash = std::str::from_utf8(&encoded).map_err(|_| "Invalid OpenSSL output.")?;
+    // Subiquity sees no NIC during offline setup. Give the emulated e1000
+    // DHCP on later NAT boots and skip wait-online when only loopback exists.
     let answers = Zeroizing::new(format!("#cloud-config
 autoinstall:
   version: 1
@@ -141,6 +143,26 @@ autoinstall:
     runcmd:
       - [rm, -f, /var/log/installer/autoinstall-user-data, /var/lib/cloud/instance/user-data.txt, /var/lib/cloud/instance/user-data.txt.i]
   late-commands:
+    - |
+      set -eu
+      umask 077
+      mkdir -p /target/etc/netplan
+      cat > /target/etc/netplan/60-boxcraft.yaml <<'NETPLAN'
+      network:
+        version: 2
+        ethernets:
+          boxcraft:
+            match:
+              driver: e1000
+            dhcp4: true
+            optional: true
+      NETPLAN
+      unit=/target/etc/systemd/system/systemd-networkd-wait-online.service.d
+      mkdir -p \"$unit\"
+      cat > \"$unit/boxcraft.conf\" <<'UNIT'
+      [Unit]
+      ConditionPathExistsGlob=/sys/class/net/*/device
+      UNIT
     - echo BOXCRAFT_INSTALLED >/dev/ttyS0
 "));
     let user_data = dir.join("user-data");
@@ -328,6 +350,10 @@ mod tests {
         assert!(config.contains("password: '$6$") && !config.contains(password));
         assert!(config.contains("name: direct") && config.contains("fallback: offline-install"));
         assert!(config.contains("shutdown: poweroff") && config.contains("BOXCRAFT_INSTALLED"));
+        assert!(
+            config.contains("driver: e1000") && config.contains("dhcp4: true") && config.contains("optional: true")
+        );
+        assert!(config.contains("ConditionPathExistsGlob=/sys/class/net/*/device"));
         drop(prepared);
         assert!(!parent.exists() && !answers.exists() && path.is_file());
     }

@@ -117,6 +117,6 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 For a separate Linux x86-64 hardware smoke test, run `scripts/smoke-live.sh`. It builds an original bootable test CD in a temporary directory with GNU binutils and xorriso, then boots it through BoxCraft using KVM, QEMU GTK, Xvfb and xauth. It requires no downloaded guest image. The test guest writes a banner and powers itself off.
 
-Run `scripts/smoke-disk.sh` for writable disk boot and recovery checks and `scripts/smoke-mcp.py` for a complete MCP session with that test guest. The [screenshot guide](docs/SCREENSHOTS.md) explains how to refresh the images when the interface changes.
+Run `scripts/smoke-disk.sh` for writable disk boot and recovery checks and `scripts/smoke-mcp.py` for a complete MCP session with that test guest. For an actual unattended install, `scripts/smoke-ubuntu.py /path/to/ubuntu-24.04.5-live-server-amd64.iso` checks a new account and a saved file across two boots. See [the test requirements](docs/GUIDED-SETUP.md#repeat-the-full-test). The [screenshot guide](docs/SCREENSHOTS.md) explains how to refresh the images when the interface changes.
 
 The [shared-library map](docs/CRAFT-LIBS.md) distinguishes integrated Craft dependencies from proposed protocol, format and codec integrations. See [attribution](ATTRIBUTION.md) for the project references. Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

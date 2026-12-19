@@ -5,6 +5,10 @@
 .DS_Store
 # Keep local inventories, virtual media and machine state out of source control.
 /machines/
+*.machines/
+/Media/
+/Screenshots/
+__pycache__/
 *.boxcraft.json
 *.boxcraft.json.lock
 *.iso
