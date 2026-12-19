@@ -12,6 +12,21 @@ use std::{
 mod images;
 pub use images::IMAGES;
 
+/// Vendor-managed media from the GNOME Boxes recommendations that BoxCraft cannot pin.
+pub const VENDOR_INSTALLERS: &[(&str, &str, &str)] = &[
+    (
+        "Red Hat Enterprise Linux",
+        "Red Hat account and vendor download",
+        "https://developers.redhat.com/products/rhel/download",
+    ),
+    (
+        "Endless OS",
+        "Vendor download with detached signature",
+        "https://support.endlessos.org/en/installation/direct-download",
+    ),
+    ("GNOME OS Nightly", "Rolling nightly published by GNOME", "https://os.gnome.org/"),
+];
+
 #[derive(Serialize, Debug)]
 pub struct Image {
     pub id: &'static str,

@@ -1,6 +1,6 @@
 # Installer catalog
 
-**Download ISO** is available from the manager and new machine form. The list defaults to the host architecture and includes legacy x86 options on x86 PCs. Switch to all architectures to prepare media for another computer. Search, inspect source and size, then download or verify a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
+**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. Vendor links open in the browser. Switch to all architectures to prepare media for another computer. Search, inspect source and size, then download or verify a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
 
 ![The ISO browser filtered to x86 images on a Linux PC. Previously downloaded files have a Verify action.](catalog.png)
 
@@ -23,5 +23,22 @@ The desktop uses a Media directory beside the selected inventory. It writes a te
 | Debian 13.8 netinst | x86-64, Arm64 | [amd64](https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS) and [arm64](https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/SHA256SUMS) |
 | Alpine Standard 3.25.1 | x86, x86-64, Arm64 | [x86](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86/latest-releases.yaml), [x86-64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/latest-releases.yaml) and [Arm64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/latest-releases.yaml) |
 | FreeDOS 1.4 LiveCD | x86 BIOS | [FreeDOS release](https://www.freedos.org/download/) and [published ZIP checksums](https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/verify.txt) |
+
+## GNOME Boxes recommendations
+
+The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-logos/recommended-downloads.xml) reference operating-system families, mostly by osinfo-db ID, rather than providing checksummed downloads. BoxCraft covers the ten families through pinned downloads and vendor links. Versions are BoxCraft pins and are not necessarily the older builds mentioned upstream. This is not a mirror of the broader [osinfo-db](https://libosinfo.org/download/) search corpus. BoxCraft does not bundle that database, execute its install scripts, or treat its media URLs as verified downloads.
+
+| Family | BoxCraft route |
+| --- | --- |
+| Fedora Workstation 44 and Fedora Silverblue 44 | Download for x86-64 or Arm64; [Fedora release checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/44/) |
+| Rocky Linux 10.3 | Download the boot installer for [x86-64](https://dl.rockylinux.org/pub/rocky/10.3/isos/x86_64/) or [Arm64](https://dl.rockylinux.org/pub/rocky/10.3/isos/aarch64/); installation may need networking |
+| openSUSE Leap 16.0 | Download the [versioned Agama installer](https://download.opensuse.org/pub/opensuse/distribution/leap/16.0/installer/iso/) for x86-64 or Arm64 |
+| openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); rolling snapshots can expire |
+| Ubuntu and Debian | Verified downloads listed above |
+| Red Hat Enterprise Linux | [Get media from Red Hat](https://developers.redhat.com/products/rhel/download); an account may be required |
+| Endless OS | [Get the ISO and its detached signature from Endless](https://support.endlessos.org/en/installation/direct-download) |
+| GNOME OS Nightly | [Get the rolling installer from GNOME](https://os.gnome.org/) |
+
+For vendor links, pick the right guest architecture, verify the download as the vendor instructs, then use **New → Choose ISO**. BoxCraft’s architecture filter applies to its pinned downloads, not vendor links. Guided installation is unchanged.
 
 The [catalog source](../crates/io/src/images.rs) is bundled data. No remote index runs at startup. Release URLs can expire, particularly Debian's current directory. For each update compare the vendor checksum, expected byte count, actual media label, CPU and firmware suggestion. For FreeDOS verify the archive before opening it with craft-zip, then recheck the extracted ISO against the independently recorded inner digest. The only accepted member is the named ISO. Reserve space for both files. Download pins verify matching content, without proving publisher identity or installer support. No OS binaries are redistributed.

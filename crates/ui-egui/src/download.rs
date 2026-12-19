@@ -94,11 +94,12 @@ impl Catalog {
             Text::new(self.error.clone()).show(ui);
         }
         let mut found = false;
+        let query = self.query.to_lowercase();
         for image in IMAGES {
             let native = image.arch == boxcraft_engine::Architecture::Native.resolved()
                 || (image.arch == boxcraft_engine::Architecture::X86
                     && cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))));
-            if (!native && !self.all) || !image.name.to_lowercase().contains(&self.query.to_lowercase()) {
+            if (!native && !self.all) || !image.name.to_lowercase().contains(&query) {
                 continue;
             }
             found = true;
@@ -148,6 +149,24 @@ impl Catalog {
                 ui.ctx().request_repaint();
                 break;
             }
+        }
+        for &(name, reason, url) in catalog::VENDOR_INSTALLERS {
+            if !name.to_lowercase().contains(&query) {
+                continue;
+            }
+            found = true;
+            ui.separator();
+            ui.horizontal(|ui| {
+                Icon::new(IconId::new("drive").into()).show(ui);
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 142.).max(125.));
+                    Text::new(name).role(TypeRole::Title).show(ui);
+                    caption(ui, reason);
+                });
+                if Button::new("Open vendor site").variant(Variant::SECONDARY).show(ui).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            });
         }
         if !found {
             caption(ui, "No matching images. Change the search or show all architectures.")
