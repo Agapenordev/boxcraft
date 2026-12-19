@@ -1,10 +1,18 @@
 # BoxCraft
 
-**A Rust desktop experiment for running virtual machines with the virtualization built into your computer.**
+## Oracle can change its plans. Your lab should keep running.
 
-BoxCraft aims to be an open-source VirtualBox alternative with a Craft interface, guided OS setup and the full breadth of VMware Workstation Pro in scope. Start with [the product spec](docs/SPEC.md), [guided setup](docs/GUIDED-SETUP.md) and [the feature matrix](docs/FEATURES.md).
+**BoxCraft is a Rust alternative to VirtualBox for people who want to keep their VMs on their own machines.**
 
-The [reference audit](docs/REFERENCE-AUDIT.md) records which VirtualBox workflows we tried, what came from the Workstation Pro guides and how those findings influence the Craft interface.
+You spent years building a lab. A Windows guest for one stubborn app. A Linux box you can break before lunch. A whole network on a laptop. You shouldn’t need a roadmap from Oracle to know whether you can keep using it.
+
+In December 2026, [reports raised questions about Oracle’s commitment to VirtualBox](https://www.phoronix.com/news/Oracle-VirtualBox-Apparent-End). [Former VirtualBox developers are exploring a future under a new name](https://github.com/VirtualBox/virtualbox/issues/1053#issuecomment-7803905138). Oracle hasn’t announced an end-of-life date in those reports. We’re building an independent way forward.
+
+Our goal is a familiar machine manager, a short path from ISO to desktop and the freedom to move a lab between hosts. BoxCraft pairs native virtualization with a Craft interface and a scriptable Rust engine. No BoxCraft account. No cloud service between you and the Start button.
+
+**Try it with a live ISO today. Keep your existing VMs where they are.** BoxCraft can already inspect a VirtualBox appliance export. Migration of installed machines is still ahead.
+
+Explore [the product spec](docs/SPEC.md), [guided setup](docs/GUIDED-SETUP.md), [feature matrix](docs/FEATURES.md) and [hands-on reference audit](docs/REFERENCE-AUDIT.md).
 
 ![BoxCraft proposing editable hardware for Debian based on the ISO volume label](docs/guided-setup.png)
 
