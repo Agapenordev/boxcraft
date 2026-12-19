@@ -24,7 +24,8 @@ struct Args {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let manager = Manager::open(args.library)?;
-    let spec = AppSpec::new("ai.storyteller.boxcraft", "BoxCraft", Defaults::new([1000., 700.], [790., 520.]));
+    let spec = AppSpec::new("ai.storyteller.boxcraft", "BoxCraft", Defaults::new([1000., 700.], [790., 520.]))
+        .icon(include_bytes!("../../../assets/boxcraft-icon.png"));
     run(spec, move |ctx| {
         let mut desktop = Desktop::new(ctx, manager, args.iso);
         if let Some(path) = args.inspect {

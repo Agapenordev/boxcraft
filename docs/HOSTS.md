@@ -31,4 +31,6 @@ Use an existing Hyper-V installation with management tools, Windows PowerShell, 
 
 Run `cargo build --workspace --locked` and `scripts/build-apple.sh` with Xcode command line tools. For a release build use `scripts/build-apple.sh release`. The Rust adapter looks for the helper beside the executable. The script signs that helper locally with the virtualization entitlement. Distribution signing and notarization are separate work.
 
+For a local app bundle with the BoxCraft icon in Finder and the Dock, run `scripts/bundle-macos.sh` after those builds, then `open target/debug/BoxCraft.app`. For release-profile builds, pass `release` to both scripts and open the bundle under `target/release`. The bundle includes the CLI and signed virtualization helper. It does not install or replace an app in Applications.
+
 Run host and check before starting a native Linux EFI ISO. The [Swift helper](../crates/host/native/main.swift) uses [Apple's Linux VM model](https://developer.apple.com/documentation/virtualization/running-gui-linux-in-a-virtual-machine-on-a-mac), read-only USB mass storage, temporary EFI variables, Virtio graphics and virtual input. Verify unsupported hosts, wrong architecture, CPU/memory limits, focus, shutdown, closing the window and removal of temporary storage. x86 BIOS on Apple silicon requires a different provider.
