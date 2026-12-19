@@ -11,11 +11,15 @@ On a Linux x86-64 development host, use KVM, QEMU with SeaBIOS and VNC, Xvfb, xv
 scripts/capture-screenshots.sh --download
 # Reuse the cached media on subsequent runs.
 scripts/capture-screenshots.sh
+# Also capture the Ubuntu Server account and disk review. Adds about 3.8 GiB.
+scripts/capture-screenshots.sh --download --ubuntu
+# Use the cached media for all three.
+scripts/capture-screenshots.sh --ubuntu
 ```
 
-The command boots both live images. It uses a private X display, temporary machine definitions, read-only media, no virtual network and no physical device assignments. Catalog files live in the ignored target/screenshot-media directory. The desktop verifies them when opening setup. The two application windows run sequentially. Their guests end before the script exits.
+The command boots both live images. It uses a private X display, temporary machine definitions, read-only media, no virtual network and no physical device assignments. Catalog files live in the ignored target/screenshot-media directory. The desktop verifies them when opening setup. The application windows run sequentially. With `--ubuntu`, a third window verifies the approved installer and opens the account and disk review. It leaves the fields empty, never submits the install and checks that no disk was allocated. Both live guests end before the script exits.
 
-The driver waits for visible states at 1000 × 700 and 1× scale. It navigates the catalog, creates machines, enters the guests, pauses, resumes, takes guest screenshots and returns through the manager. It publishes a new candidate directory under target only after both runs succeed. The tracked images stay untouched.
+The driver waits for visible states at 1000 × 700 and 1× scale. It navigates the catalog, creates machines, enters the guests, pauses, resumes, takes guest screenshots and returns through the manager. It publishes a new candidate directory under target only after all requested captures succeed. The tracked images stay untouched.
 
 ## Installed Ubuntu guest
 
@@ -29,6 +33,7 @@ Sign in, clear the terminal, and show the OS, login, virtualization type, root d
 | --- | --- |
 | catalog.png | Image sources, architecture filter, file sizes and buttons fit. |
 | guided-setup.png | The verified Debian label, hardware and creation actions are readable. |
+| ubuntu-setup.png | With `--ubuntu`, the account fields, offline mode, destination and final confirmation are visible. |
 | guest-debian.png, guest-freedos.png | Real boot menus, captured input hint and entire power toolbar are visible. |
 | paused.png | The installer stays visible under a dim overlay. Resume remains reachable. |
 | manager.png | The active row, hardware, live preview and Show console agree. |

@@ -105,13 +105,20 @@ class Desktop:
         if guest == "debian":
             self.save("catalog")
         self.click(710, 192)  # Filter so Verify is always on the first row.
-        for letter in guest:
+        for letter in ("server" if guest == "ubuntu-server" else guest):
             self.key(letter)
         self.click(891, 250)
         self.move(984, 525)
-        self.wait("verified setup", lambda f: blue(f, 304, 554), 120)
+        self.wait("verified setup", lambda f: blue(f, 304, 554), 300 if guest == "ubuntu-server" else 120)
         if guest == "debian":
             self.save("guided-setup")
+        if guest == "ubuntu-server":
+            # Stop at review. Use a fresh inventory and never enter credentials.
+            self.click(521, 561)  # Install OS…
+            self.wait("Ubuntu Server account review", lambda f: blue(f, 305, 182) and blue(f, 352, 560))
+            self.move(984, 525)
+            self.save("ubuntu-setup")
+            return
         self.click(345, 561)
         self.wait("Start live ISO", lambda f: blue(f, 739, 54))
         self.click(790, 59)
@@ -178,7 +185,7 @@ def blue(frame, x, y):
     return blue_value > red + 45 and blue_value > 75
 
 
-def capture(bin_dir):
+def capture(bin_dir, ubuntu=False):
     if not Path(os.environ.get("XAUTHORITY", "")).parent.name.startswith("xvfb-run."):
         raise RuntimeError("Run scripts/capture-screenshots.sh under xvfb-run")
     server = display.Display()
@@ -191,7 +198,10 @@ def capture(bin_dir):
         root = Path(scratch)
         output = root / "images"
         output.mkdir()
-        for guest in ("debian", "freedos"):
+        guests = ["debian", "freedos"]
+        if ubuntu:
+            guests.append("ubuntu-server")
+        for guest in guests:
             item = next(entry for entry in catalog if entry["id"] == guest)
             source = CACHE / item["filename"]
             if not source.is_file() or source.is_symlink():
@@ -200,7 +210,11 @@ def capture(bin_dir):
             work.mkdir()
             (work / "Media").mkdir()
             os.link(source, work / "Media" / source.name)
-            for name in ["Ubuntu Server", "Windows 11"] + (["FreeDOS"] if guest == "debian" else []):
+            # Leave the detected machine name available for the setup action.
+            names = ["Debian" if guest == "ubuntu-server" else "Ubuntu Server", "Windows 11"]
+            if guest != "freedos":
+                names.append("FreeDOS")
+            for name in names:
                 subprocess.run([cli, "--library", "gui.json", "create", name, "--guest", name],
                                cwd=work, check=True, stdout=subprocess.DEVNULL)
             env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work / "config"),
@@ -210,6 +224,10 @@ def capture(bin_dir):
             try:
                 ui = Desktop(server, app, work, output)
                 ui.boot(guest)
+                if guest == "ubuntu-server":
+                    if (work / "gui.json.machines").exists():
+                        raise RuntimeError("Unexpected disk allocation during setup review")
+                    continue
                 if guest == "debian":
                     ui.debian()
                 else:
@@ -224,8 +242,8 @@ def capture(bin_dir):
                 app.wait(timeout=10)
         result = TARGET / ("screenshots-" + root.name.removeprefix("tmp"))
         output.rename(result)
-        print(f"Review the eight PNGs in {result.relative_to(TARGET.parent)} before copying them to docs/")
+        print(f"Review the {len(list(result.glob('*.png')))} PNGs in {result.relative_to(TARGET.parent)} before copying them to docs/")
 
 
 if __name__ == "__main__":
-    capture(Path(sys.argv[1]))
+    capture(Path(sys.argv[1]), "--ubuntu" in sys.argv[2:])
