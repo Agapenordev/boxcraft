@@ -292,3 +292,183 @@ fn recovery_rejects_an_external_or_backed_image_before_provider_inspection() {
     }
     assert!(owner.get(id).unwrap().disk.is_none());
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires qemu-img and Linux symlink handling"]
+fn failed_inventory_commit_recovers_only_the_published_machine_and_clone() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let path = root.join("lab.json");
+    let mut owner = Manager::open(Some(path.clone())).unwrap();
+    let source = owner.create(Definition { name: "Source".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    owner.allocate_disk(source).unwrap();
+    owner.set_forwards(source, vec!["tcp:2222:22".parse().unwrap()]).unwrap();
+    let original = owner.get(source).unwrap().clone();
+    let target = owner.create(Definition { name: "New".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    // Linux can read through exactly 40 symlinks. The pinned craft-atomic
+    // resolver refuses to write after following the final link. This forces a
+    // real failure *after* both directories are durable, even when run as root.
+    let saved = root.join("original.json");
+    fs::rename(&path, &saved).unwrap();
+    let mut link = path.clone();
+    for index in 1..40 {
+        let target = root.join(format!("link-{index}"));
+        symlink(&target, &link).unwrap();
+        link = target;
+    }
+    symlink(&saved, link).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let failure = owner.allocate_disk(target).unwrap_err();
+    assert!(failure.contains("--recover") && failure.contains(&target.to_string()), "{failure}");
+    let failure = owner.clone_machine(source, "Copy".into()).unwrap_err();
+    assert!(failure.contains("--recover"), "{failure}");
+    let mut clones = fs::read_dir(root.join("lab.json.machines"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|dir| dir.join("clone.pending.json").exists());
+    let dir = clones.next().expect("published clone");
+    assert!(clones.next().is_none());
+    let clone: MachineId = dir.file_name().unwrap().to_str().unwrap().parse().unwrap();
+    assert!(failure.contains(&clone.to_string()));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(owner.get(target).unwrap().disk.is_none());
+    assert!(owner.get(clone).is_err());
+    let image = owner.disk_dir(target).unwrap().join("disk.qcow2");
+    let image_before = fs::read(&image).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::rename(saved, &path).unwrap();
+
+    // Another writer changes the library before the first client recovers.
+    let mut peer = Manager::open(Some(path.clone())).unwrap();
+    let other = peer.create(Definition { name: "Copy".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    let changed = fs::read(&path).unwrap();
+    assert!(owner.recover_disk(target).is_err());
+    assert!(owner.recover_disk(clone).is_err());
+    assert_eq!(fs::read(&path).unwrap(), changed);
+    owner.reload().unwrap();
+    assert!(owner.allocate_disk(target).is_err());
+    assert!(owner.recover_disk(clone).is_err()); // same name as another entry
+    assert!(dir.join("clone.pending.json").is_file());
+    let marker = fs::read(dir.join("clone.pending.json")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), changed);
+    // A foreign diskless entry could also collide on the target UUID. It
+    // must never inherit the pending clone, even with the same boot profile.
+    let collision = std::str::from_utf8(&changed).unwrap().replace(&other.to_string(), &clone.to_string());
+    fs::write(&path, &collision).unwrap();
+    owner.reload().unwrap();
+    assert!(owner.recover_disk(clone).unwrap_err().contains("already used"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), collision);
+    fs::write(&path, changed).unwrap();
+    owner.reload().unwrap();
+    owner.update(other, Definition { name: "Unrelated".into(), ..Default::default() }).unwrap();
+    let expected_other = owner.get(other).unwrap().clone();
+    let new_disk = owner.recover_disk(target).unwrap();
+    let cloned_disk = owner.recover_disk(clone).unwrap();
+    owner.reload().unwrap();
+    assert_eq!(owner.machines().len(), 4);
+    assert_eq!(owner.get(source).unwrap(), &original);
+    assert_eq!(owner.get(other).unwrap(), &expected_other);
+    assert_eq!(owner.lease(target).unwrap().disk, new_disk);
+    assert_eq!(owner.lease(clone).unwrap().disk, cloned_disk);
+    assert!(owner.get(clone).unwrap().forwards.is_empty());
+    assert_eq!(fs::read(image).unwrap(), image_before);
+    assert!(!dir.join("clone.pending.json").exists());
+    assert!(owner.recover_disk(target).is_err());
+    // A crash after committing the library can leave the marker behind.
+    // Even then an explicit removal must retire it before forgetting the VM.
+    fs::write(dir.join("clone.pending.json"), marker).unwrap();
+    owner.remove(clone).unwrap();
+    assert!(!dir.join("clone.pending.json").exists());
+    assert!(owner.recover_disk(clone).is_err());
+    assert!(dir.join("disk.qcow2").is_file());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires qemu-img and flock"]
+fn interrupted_clients_release_locks_without_unlinking_lock_files() {
+    use boxcraft_engine::SnapshotAction::Create;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    fn interrupt(path: &Path, busy: impl FnOnce()) {
+        let inode = fs::metadata(path).unwrap().ino();
+        let mut child = Command::new("flock")
+            .args(["--exclusive", "--no-fork"])
+            .arg(path)
+            .arg("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The child can echo the byte only after acquiring the same flock.
+        child.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+        child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+        busy();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(fs::metadata(path).unwrap().ino(), inode);
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lab.json");
+    let mut owner = Manager::open(Some(path.clone())).unwrap();
+    let id = owner.create(Definition { name: "Source".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    interrupt(&tmp.path().join("lab.json.lock"), || assert!(owner.allocate_disk(id).is_err()));
+    let disk = owner.allocate_disk(id).unwrap();
+    let dir = owner.disk_dir(id).unwrap();
+    let spec = dir.join("spec.json");
+    let old_spec = fs::metadata(&spec).unwrap().ino();
+    let old_image = fs::metadata(dir.join("disk.qcow2")).unwrap().ino();
+    interrupt(&spec, || {
+        assert!(owner.lease(id).is_err());
+        assert!(owner.snapshot(id, "Busy", Create).is_err());
+        assert!(owner.clone_machine(id, "Busy".into()).is_err());
+    });
+    owner.snapshot(id, "Recovered", Create).unwrap();
+    assert_eq!(owner.snapshots(id).unwrap(), ["Recovered"]);
+    assert_eq!(owner.lease(id).unwrap().disk, disk);
+    assert_eq!(fs::metadata(&spec).unwrap().ino(), old_spec);
+    assert_ne!(fs::metadata(dir.join("disk.qcow2")).unwrap().ino(), old_image);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires qemu-img"]
+fn snapshot_does_not_overwrite_a_replaced_image_or_use_an_abandoned_stage() {
+    use boxcraft_engine::SnapshotAction::Create;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = Manager::open(Some(tmp.path().join("lab.json"))).unwrap();
+    let id = owner.create(Definition { name: "Source".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    owner.allocate_disk(id).unwrap();
+    let lease = owner.lease(id).unwrap();
+    let image = lease.image.clone();
+    let dir = lease.dir.clone();
+    let other = dir.join("new-image");
+    fs::copy(&image, &other).unwrap();
+    fs::rename(&other, &image).unwrap();
+    let before = fs::read(&image).unwrap();
+    assert!(lease.snapshot("Conflict", Create).unwrap_err().to_string().contains("changed"));
+    assert_eq!(fs::read(&image).unwrap(), before);
+    // Replacing the lock file disconnects the file descriptor from its path.
+    // The final identity check must discard even a valid, completed stage.
+    let lease = owner.lease(id).unwrap();
+    let spec = dir.join("spec.json");
+    fs::copy(&spec, &other).unwrap();
+    fs::rename(&other, &spec).unwrap();
+    assert!(lease.snapshot("Lost lock", Create).unwrap_err().to_string().contains("changed"));
+    assert_eq!(fs::read(&image).unwrap(), before);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    let stale = dir.join("snapshot-unfinished");
+    fs::write(&stale, b"partial").unwrap();
+    assert!(owner.snapshots(id).unwrap().is_empty());
+    owner.snapshot(id, "Verified", Create).unwrap();
+    assert_eq!(owner.snapshots(id).unwrap(), ["Verified"]);
+    assert_eq!(fs::read(stale).unwrap(), b"partial");
+}

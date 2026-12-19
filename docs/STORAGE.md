@@ -45,6 +45,8 @@ To discard a saved point, use `"$cli" snapshot "$id" delete "Before upgrade" --c
 
 Each image supports up to 128 named snapshots. Names start with an ASCII letter, may contain ASCII letters, digits, spaces, dots, underscores and dashes, and must fit within 64 characters with no trailing space. Snapshots share the original disk file. Losing that file loses the snapshots too.
 
+Every create, restore and delete runs against a temporary copy in the same private directory. BoxCraft checks the resulting snapshot list, runs a read-only `qemu-img check` and verifies that the original disk and metadata lease still match. Only then does it replace the image atomically. The machine and disk IDs stay the same across that replacement. Keep external disk tools closed while BoxCraft is working.
+
 ## Make an independent copy
 
 ```sh
@@ -78,25 +80,31 @@ For an inventory called `lab.json`, storage lives under `lab.json.machines/<mach
 | `disk.qcow2` | Guest sectors and any internal BIOS disk snapshots |
 | `vars.fd` | Writable UEFI variables private to this guest, present for UEFI only |
 | `spec.json` | Machine and disk identity, boot profile, firmware choice and the advisory lock used during setup and offline operations |
+| `clone.pending.json` | Temporary definition for an independent clone awaiting inventory registration |
 | `runtime.json`, `qemu.pid` and local sockets | Session metadata and control channels for reconnecting to QEMU |
 
 Existing version 1 inventories remain readable. The next successful write upgrades the inventory to version 2. The disk records resolved architecture, firmware and logical capacity when allocated. These settings become fixed while attached. Removing a machine from the library preserves its files. Keep backups of the inventory and corresponding powered-off machine directories together. Re-registering an arbitrarily removed disk is outside the current workflow.
 
-A sparse image grows as the guest writes. BoxCraft checks for 1 GiB of free space before allocation or snapshot creation. Cloning requires the estimated image size plus that reserve. The logical capacity remains unreserved. Monitor actual free space, especially when keeping multiple snapshots.
+A sparse image grows as the guest writes. BoxCraft checks for 1 GiB of free space before allocation or a snapshot edit. Cloning requires the estimated image size plus that reserve. The logical capacity remains unreserved.
+
+Snapshot edits try a filesystem reflink first. Without reflink support, BoxCraft measures the disk file’s data ranges and checks for enough space for those ranges plus the reserve. Copying a large disk can take time, even when deleting a snapshot. A filesystem that cannot report sparse ranges may prevent the operation. Monitor actual free space, especially when keeping multiple snapshots.
 
 ## Failure and recovery
 
-- **Disk busy** means another operation may hold the metadata lease or QEMU may still own the image. Check the machine status and reconnect or shut down the guest. Keep lock files in place.
-- **Interrupted allocation** can leave a complete disk directory next to a definition that still has no disk. Reload the library. If the original definition is still present, `"$cli" disk "$id" --recover` checks the saved identity, boot settings, firmware and image before attaching it. This command never reruns installation.
-- **Incomplete staging** directories beginning with `allocating-` are outside the published machine path. BoxCraft never boots their contents. Preserve any files you need to inspect before removing abandoned data.
+- **Disk busy** means another operation may hold the metadata lease or QEMU may still own the image. Check the machine status and reconnect or shut down the guest. The OS releases a process’s locks on exit. Keep lock files in place.
+- **Interrupted allocation** can leave a complete disk directory next to a definition that still has no disk. Choose **File → Reload library**, select that machine and choose **Recover disk**. The equivalent CLI command is `"$cli" disk "$id" --recover`. Recovery checks the saved identity, boot settings, firmware and image before attaching it. It leaves the machine powered off.
+- **Interrupted clone** can leave a new disk without a library entry. Reload first. If the copy is absent, run `"$cli" disk "$id" --recover` against the same library with the **new clone UUID** from the error. If the app exited before reporting it, use the UUID of the directory containing `clone.pending.json`. The CLI verifies that pending definition and the disk before registering the copy. A conflicting name or identity prevents registration and keeps the pending files. Reload the desktop to see the recovered copy. No command runs the installer again.
+- **Interrupted snapshot edit** can leave a file beginning with `snapshot-`. BoxCraft only boots the published `disk.qcow2`. Reopen **Snapshots** and choose **Refresh**, or run `"$cli" snapshot "$id" list`. If a restore was interrupted, the list alone cannot tell which disk contents are active. Check a known guest file before deciding whether to restore again.
+- **Incomplete staging** directories beginning with `allocating-` are outside the published machine path. Never replace managed files with temporary copies. Before cleaning up abandoned files, confirm that no process is still using them and preserve any data you need to investigate.
 - **Damaged or missing files** require investigation. The managed path rejects redirected directories, linked files, backing chains and unexpected disk formats. Preserve the inventory and machine directory before attempting repair. Repeating allocation never overwrites an existing machine directory.
 
 ## Verification
 
-Run these opt-in tests with `qemu-img`, `qemu-io`, QEMU with TCG and a supported OVMF pair. The smoke script also uses KVM. Fixtures and test disks are created in temporary directories.
+Run these opt-in tests on Linux x86-64 with `qemu-img`, `qemu-io`, `flock`, QEMU with TCG and a supported OVMF pair. Use a temporary filesystem with sparse file support and at least 1 GiB free. The smoke script also uses KVM. Fixtures and test disks are created in temporary directories.
 
 ```sh
-cargo test --locked -p boxcraft-engine --test it storage:: -- --ignored
+cargo test --locked -p boxcraft-io --lib storage:: -- --include-ignored
+cargo test --locked -p boxcraft-engine --test it storage:: -- --include-ignored
 cargo test --locked -p boxcraft-engine --lib network:: -- --ignored
 scripts/smoke-disk.sh
 ```

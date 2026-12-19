@@ -32,6 +32,17 @@ impl Manager {
 
     /// Complete a pending commit, never used as a fallback during installation.
     pub fn recover_disk(&mut self, id: MachineId) -> Result<Disk, String> {
+        if self.get(id).is_err() {
+            // A clone publishes both its disk and a pending definition before
+            // the inventory commit. A forgotten machine has no such record.
+            let (machine, pending) =
+                storage::pending_clone(&self.path, id).map_err(|e| format!("No recoverable clone for {id}. {e}"))?;
+            let mut next = self.library.clone();
+            next.machines.push(machine);
+            self.commit(next).map_err(|e| e.to_string())?;
+            let _ = pending.registered();
+            return Ok(pending.disk);
+        }
         self.attach_disk(id, true)
     }
 
@@ -71,7 +82,12 @@ impl Manager {
     }
 
     pub(super) fn edit_guard(&self, id: MachineId) -> Result<Option<DiskLease>, Error> {
-        self.get(id)?.disk.as_ref().map(|_| self.lease(id).map_err(Error::ManagedDisk)).transpose()
+        if self.get(id)?.disk.is_none() {
+            return Ok(None);
+        }
+        let lease = self.lease(id).map_err(Error::ManagedDisk)?;
+        lease.registered()?;
+        Ok(Some(lease))
     }
 
     pub fn snapshots(&self, id: MachineId) -> Result<Vec<String>, String> {

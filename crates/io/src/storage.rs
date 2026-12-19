@@ -19,6 +19,10 @@ pub struct DiskLease {
     pub disk: Disk,
     _lock: crate::Locked,
     snapshots: Vec<String>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    stamp: platform::FileStamp,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    spec_stamp: platform::FileStamp,
 }
 
 impl DiskLease {
@@ -49,7 +53,7 @@ fn validate_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub use platform::{allocate, copy_disk, directory, lease};
+pub use platform::{allocate, copy_disk, directory, lease, pending_clone};
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod platform {
@@ -69,6 +73,14 @@ mod platform {
     pub fn lease(_: &Path, _: &Machine) -> Result<DiskLease, Error> {
         unsupported()
     }
+    pub fn pending_clone(_: &Path, _: MachineId) -> Result<(Machine, DiskLease), Error> {
+        unsupported()
+    }
+    impl DiskLease {
+        pub fn registered(&self) -> Result<(), Error> {
+            unsupported()
+        }
+    }
     pub(super) fn snapshot(_: &DiskLease, name: &str, _: SnapshotAction) -> Result<(), Error> {
         validate_name(name)?;
         unsupported()
@@ -79,17 +91,19 @@ mod platform {
 mod platform {
     use super::{Disk, DiskLease, Error, Library, Machine, MachineId, Path, PathBuf, SnapshotAction, validate_name};
     use boxcraft_model::Firmware;
-    use rustix::fs::{CWD, RenameFlags, renameat_with, statvfs};
+    use rustix::fs::{CWD, RenameFlags, SeekFrom, ioctl_ficlone, renameat_with, seek, statvfs};
+    use rustix::io::Errno;
     use serde::{Deserialize, Serialize};
     use std::fs::{self, DirBuilder, File};
     use std::io::{Read, Write};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
     use std::process::{Command, Stdio};
 
     const GIB: u64 = 1024 * 1024 * 1024;
     const MAX_SNAPSHOTS: usize = 128;
     const IMAGE: &str = "disk.qcow2";
     const SPEC: &str = "spec.json";
+    const PENDING_CLONE: &str = "clone.pending.json";
     const VARS: &str = "vars.fd";
     const PAIRS: [(&str, &str); 3] = [
         ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd"),
@@ -132,6 +146,39 @@ mod platform {
             return Err(Error::Disk(format!("Expected a private regular file at {}", path.display())));
         }
         Ok(File::open(path)?)
+    }
+
+    // Internal snapshots replace the image inode. The lease is on spec.json,
+    // which stays in place across the rename. Reject an intervening image edit.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct FileStamp {
+        device: u64,
+        inode: u64,
+        length: u64,
+        changed: (i64, i64),
+        modified: (i64, i64),
+    }
+
+    fn stamp(file: &File) -> Result<FileStamp, Error> {
+        let md = file.metadata()?;
+        Ok(FileStamp {
+            device: md.dev(),
+            inode: md.ino(),
+            length: md.len(),
+            changed: (md.ctime(), md.ctime_nsec()),
+            modified: (md.mtime(), md.mtime_nsec()),
+        })
+    }
+
+    fn recheck(lease: &DiskLease) -> Result<(), Error> {
+        if lease.spec_stamp != stamp(&private_file(&lease.dir.join(SPEC))?)?
+            || lease.image != lease.dir.join(IMAGE)
+            || inspect(&lease.image, &lease.disk)? != lease.snapshots
+            || stamp(&private_file(&lease.image)?)? != lease.stamp
+        {
+            return Err(Error::Disk("Disk changed during the operation. Reload and retry.".into()));
+        }
+        Ok(())
     }
 
     fn command(args: &[&str], image: &Path) -> Result<Vec<u8>, Error> {
@@ -245,6 +292,68 @@ mod platform {
         Ok(())
     }
 
+    // Image conversion and verification can take minutes. Writers that ignore
+    // BoxCraft's advisory lock may have replaced the inventory in that time.
+    fn commit_volume(
+        path: &Path,
+        previous: &Library,
+        next: &Library,
+        prepare: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        crate::save_prepared(path, previous, next, || {
+            prepare()?;
+            if crate::load(path)? != *previous {
+                return Err(Error::Conflict);
+            }
+            Ok(())
+        })
+    }
+
+    fn clear_pending(dir: &Path) -> Result<(), Error> {
+        match fs::remove_file(dir.join(PENDING_CLONE)) {
+            Ok(()) => File::open(dir)?.sync_all()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    impl DiskLease {
+        /// Retire a clone record left behind after a successful inventory rename.
+        /// The caller must first verify this disk is registered in the current inventory.
+        pub fn registered(&self) -> Result<(), Error> {
+            if self.spec_stamp != stamp(&private_file(&self.dir.join(SPEC))?)? {
+                return Err(Error::Disk("Disk metadata changed during registration.".into()));
+            }
+            clear_pending(&self.dir)
+        }
+    }
+
+    /// An interrupted clone has no pre-existing diskless definition. Read its
+    /// exact target under the same lease as the image before adding it back.
+    pub fn pending_clone(path: &Path, id: MachineId) -> Result<(Machine, DiskLease), Error> {
+        let dir = directory(path, id)?;
+        let marker = dir.join(PENDING_CLONE);
+        let read = || -> Result<Machine, Error> {
+            let file = private_file(&marker)?;
+            if file.metadata()?.len() > 4096 {
+                return Err(Error::Disk("Oversized clone metadata".into()));
+            }
+            Ok(serde_json::from_reader(file)?)
+        };
+        let machine = read()?;
+        if machine.id != id || machine.disk.is_none() || !machine.forwards.is_empty() {
+            return Err(Error::Disk("Invalid pending clone identity or settings".into()));
+        }
+        machine.config.validate()?;
+        let pending = lease(path, &machine)?;
+        if machine != read()? || !pending.snapshots.is_empty() {
+            return Err(Error::Disk("Pending clone changed. Reload before recovery.".into()));
+        }
+        command(&["check", "-q", "-f", "qcow2"], &pending.image)?;
+        Ok((machine, pending))
+    }
+
     fn publish(
         path: &Path,
         previous: &Library,
@@ -252,12 +361,9 @@ mod platform {
         id: MachineId,
         source: Option<&DiskLease>,
     ) -> Result<(), Error> {
-        let disk = next
-            .machines
-            .iter()
-            .find(|m| m.id == id)
-            .and_then(|m| m.disk.clone())
-            .ok_or_else(|| Error::Disk("Missing disk".into()))?;
+        let machine =
+            next.machines.iter().find(|m| m.id == id).ok_or_else(|| Error::Disk("Missing target machine".into()))?;
+        let disk = machine.disk.clone().ok_or_else(|| Error::Disk("Missing disk".into()))?;
         let dir = directory(path, id)?;
         let parent = dir.parent().expect("parent");
         let pair = if let Some(source) = source {
@@ -275,7 +381,8 @@ mod platform {
         } else {
             None
         };
-        crate::save_prepared(path, previous, next, || {
+        let mut published = false;
+        let result = commit_volume(path, previous, next, || {
             if dir.try_exists()? {
                 return Err(Error::Disk(format!(
                     "Existing disk files at {}. Recover the pending allocation before retrying.",
@@ -302,12 +409,33 @@ mod platform {
             let mut file = File::options().create_new(true).write(true).mode(0o600).open(stage.path().join(SPEC))?;
             file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
             file.sync_all()?;
+            if let Some(source) = source {
+                recheck(source)?;
+                let mut marker =
+                    File::options().create_new(true).write(true).mode(0o600).open(stage.path().join(PENDING_CLONE))?;
+                marker.write_all(&serde_json::to_vec(machine)?)?;
+                marker.sync_all()?;
+            }
             File::open(stage.path())?.sync_all()?;
             renameat_with(CWD, stage.path(), CWD, &dir, RenameFlags::NOREPLACE).map_err(std::io::Error::from)?;
             let _ = stage.keep();
+            published = true;
             File::open(parent)?.sync_all()?;
             Ok(())
-        })
+        });
+        if published {
+            if let Err(error) = result {
+                return Err(Error::Disk(format!(
+                    "{error} Disk files kept for {id}. Reload the library. If the disk is missing, use disk {id} --recover."
+                )));
+            }
+            if source.is_some() {
+                // A crash here leaves a harmless marker. Clear it at the next
+                // verified edit before a definition can be removed or changed.
+                let _ = clear_pending(&dir);
+            }
+        }
+        result
     }
 
     pub fn lease(path: &Path, machine: &Machine) -> Result<DiskLease, Error> {
@@ -321,9 +449,13 @@ mod platform {
                 Error::File(e)
             }
         })?;
+        if machine.disk.is_none() && dir.join(PENDING_CLONE).try_exists()? {
+            return Err(Error::Disk("The pending clone's machine ID is already used by another definition.".into()));
+        }
         if lock.0.metadata()?.len() > 4096 {
             return Err(Error::Disk("Oversized disk metadata".into()));
         }
+        let spec_stamp = stamp(&lock.0)?;
         let spec: Spec = serde_json::from_reader(&lock.0)?;
         if spec.version != 1
             || spec.machine != machine.id
@@ -350,13 +482,87 @@ mod platform {
             }
             _ => return Err(Error::Disk("Disk and firmware mismatch".into())),
         };
+        let stamp = stamp(&private_file(&image)?)?;
         let snapshots = inspect(&image, &spec.disk)?;
-        Ok(DiskLease { dir, image, disk: spec.disk, efi, _lock: lock, snapshots })
+        if machine.disk.is_none() {
+            command(&["check", "-q", "-f", "qcow2"], &image)?;
+        }
+        Ok(DiskLease { dir, image, disk: spec.disk, efi, _lock: lock, snapshots, stamp, spec_stamp })
+    }
+
+    /// Visit allocated data ranges without retaining an unbounded extent list.
+    fn extents(src: &File, length: u64, mut visit: impl FnMut(u64, u64) -> Result<(), Error>) -> Result<u64, Error> {
+        let mut offset = 0;
+        let mut total = 0;
+        while offset < length {
+            let start = match seek(src, SeekFrom::Data(offset)) {
+                Ok(data) => data,
+                Err(Errno::NXIO) => break, // trailing hole
+                Err(e) => return Err(Error::Disk(format!("Cannot locate sparse image data ({e})"))),
+            };
+            let end = seek(src, SeekFrom::Hole(start))
+                .map_err(|e| Error::Disk(format!("Cannot locate sparse image holes ({e})")))?;
+            if start < offset || end <= start || end > length {
+                return Err(Error::Disk("Invalid or changing disk extent".into()));
+            }
+            visit(start, end)?;
+            total += end - start;
+            offset = end;
+        }
+        Ok(total)
+    }
+
+    fn sparse_copy(dir: &Path, src: &File, dst: &File) -> Result<(), Error> {
+        let length = src.metadata()?.len();
+        let size = extents(src, length, |_, _| Ok(()))?;
+        free_space(dir, size.saturating_add(GIB))?;
+        dst.set_len(0)?;
+        dst.set_len(length)?;
+        let mut buf = vec![0; 256 * 1024];
+        let mut remaining = size;
+        extents(src, length, |mut start, end| {
+            remaining = remaining
+                .checked_sub(end - start)
+                .ok_or_else(|| Error::Disk("Disk changed during snapshot preparation".into()))?;
+            while start < end {
+                let count = (end - start).min(buf.len() as u64) as usize;
+                let block = &mut buf[..count];
+                src.read_exact_at(block, start)?;
+                // Some filesystems report holes as data. Retain zero ranges
+                // as holes even when the extent map is conservative.
+                if block.iter().any(|&b| b != 0) {
+                    dst.write_all_at(block, start)?;
+                }
+                start += count as u64;
+            }
+            Ok(())
+        })?;
+        if remaining != 0 {
+            return Err(Error::Disk("Disk changed during snapshot preparation".into()));
+        }
+        Ok(())
+    }
+
+    fn stage_snapshot(lease: &DiskLease) -> Result<tempfile::NamedTempFile, Error> {
+        free_space(&lease.dir, GIB)?;
+        let src = private_file(&lease.image)?;
+        if stamp(&src)? != lease.stamp {
+            return Err(Error::Disk("Disk changed before snapshot preparation. Reload and retry.".into()));
+        }
+        let stage = tempfile::Builder::new().prefix("snapshot-").tempfile_in(&lease.dir)?;
+        match ioctl_ficlone(stage.as_file(), &src) {
+            Ok(()) => {}
+            Err(Errno::NOTSUP | Errno::NOTTY | Errno::INVAL | Errno::XDEV | Errno::NOSYS) => {
+                sparse_copy(&lease.dir, &src, stage.as_file())?;
+            }
+            Err(e) => return Err(std::io::Error::from(e).into()),
+        }
+        Ok(stage)
     }
 
     pub(super) fn snapshot(lease: &DiskLease, name: &str, action: SnapshotAction) -> Result<(), Error> {
         validate_name(name)?;
-        let names = lease.snapshots()?;
+        let mut names = lease.snapshots()?;
         let exists = names.iter().any(|n| n == name);
         let flag = match action {
             SnapshotAction::Create if exists => {
@@ -366,16 +572,99 @@ mod platform {
                 if names.len() >= MAX_SNAPSHOTS {
                     return Err(Error::Disk("Snapshot limit reached".into()));
                 }
-                free_space(&lease.dir, GIB)?;
+                names.push(name.to_owned());
                 "-c"
             }
             _ if !exists => return Err(Error::Disk("Snapshot not found".into())),
             SnapshotAction::Restore => "-a",
-            SnapshotAction::Delete => "-d",
+            SnapshotAction::Delete => {
+                names.retain(|s| s != name);
+                "-d"
+            }
         };
-        command(&["snapshot", "-f", "qcow2", flag, name], &lease.image)?;
-        private_file(&lease.image)?.sync_all()?;
-        Ok(())
+        // Never run an in-place snapshot operation on the published image.
+        // Keep the metadata lease through validation, replacement and flush.
+        let stage = stage_snapshot(lease)?;
+        if inspect(stage.path(), &lease.disk)? != lease.snapshots {
+            return Err(Error::Disk("Snapshot list changed. Original disk preserved.".into()));
+        }
+        command(&["snapshot", "-f", "qcow2", flag, name], stage.path())?;
+        stage.as_file().sync_all()?;
+        let mut actual = inspect(stage.path(), &lease.disk)?;
+        names.sort_unstable();
+        actual.sort_unstable();
+        if actual != names {
+            return Err(Error::Disk("Unexpected snapshot result. Original disk preserved.".into()));
+        }
+        command(&["check", "-q", "-f", "qcow2"], stage.path())?;
+        recheck(lease)?;
+        stage.persist(&lease.image).map_err(|e| e.error)?;
+        File::open(&lease.dir).and_then(|dir| dir.sync_all()).map_err(|e| {
+            Error::Disk(format!("Snapshot edit published but directory flush failed ({e}). Refresh before retrying."))
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Error, FileExt, GIB, Library, Machine, MachineId, MetadataExt, commit_volume, fs, sparse_copy};
+        use boxcraft_model::Definition;
+
+        #[test]
+        fn external_inventory_change_after_directory_publication_survives() {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("lab.json");
+            let external = temp.path().join("external.json");
+            let before = Library::default();
+            let changed = Library {
+                machines: vec![Machine {
+                    id: MachineId::new_v4(),
+                    config: Definition { name: "Other".into(), ..Default::default() },
+                    disk: None,
+                    forwards: vec![],
+                }],
+            };
+            crate::save(&path, &before, &before).unwrap();
+            crate::save(&external, &before, &changed).unwrap();
+            let stage = tempfile::tempdir_in(temp.path()).unwrap();
+            fs::write(stage.path().join("spec.json"), b"pending").unwrap();
+            let published = temp.path().join("published");
+            let result = commit_volume(&path, &before, &before, || {
+                fs::rename(stage.path(), &published)?;
+                // A non-BoxCraft writer ignores the advisory inventory lock.
+                fs::rename(&external, &path)?;
+                Ok(())
+            });
+            assert!(matches!(result, Err(Error::Conflict)));
+            assert_eq!(crate::load(&path).unwrap(), changed);
+            assert_eq!(fs::read(published.join("spec.json")).unwrap(), b"pending");
+            crate::save(&path, &changed, &changed).unwrap(); // the inventory lock was released
+        }
+
+        #[test]
+        #[ignore = "requires a local sparse filesystem with SEEK_DATA and 1 GiB free"]
+        fn fallback_preserves_holes_and_data_at_distant_offsets() {
+            let temp = tempfile::tempdir().unwrap();
+            let src = tempfile::tempfile_in(temp.path()).unwrap();
+            let dst = tempfile::tempfile_in(temp.path()).unwrap();
+            src.set_len(2 * GIB).unwrap();
+            let offsets = [0, 256 * 1024 - 1, GIB + 137, 2 * GIB - 1024 * 1024];
+            for at in offsets {
+                src.write_all_at(b"marker", at).unwrap();
+            }
+            sparse_copy(temp.path(), &src, &dst).unwrap();
+            let md = dst.metadata().unwrap();
+            assert_eq!(md.len(), 2 * GIB);
+            assert!(md.blocks() * 512 < 4 * 1024 * 1024);
+            let mut bytes = [0; 6];
+            for at in offsets {
+                dst.read_exact_at(&mut bytes, at).unwrap();
+                assert_eq!(&bytes, b"marker");
+            }
+            for at in [GIB, 2 * GIB - 6] {
+                dst.read_exact_at(&mut bytes, at).unwrap();
+                assert_eq!(bytes, [0; 6]);
+            }
+        }
     }
 }
 
