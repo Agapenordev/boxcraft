@@ -7,6 +7,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+mod remote;
+pub use remote::fetch;
+
 const MAX_FILE: usize = 256 * 1024;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 12_000;
@@ -51,15 +54,22 @@ pub fn browse(directory: &Path) -> Result<Vec<Reference>, String> {
             if input.len() > MAX_FILE || bytes > MAX_BYTES {
                 return Err(EXCESS.into());
             }
-            for media in parse(&input)? {
-                if result.len() >= MAX_ENTRIES {
-                    return Err(EXCESS.into());
-                }
-                result.entry((media.name.clone(), media.arch.label(), media.url.clone())).or_insert(media);
-            }
+            extend(&mut result, parse(&input)?)?;
         }
     }
     Ok(result.into_values().collect())
+}
+
+type References = BTreeMap<(String, &'static str, String), Reference>;
+
+fn extend(result: &mut References, rows: Vec<Reference>) -> Result<(), String> {
+    for media in rows {
+        if result.len() >= MAX_ENTRIES {
+            return Err(EXCESS.into());
+        }
+        result.entry((media.name.clone(), media.arch.label(), media.url.clone())).or_insert(media);
+    }
+    Ok(())
 }
 
 fn count(entries: &mut usize) -> Result<(), String> {

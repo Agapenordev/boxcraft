@@ -151,6 +151,9 @@ enum Command {
     Devices,
     /// List pinned images without contacting the network.
     Catalog {
+        /// Fetch and list unverified HTTPS references from the pinned upstream osinfo-db.
+        #[arg(long, conflicts_with = "osinfo_dir")]
+        osinfo: bool,
         /// Browse unverified HTTPS references from an unpacked osinfo-db directory.
         #[arg(long)]
         osinfo_dir: Option<PathBuf>,
@@ -232,8 +235,11 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::Plan { iso } => json!(plan_install(&iso)?),
         Command::Inspect { path } => json!(inspect(&path)?),
-        Command::Catalog { osinfo_dir: None } => json!(boxcraft_engine::catalog::IMAGES),
-        Command::Catalog { osinfo_dir: Some(dir) } => json!(boxcraft_engine::osinfo::browse(&dir)?),
+        Command::Catalog { osinfo: true, .. } => {
+            json!(boxcraft_engine::osinfo::fetch(&open()?.path().with_file_name("Catalog"))?)
+        }
+        Command::Catalog { osinfo_dir: None, .. } => json!(boxcraft_engine::catalog::IMAGES),
+        Command::Catalog { osinfo_dir: Some(dir), .. } => json!(boxcraft_engine::osinfo::browse(&dir)?),
         Command::Download { id, directory } => {
             json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
         }

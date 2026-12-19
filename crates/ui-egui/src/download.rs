@@ -18,6 +18,8 @@ pub(super) struct Catalog {
     osinfo_job: Option<Receiver<Result<Vec<Reference>, String>>>,
     osinfo_status: String,
     osinfo_page: usize,
+    osinfo_started: bool,
+    osinfo_failed: bool,
 }
 
 struct Job {
@@ -36,18 +38,19 @@ impl Drop for Job {
 pub(super) enum Event {
     Close,
     Use(PathBuf),
-    BrowseOsinfo,
 }
 
 impl Catalog {
-    pub(super) fn browse_osinfo(&mut self, path: PathBuf, ctx: Context) {
+    fn fetch_osinfo(&mut self, cache: PathBuf, ctx: Context) {
         let (tx, rx) = mpsc::channel();
         self.osinfo_job = Some(rx);
         self.osinfo.clear();
         self.osinfo_page = 0;
-        self.osinfo_status = "Reading local metadata…".into();
+        self.osinfo_started = true;
+        self.osinfo_failed = false;
+        self.osinfo_status = "Loading the upstream catalog…".into();
         std::thread::spawn(move || {
-            let _ = tx.send(osinfo::browse(&path));
+            let _ = tx.send(osinfo::fetch(&cache));
             ctx.request_repaint();
         });
     }
@@ -60,8 +63,12 @@ impl Catalog {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, dir: PathBuf) -> Option<Event> {
+        let cache = dir.with_file_name("Catalog");
+        if !self.osinfo_started {
+            self.fetch_osinfo(cache.clone(), ui.ctx().clone());
+        }
         heading(ui, "Download an operating system");
-        caption(ui, "Choose an installer. BoxCraft checks its SHA-256 before suggesting a configuration.");
+        caption(ui, "Download a verified installer or browse unverified links from the upstream catalog.");
         ui.add_space(12.);
         if let Some(job) = &self.job {
             let (phase, n, total) = *job.progress.lock().unwrap();
@@ -121,28 +128,25 @@ impl Catalog {
         if let Some(job) = &self.osinfo_job {
             match job.try_recv() {
                 Ok(Ok(rows)) => {
-                    self.osinfo_status = format!("{} HTTPS references read from local metadata.", rows.len());
+                    self.osinfo_status = format!("{} HTTPS references from osinfo-db.", rows.len());
                     self.osinfo = rows;
                     self.osinfo_job = None;
                 }
                 Ok(Err(e)) => {
-                    self.osinfo_status = e;
+                    self.osinfo_status = format!("Could not load the upstream catalog: {e}");
+                    self.osinfo_failed = true;
                     self.osinfo_job = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.osinfo_status = "Catalog reader stopped.".into();
+                    self.osinfo_failed = true;
                     self.osinfo_job = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.osinfo_job.is_none()
-            && Button::new("Browse local osinfo catalog").variant(Variant::SECONDARY).show(ui).clicked()
-        {
-            return Some(Event::BrowseOsinfo);
-        }
-        if Button::new("Get osinfo-db from its project").variant(Variant::GHOST).show(ui).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab("https://libosinfo.org/download/"));
+        if self.osinfo_failed && Button::new("Retry upstream catalog").variant(Variant::SECONDARY).show(ui).clicked() {
+            self.fetch_osinfo(cache, ui.ctx().clone());
         }
         if !self.osinfo_status.is_empty() {
             caption(ui, &self.osinfo_status);
@@ -230,7 +234,7 @@ impl Catalog {
             let pages = matching.len().div_ceil(PAGE);
             self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
             ui.separator();
-            heading(ui, "Unverified links from local osinfo-db");
+            heading(ui, "Unverified links from osinfo-db");
             caption(
                 ui,
                 "Verify media with its publisher before using Choose ISO. A link may be stale, unsupported, or point to an older build.",

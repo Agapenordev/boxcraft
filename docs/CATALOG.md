@@ -43,16 +43,10 @@ For vendor links, pick the right guest architecture, verify the download as the 
 
 ## Browse the broader osinfo catalog
 
-To browse the operating-system database used by Boxes, obtain the **osinfo-db** release archive (not the libosinfo library or the osinfo-db-tools) from the [official project download page](https://libosinfo.org/download/). Follow the publisher's verification instructions. On macOS, unpack the verified archive with Archive Utility or `tar -xf ~/Downloads/osinfo-db-<release>.tar.xz` in an empty folder. No Homebrew, Linux system directory or libosinfo installation is required.
+Opening **Download ISO** also loads the [osinfo-db 20260812 release](https://gitlab.com/libosinfo/osinfo-db/-/releases/v20260812) in the background. No separate download or folder selection is needed. BoxCraft verifies and caches the small upstream metadata archive, then reads the installer references without extracting files or executing install scripts. Verified, built-in downloads remain available when offline or if the upstream catalog cannot load. The catalog is not fetched at app startup and is not bundled with BoxCraft.
 
-In BoxCraft, select **Download ISO → Browse local osinfo catalog** and choose the unpacked `osinfo-db-<release>` folder containing `os/`. You can search names and change the architecture filter. The result lists x86, x86-64 and Arm64 HTTPS media references. This browses the database you chose, not GNOME Boxes’ extra recommendations or metadata overlays. BoxCraft does not apply Boxes’ release or end-of-life filters, so entries may be old, unavailable or unsupported. Other architectures, non-HTTPS URLs and installation scripts are not used. No catalog is fetched at startup and no image is downloaded automatically; **Open external link** opens your browser. Verify the download with its publisher before choosing the local file in BoxCraft.
+Search names and use the architecture filter as usual. The **Unverified links from osinfo-db** section lists x86, x86-64 and Arm64 HTTPS media references. These are links, not checksum-pinned ISOs: some may be stale or unsupported. BoxCraft does not apply GNOME Boxes’ release or end-of-life filters or its app-specific metadata overlays. **Open external link** opens your browser; verify media with its publisher before using **New → Choose ISO**.
 
-For the same browse-only listing in the CLI:
+From the CLI, `boxcraft-cli catalog --osinfo` uses the same automatic fetch and cache. To read a separately obtained and verified archive offline, unpack it and pass its root directory with `--osinfo-dir`. Plain `catalog` and `download` still use only the built-in pins.
 
-```sh
-boxcraft-cli catalog --osinfo-dir /path/to/unpacked/osinfo-db
-```
-
-The existing `catalog` and `download` commands still operate on the built-in verified pins.
-
-The [catalog source](../crates/io/src/images.rs) is bundled data. No remote index runs at startup. Release URLs can expire, particularly Debian's current directory. For each update compare the vendor checksum, expected byte count, actual media label, CPU and firmware suggestion. For FreeDOS verify the archive before opening it with craft-zip, then recheck the extracted ISO against the independently recorded inner digest. The only accepted member is the named ISO. Reserve space for both files. Download pins verify matching content, without proving publisher identity or installer support. No OS binaries are redistributed.
+The [catalog source](../crates/io/src/images.rs) is bundled data. No remote index is fetched at startup. Release URLs can expire, particularly Debian's current directory. For each update compare the vendor checksum, expected byte count, actual media label, CPU and firmware suggestion. For FreeDOS verify the archive before opening it with craft-zip, then recheck the extracted ISO against the independently recorded inner digest. The only accepted member is the named ISO. Reserve space for both files. Download pins verify matching content, without proving publisher identity or installer support. No OS binaries are redistributed.
