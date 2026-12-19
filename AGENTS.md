@@ -7,3 +7,4 @@ Read [the specification](docs/SPEC.md), [guided setup](docs/GUIDED-SETUP.md), [t
 - Never infer a working hypervisor from the OS alone. Preserve manual setup on unknown media. Never launch, mount, extract or install as a side effect of inspecting input.
 - Keep hardware tests opt-in. Use synthetic fixtures in normal tests. Validate malformed input, interrupted writes and recovery. Preserve existing VM data on failure.
 - Run `cargo fmt --all --check`, `cargo xtask layers`, `cargo xtask parity`, `cargo test --locked --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. For UI changes also run the desktop and inspect first launch, keyboard focus, errors and populated states.
+- Keep the README and linked screenshots current with visible UI and guest workflow changes. Follow [the screenshot guide](docs/SCREENSHOTS.md), review the real captures, and include affected images and captions in the same change. Avoid unrelated screenshot churn.

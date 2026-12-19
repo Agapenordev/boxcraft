@@ -1,0 +1,33 @@
+# Keeping screenshots current
+
+Refresh the affected images in the same change as a visible update to the manager, installer flow, guest controls or guest media. Review the README at normal GitHub width. Keep the existing filenames when the workflow still makes sense. Update the alt text, dimensions, captions and [guest attribution](../ATTRIBUTION.md) when their content changes.
+
+## Capture a candidate set
+
+On a Linux x86-64 development host, use KVM, QEMU with SeaBIOS and VNC, Xvfb, xvfb-run, xauth and Python 3 with python-xlib and Pillow built with XCB support. Run from the repository root.
+
+```sh
+# First run downloads the catalog versions of Debian and FreeDOS, about 1 GiB.
+scripts/capture-screenshots.sh --download
+# Reuse the cached media on subsequent runs.
+scripts/capture-screenshots.sh
+```
+
+The command boots both live images. It uses a private X display, temporary machine definitions, read-only media, no virtual network and no physical device assignments. Catalog files live in the ignored target/screenshot-media directory. The desktop verifies them when opening setup. The two application windows run sequentially. Their guests end before the script exits.
+
+The driver waits for visible states at 1000 × 700 and 1× scale. It navigates the catalog, creates machines, enters the guests, pauses, resumes, takes guest screenshots and returns through the manager. It publishes a new candidate directory under target only after both runs succeed. The tracked images stay untouched.
+
+## Review before copying
+
+| File in docs | Review |
+| --- | --- |
+| catalog.png | Image sources, architecture filter, file sizes and buttons fit. |
+| guided-setup.png | The verified Debian label, hardware and creation actions are readable. |
+| guest-debian.png, guest-freedos.png | Real boot menus, captured input hint and entire power toolbar are visible. |
+| paused.png | The installer stays visible under a dim overlay. Resume remains reachable. |
+| manager.png | The active row, hardware, live preview and Show console agree. |
+| debian-installer.png, freedos-shell.png | The app's Screenshot action captured only guest pixels. Check the installer language picker and the output of ver and dir. |
+
+Check all images for personal information, paths, host notifications and stray dialogs. Copy only reviewed images from the printed directory to docs. Skip churn from timers, cursor position and other incidental changes. For example, after a manager change use `cp "$candidate/manager.png" docs/manager.png` with `candidate` set to the path printed by the command. Review the Markdown and staged diff together.
+
+If a layout or media revision changes the interaction, update [the driver](../scripts/capture_screenshots.py) and rerun. A timed-out visual check saves target/capture-failure.png for local diagnosis. Keep that file, installers and reference product captures out of Git. When hardware is unavailable, document which screenshots still need recapture.

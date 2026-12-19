@@ -89,4 +89,6 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 For a separate Linux x86-64 hardware smoke test, run `scripts/smoke-live.sh`. It builds an original bootable test CD in a temporary directory with GNU binutils and xorriso, then boots it through BoxCraft using KVM, QEMU GTK, Xvfb and xauth. It requires no downloaded guest image. The test guest writes a banner and powers itself off.
 
+When the interface changes, [refresh the screenshots](docs/SCREENSHOTS.md) using the same live guests.
+
 The [shared-library map](docs/CRAFT-LIBS.md) distinguishes integrated Craft dependencies from proposed protocol, format and codec integrations. See [attribution](ATTRIBUTION.md) for the project references. Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
