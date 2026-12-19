@@ -1,6 +1,6 @@
 # Desktop reference audit
 
-**2026-12-19 · Linux x86-64.** The goal is to learn which decisions a VM owner makes and when. BoxCraft uses Craft navigation, typography, spacing, icons and controls. Vendor screenshots, assets and application files stay outside the repository.
+**2026-12-19 · Linux x86-64.** The goal is to learn which decisions a VM owner makes and when. BoxCraft uses Craft navigation, typography, spacing, icons and controls. Screenshots, assets and binaries from the two reference applications stay outside the repository. The [published screenshots](../README.md) show BoxCraft and its own guest sessions.
 
 ## Inspection conditions
 

@@ -22,6 +22,17 @@ The Linux desktop boots one disposable VM at a time. QEMU starts stopped. BoxCra
 
 The CLI keeps a separate GTK console. Hyper-V and Apple use their own console windows. Keyboard layout coverage, OS-reserved shortcuts, secure input, high-DPI multi-monitor behavior, relative pointer games, guest clipboard, snapshots, suspension and reconnect after a manager restart require separate tests. The embedded input path currently targets a US keyboard. USB tablet input is enabled for modern guests. Legacy pointer behavior depends on guest drivers.
 
+## What we verified in BoxCraft
+
+On 2026-12-19 we drove a 1000 × 700 Linux desktop on an isolated X display with KVM. The library entries were test data. [The guest displays](../README.md) came from live VMs.
+
+- **Debian 13.8** started with a 640 × 480 boot menu, then switched to the graphical installer at 1280 × 800. Arrow keys and Enter worked. In the scaled installer, clicking two language rows changed the selection to the expected languages. We stopped before installation.
+- **Pause and return.** The display dimmed and stopped accepting input. The central Resume button resumed the same installer. We used Manager, checked the live preview, then returned with Show console. Cancelling Reset kept the installer open. Confirming it brought back the boot menu.
+- **FreeDOS 1.4** accepted arrow keys, Enter, `ver`, `dir` and `mem`. The legacy BIOS guest reached a working shell with [a LiveCD package warning](HOSTS.md#linux). Ctrl+Alt returned control to the host. The toolbar’s Ctrl+Alt+Del rebooted FreeDOS. The boot menu ignored the ACPI request, and the console correctly continued to report Running. Cancelling close preserved the session. Confirmed power-off returned to the library, while confirming close ended both processes.
+- **Capture.** The Screenshot command produced guest-only PNGs at the original pixel dimensions. We used separate application captures to show the toolbar, hints, preview and pause state. Full-screen window management, physical keyboards with other layouts and multi-monitor behavior still need desktop tests.
+
+![The frozen Debian display during pause. A central Resume guest action stays available while reset, special keys and guest shutdown are disabled.](paused.png)
+
 ## Repeatable control checks
 
 1. Start a trusted live image. Watch a firmware or installer menu appear before clicking. Confirm the host still has input.

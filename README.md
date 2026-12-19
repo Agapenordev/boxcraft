@@ -12,18 +12,35 @@ Our goal is a familiar machine manager, a short path from ISO to desktop and the
 
 **Try it with a live ISO today. Keep your existing VMs where they are.** BoxCraft can already inspect a VirtualBox appliance export. Migration of installed machines is still ahead.
 
-Explore [the product spec](docs/SPEC.md), [guided setup](docs/GUIDED-SETUP.md), [feature matrix](docs/FEATURES.md) and [hands-on reference audit](docs/REFERENCE-AUDIT.md).
+![Debian 13 installer boot menu running in BoxCraft with guest input captured and the Ctrl+Alt release hint visible](docs/guest-debian.png)
 
-![BoxCraft proposing editable hardware for Debian based on the ISO volume label](docs/guided-setup.png)
+## From the library to a live guest
+
+Choose **Download ISO** to browse [ten images](docs/CATALOG.md) across Ubuntu, Debian, Alpine and FreeDOS. BoxCraft checks the download against a pinned SHA-256 digest. Already have an installer? Choose **New → Choose ISO**. Review the suggested OS, architecture and resources, or open **Customize hardware**. Then choose **Create machine → Start live ISO**.
+
+![BoxCraft manager showing the selected machine, hardware summary and a live preview of the Debian installer](docs/manager.png)
+
+**Click inside the guest to type. Press Ctrl+Alt to get back out.** The toolbar stays within reach. Pause and resume, send Ctrl+Alt+Del, save a full-resolution PNG or request a shutdown. Reset and power-off ask for confirmation. Use **Manager** to leave the VM running and **Show console** to pick up where you left off. With input released, F11 toggles full screen.
+
+![FreeDOS 1.4 LiveCD running in BoxCraft on the legacy x86 BIOS profile](docs/guest-freedos.png)
+
+### What the Screenshot button saves
+
+Only the guest display goes into the PNG. Click either image for the original resolution.
+
+| Debian 13.8 installer · 1280 × 800 | FreeDOS 1.4 shell · 720 × 400 |
+| --- | --- |
+| [![Language selection in the graphical Debian installer](docs/debian-installer.png)](docs/debian-installer.png) | [![FreeDOS shell after running ver and dir](docs/freedos-shell.png)](docs/freedos-shell.png) |
 
 ## What runs today
 
-- Create, list, edit and remove machine **definitions** in the native Craft UI or CLI. Both clients use the same local inventory. Search by name or guest OS in the desktop.
-- Pick a local ISO to suggest a guest OS, CPU, memory and disk size. Accept the summary or choose **Customize hardware**. Unknown images have a manual path.
-- On Linux x86-64 with KVM, **boot a trusted BIOS-compatible live ISO** in a separate, system-installed QEMU GTK window. The optical drive is read-only. No network or writable guest disk is attached. Close that console to end the session.
-- Report host capabilities, explicitly test KVM VM creation, preview OVF and descriptor-first OVA metadata, and query the inventory over read-only JSON-RPC.
+- **Linux x86-64** runs one live guest at a time using KVM and QEMU. We booted Debian 13.8 with BIOS and UEFI, 32-bit Alpine Linux with BIOS and FreeDOS 1.4 through its live shell. The [console notes](docs/CONSOLE.md) cover input, power controls and known gaps.
+- The Craft desktop and CLI share a local library. Create, search, edit and remove definitions. Inspect OVF and descriptor-first OVA metadata. Query the inventory over read-only JSON-RPC.
+- **Experimental** Hyper-V and Apple Virtualization.framework adapters open native console windows. They still need testing on those hosts. Linux USB and spare VFIO GPU assignment also need physical hardware tests. See [host setup](docs/HOSTS.md).
 
-This is an early scaffold. Disk size and network mode are saved intentions. A live boot cannot install a persistent guest. Automated installation, snapshots, integrated consoles and the Windows and macOS backends are planned. See the [roadmap](ROADMAP.md) for the first unattended install.
+**Live sessions are disposable.** The ISO is read-only. There is no writable guest disk or network adapter. Disk and network settings describe the machine you plan to build. Closing BoxCraft asks before powering off an embedded VM. Persistent installation, unattended setup and snapshots are on the [roadmap](ROADMAP.md).
+
+Explore the [product spec](docs/SPEC.md), [guided setup](docs/GUIDED-SETUP.md), [feature matrix](docs/FEATURES.md) and [hands-on reference audit](docs/REFERENCE-AUDIT.md).
 
 ## Try it
 
@@ -37,15 +54,18 @@ cargo run --locked -- --iso /path/to/installer.iso
 cargo run --locked -- --inspect /path/to/appliance.ova
 ```
 
-On first run choose **Choose ISO**, check the proposed settings and click **Create machine**. To try live media, use **Boot live ISO**. The ISO path is kept in the current window only. Reopening a definition requires choosing media again. For live boot, make sure the current user can access `/dev/kvm` and `qemu-system-x86_64` with GTK and BIOS firmware is installed. The manager itself needs neither. Use trusted media and read [the security notes](SECURITY.md).
+For Linux live boot, make sure your account can access `/dev/kvm` and install `qemu-system-x86_64` with VNC support and SeaBIOS. UEFI requires OVMF. The desktop renders the console locally over a private socket. The CLI uses QEMU GTK. The manager itself needs no hypervisor. ISO selection lasts for the current window. Choose media again after reopening a definition. Use trusted media and read [the security notes](SECURITY.md).
 
-## Headless use
+## Command line
 
 ```sh
 cargo build --locked -p boxcraft-cli
 cli=target/debug/boxcraft-cli
 "$cli" host
 "$cli" check
+"$cli" catalog
+"$cli" download alpine-32 ./Media
+"$cli" devices
 "$cli" plan /path/to/installer.iso
 "$cli" create "Linux lab" --iso /path/to/installer.iso --cpus 4
 "$cli" list

@@ -10,6 +10,8 @@ Recognized media gets a compact hardware summary with **Customize hardware**. Ch
 
 **Create machine** saves metadata and keeps the selected path in memory for this window only. **Start live ISO** opens the [guest console](CONSOLE.md) for trusted media. Check the [host, firmware and architecture combinations](HOSTS.md) before booting. There is no installed system, writable disk, answer file or credential collection yet.
 
+![BoxCraft proposing editable hardware for a verified Debian installer based on its ISO volume label](guided-setup.png)
+
 ### Resource recommendations
 
 Blank definitions and unknown media start with **1 vCPU, 2 GiB RAM and 30 GiB disk**, matching the [GNOME Boxes 50.2 fallback](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/os-database.vala#L22-L41). The [Boxes assistant](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/assistant/assistant.vala#L98-L118) prefers recommendations from OS metadata. BoxCraft uses its own editable profiles for known media. Smaller disks are allowed, including the 8 GiB Alpine profile. The starting size is a proposed logical capacity. Existing definitions keep their values.

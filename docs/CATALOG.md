@@ -2,6 +2,8 @@
 
 **Download ISO** is available from the manager and new machine form. The list defaults to the host architecture and includes legacy x86 options on x86 PCs. Switch to all architectures to prepare media for another computer. Search, inspect source and size, then download or verify a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
 
+![The ISO browser filtered to x86 images on a Linux PC. Previously downloaded files have a Verify action.](catalog.png)
+
 The CLI can perform the same steps without a GUI.
 
 ```sh

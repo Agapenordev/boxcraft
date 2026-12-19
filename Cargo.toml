@@ -53,6 +53,10 @@ wildcard_imports = "deny"
 [profile.dev]
 debug = 0
 
+# Keep ISO verification responsive when running the desktop with cargo run.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 
