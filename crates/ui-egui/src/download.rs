@@ -159,50 +159,66 @@ impl Catalog {
             caption(ui, &self.osinfo_status);
         }
         let query = self.query.to_lowercase();
-        let images: Vec<_> = IMAGES
-            .iter()
-            .filter(|image| self.available(image.arch) && image.name.to_lowercase().contains(&query))
-            .collect();
-        let mut found = !images.is_empty();
-        for images in images.chunk_by(|a, b| image_section(a.id) == image_section(b.id)) {
+        let mut found = false;
+        for (section, links) in [
+            ("Popular installers", catalog::NIGHTLY_INSTALLERS),
+            ("More current installers", &[][..]),
+            ("Older releases", &[][..]),
+            ("Vendor downloads", catalog::VENDOR_INSTALLERS),
+        ] {
+            let mut rows: Vec<_> = IMAGES
+                .iter()
+                .filter(|image| {
+                    image_section(image.id) == section
+                        && self.available(image.arch)
+                        && image.name.to_lowercase().contains(&query)
+                })
+                .map(Installer::Pinned)
+                .collect();
+            rows.extend(
+                links
+                    .iter()
+                    .filter(|(name, _, _)| name.to_lowercase().contains(&query))
+                    .copied()
+                    .map(|(name, details, url)| Installer::Vendor { name, details, url }),
+            );
+            if rows.is_empty() {
+                continue;
+            }
+            found = true;
             ui.add_space(8.);
-            heading(ui, image_section(images[0].id));
+            heading(ui, section);
             let mut clicked = None;
-            installer_rows(ui, images, columns, |ui, image| {
-                let cached = dir.join(image.filename).is_file();
-                let domain = image.url.split('/').nth(2).unwrap_or_default();
-                let details = format!(
-                    "{}   ·   {:.0} MiB   ·   {domain}",
-                    image.arch.label(),
-                    image.download_size as f64 / 1048576.
-                );
-                if installer_row(ui, image.name, image.name, &details, |ui| {
-                    action(
-                        ui,
-                        if cached { "Use ISO" } else { "Download" },
-                        if cached { "check" } else { "arrow_line_down" },
-                        Variant::SECONDARY,
-                    )
-                }) {
-                    clicked = Some(*image);
+            installer_rows(ui, &rows, columns, |ui, installer| match *installer {
+                Installer::Pinned(image) => {
+                    let cached = dir.join(image.filename).is_file();
+                    let domain = image.url.split('/').nth(2).unwrap_or_default();
+                    let details = format!(
+                        "{}   ·   {:.0} MiB   ·   {domain}",
+                        image.arch.label(),
+                        image.download_size as f64 / 1048576.
+                    );
+                    if installer_row(ui, image.name, image.name, &details, |ui| {
+                        action(
+                            ui,
+                            if cached { "Use ISO" } else { "Download" },
+                            if cached { "check" } else { "arrow_line_down" },
+                            Variant::SECONDARY,
+                        )
+                    }) {
+                        clicked = Some(image);
+                    }
+                }
+                Installer::Vendor { name, details, url } => {
+                    installer_row(ui, name, name, details, |ui| {
+                        Link::new("Get ISO").url(url).show(ui);
+                    });
                 }
             });
             if let Some(image) = clicked {
                 self.start_download(image, dir, ui.ctx().clone());
                 return None;
             }
-        }
-        let vendors: Vec<_> =
-            catalog::VENDOR_INSTALLERS.iter().filter(|(name, _, _)| name.to_lowercase().contains(&query)).collect();
-        if !vendors.is_empty() {
-            found = true;
-            ui.add_space(8.);
-            heading(ui, "Vendor downloads");
-            installer_rows(ui, &vendors, columns, |ui, &&(name, reason, url)| {
-                installer_row(ui, name, name, reason, |ui| {
-                    Link::new("Get ISO").url(url).show(ui);
-                });
-            });
         }
         if !self.osinfo.is_empty() {
             const PAGE: usize = 40;
@@ -248,8 +264,6 @@ impl Catalog {
         if !found {
             caption(ui, "No matching images. Change the search or show all architectures.")
         }
-        ui.separator();
-        caption(ui, &format!("Storage   ·   {}", dir.display()));
         None
     }
 
@@ -270,6 +284,11 @@ impl Catalog {
             ctx.request_repaint();
         });
     }
+}
+
+enum Installer {
+    Pinned(&'static Image),
+    Vendor { name: &'static str, details: &'static str, url: &'static str },
 }
 
 fn catalog_layout(available: f32) -> (f32, usize) {
@@ -313,7 +332,8 @@ fn installer_row<R>(ui: &mut Ui, distro: &str, name: &str, details: &str, button
 fn image_section(id: &str) -> &'static str {
     match id {
         "ubuntu-2610" | "ubuntu-2610-arm" | "ubuntu-2604" | "ubuntu-2604-arm" | "fedora-45" | "fedora-45-arm"
-        | "debian" | "debian-arm" => "Popular installers",
+        | "debian" | "debian-arm" | "freebsd" | "freebsd-arm" | "freebsd-151" | "freebsd-151-arm" | "silverblue-45"
+        | "silverblue-45-arm" | "tumbleweed" | "tumbleweed-arm" => "Popular installers",
         "ubuntu" | "ubuntu-arm" | "ubuntu-server" | "ubuntu-server-arm" | "fedora" | "fedora-arm" | "silverblue"
         | "silverblue-arm" => "Older releases",
         _ => "More current installers",

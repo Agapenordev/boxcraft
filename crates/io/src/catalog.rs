@@ -24,7 +24,12 @@ pub const VENDOR_INSTALLERS: &[(&str, &str, &str)] = &[
         "Vendor download with detached signature",
         "https://support.endlessos.org/en/installation/direct-download",
     ),
-    ("GNOME OS Nightly", "Rolling nightly published by GNOME", "https://os.gnome.org/"),
+];
+
+/// Rolling images go to publisher downloads rather than the pinned ISO downloader.
+pub const NIGHTLY_INSTALLERS: &[(&str, &str, &str)] = &[
+    ("GNOME OS Nightly", "Rolling nightly · Arm64 and x86-64", "https://os.gnome.org/"),
+    ("KDE Linux Nightly", "Rolling nightly · x86-64 only", "https://files.kde.org/kde-linux/"),
 ];
 
 #[derive(Serialize, Debug)]
