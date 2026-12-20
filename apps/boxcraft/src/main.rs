@@ -3,7 +3,7 @@
 use boxcraft_engine::Manager;
 use boxcraft_ui_egui::Desktop;
 use clap::Parser;
-use craft_behavior::placement::Defaults;
+use craft_behavior::placement::{Defaults, Placement};
 use craft_ui::shell::app::{AppSpec, run};
 use std::path::PathBuf;
 
@@ -27,11 +27,22 @@ struct Args {
     inspect: Option<PathBuf>,
 }
 
+fn start_maximized(spec: &AppSpec) {
+    // The shared shell reads the "main" placement before it creates the window.
+    // Keep its normal size for Restore, while overriding any saved window mode.
+    let mut store = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut root = store.get("main").unwrap_or_else(|| Placement::new(spec.defaults.size, 1.));
+    root.maximized = true;
+    root.fullscreen = false;
+    store.set("main", &root);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let manager = Manager::open(args.library)?;
     let spec =
         AppSpec::new("ai.storyteller.boxcraft", "BoxCraft", Defaults::new([1000., 700.], [790., 520.])).icon(APP_ICON);
+    start_maximized(&spec);
     run(spec, move |ctx| {
         let mut desktop = Desktop::new(ctx, manager, args.iso);
         if let Some(path) = args.inspect {
@@ -40,4 +51,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         desktop
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_ui::shell::app::native_options;
+
+    #[test]
+    fn starts_maximized_without_replacing_the_normal_window_size() {
+        let spec = AppSpec::new("ai.storyteller.boxcraft.test", "BoxCraft", Defaults::new([1000., 700.], [790., 520.]));
+        start_maximized(&spec);
+        let first = native_options(&spec).viewport;
+        assert_eq!(first.maximized, Some(true));
+        assert_eq!(first.fullscreen, Some(false));
+        assert_eq!(first.inner_size.map(|size| [size.x, size.y]), Some([1000., 700.]));
+
+        let mut saved = Placement::new([850., 550.], 1.);
+        saved.fullscreen = true;
+        spec.placement.lock().unwrap().set("main", &saved);
+        start_maximized(&spec);
+        let restored = native_options(&spec).viewport;
+        assert_eq!(restored.maximized, Some(true));
+        assert_eq!(restored.fullscreen, Some(false));
+        assert_eq!(restored.inner_size.map(|size| [size.x, size.y]), Some([850., 550.]));
+    }
 }
