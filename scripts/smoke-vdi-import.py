@@ -18,7 +18,9 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vdi-import-") as tmp:
         source = root / f"guest-{option}.vdi"
         subprocess.run(["qemu-img", "convert", "-f", "raw", "-O", "vdi", "-o", f"static={option}", raw, source], check=True)
         original = source.read_bytes()
-        result = json.loads(subprocess.check_output([*base, source, *flags]))
+        name = f"VDI fixture {option}"
+        result = json.loads(subprocess.check_output([*base, source, "--name", name, *flags]))
+        assert result["machine"]["config"]["name"] == name
         assert result["machine"]["config"]["network"] == "disconnected"
         assert result["machine"]["disk"]["gib"] == 1
         converted = root / "library.json.machines" / result["id"] / "disk.qcow2"
@@ -27,6 +29,10 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vdi-import-") as tmp:
         before_failure = library.read_bytes()
         linked = root / "linked.vdi"
         linked.write_bytes(original[:424] + b"\x01" + original[425:])
-        assert subprocess.run([*base, linked, *flags], capture_output=True).returncode != 0
+        machines = root / "library.json.machines"
+        before_ids = {entry.name for entry in machines.iterdir()}
+        refused = subprocess.run([*base, linked, "--name", "Refused linked VDI", *flags], capture_output=True, text=True)
+        assert refused.returncode != 0 and "without snapshots" in refused.stderr, refused.stderr
         assert library.read_bytes() == before_failure
+        assert {entry.name for entry in machines.iterdir()} == before_ids
 print("Dynamic and fixed VirtualBox VDI copied without booting or changing the input")
