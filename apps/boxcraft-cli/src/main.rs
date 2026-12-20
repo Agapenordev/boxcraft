@@ -167,8 +167,14 @@ enum Command {
     Clone { id: MachineId, name: String },
     /// Export a stopped Linux managed disk as VDI, VHD or VMDK, selected by the filename extension.
     ExportDisk { id: MachineId, destination: PathBuf },
-    /// Export a powered-off BIOS VM as one OVA without snapshots or network configuration.
-    ExportAppliance { id: MachineId, destination: PathBuf },
+    /// Export a powered-off BIOS VM as OVA or loose OVF, without snapshots or network configuration.
+    ExportAppliance {
+        id: MachineId,
+        destination: PathBuf,
+        /// Write appliance.ovf and disk.vmdk into a new destination directory.
+        #[arg(long)]
+        loose_ovf: bool,
+    },
     /// Press one guest key, such as enter, up, esc or f12. Ctrl-alt-del requires --confirm.
     SendKey {
         id: MachineId,
@@ -385,8 +391,13 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::ExportDisk { id, destination } => {
             json!(open()?.export_disk(id, &destination)?)
         }
-        Command::ExportAppliance { id, destination } => {
-            json!({"appliance": open()?.export_appliance(id, &destination)?, "format": "ova"})
+        Command::ExportAppliance { id, destination, loose_ovf } => {
+            let (mode, format) = if loose_ovf {
+                (boxcraft_engine::ApplianceExport::LooseOvf, "ovf")
+            } else {
+                (boxcraft_engine::ApplianceExport::Ova, "ova")
+            };
+            json!({"appliance": open()?.export_appliance(id, &destination, mode)?, "format": format})
         }
         Command::Clone { id, name } => {
             let mut manager = open()?;

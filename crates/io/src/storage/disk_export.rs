@@ -1,9 +1,9 @@
 //! Export a verified, standalone managed disk through QEMU's image drivers.
-use super::{DiskExport, DiskLease, Error, platform};
+use super::{ApplianceExport, DiskExport, DiskLease, Error, platform};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::fs::{self, File, Permissions};
-use std::io::{self, Seek};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Seek, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -136,20 +136,28 @@ pub(super) fn export_appliance(
     lease: &DiskLease,
     config: &boxcraft_model::Definition,
     destination: &Path,
+    mode: ApplianceExport,
 ) -> Result<PathBuf, Error> {
     use crate::appliance::{export as appliance, vmdk};
     use boxcraft_model::{Architecture, Firmware};
 
-    if !destination.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ova")) {
+    if mode == ApplianceExport::Ova && !destination.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ova")) {
         return Err(Error::Appliance("Choose an OVA destination ending in .ova"));
     }
     if lease.disk.firmware != Firmware::Bios
         || !matches!(lease.disk.architecture, Architecture::X86 | Architecture::X86_64)
     {
-        return Err(Error::Appliance("OVA export currently requires an x86 or x86-64 BIOS disk"));
+        return Err(Error::Appliance("Appliance export currently requires an x86 or x86-64 BIOS disk"));
     }
     let (destination, stage, virtual_bytes) = prepare(lease, destination)?;
-    let image = stage.path().join(appliance::DISK_NAME);
+    let output = if mode == ApplianceExport::LooseOvf {
+        let bundle = stage.path().join("bundle");
+        fs::DirBuilder::new().mode(0o700).create(&bundle)?;
+        bundle
+    } else {
+        stage.path().to_owned()
+    };
+    let image = output.join(appliance::DISK_NAME);
     platform::run(
         Command::new("qemu-img")
             .args(["convert", "-c", "-f", "qcow2", "-O", "vmdk", "-o", "subformat=streamOptimized"])
@@ -158,7 +166,7 @@ pub(super) fn export_appliance(
     )?;
     let mut file = platform::private_file(&image)?;
     let length = file.metadata()?.len();
-    if fs::read_dir(stage.path())?.count() != 1 {
+    if fs::read_dir(&output)?.count() != 1 {
         return Err(Error::Appliance("The staged VMDK has an external extent"));
     }
     // Validate the same self-contained format and virtual geometry accepted
@@ -171,8 +179,24 @@ pub(super) fn export_appliance(
     platform::run(
         Command::new("qemu-img").args(["compare", "-q", "-f", "qcow2", "-F", "vmdk"]).arg(&lease.image).arg(&image),
     )?;
-    file.rewind()?;
     let ovf = appliance::descriptor(config, lease.disk.architecture, virtual_bytes, length)?;
+    if mode == ApplianceExport::LooseOvf {
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        file.sync_all()?;
+        let mut descriptor = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(output.join(appliance::DESCRIPTOR_NAME))?;
+        descriptor.write_all(ovf.as_bytes())?;
+        descriptor.sync_all()?;
+        File::open(&output)?.sync_all()?;
+        platform::recheck(lease)?;
+        renameat_with(CWD, &output, CWD, &destination, RenameFlags::NOREPLACE).map_err(io::Error::from)?;
+        File::open(destination.parent().expect("canonical export parent"))?.sync_all()?;
+        return Ok(destination);
+    }
+    file.rewind()?;
     platform::free_space(stage.path(), length.saturating_add(1024 * 1024))?;
     let archive = tempfile::NamedTempFile::new_in(stage.path())?;
     appliance::write_archive(archive.as_file(), ovf.as_bytes(), file, length)?;

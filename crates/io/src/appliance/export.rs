@@ -3,6 +3,7 @@ use crate::Error;
 use boxcraft_model::{Architecture, Definition};
 use std::io::{self, Read, Write};
 
+pub(crate) const DESCRIPTOR_NAME: &str = "appliance.ovf";
 pub(crate) const DISK_NAME: &str = "disk.vmdk";
 const MAX_USTAR_MEMBER: u64 = 0o77_777_777_777;
 
@@ -90,7 +91,7 @@ pub(crate) fn write_archive(mut output: impl Write, ovf: &[u8], image: impl Read
     if length == 0 || length > MAX_USTAR_MEMBER {
         return Err(Error::Appliance("The compressed VMDK exceeds the OVA ustar member limit"));
     }
-    member(&mut output, "appliance.ovf", ovf, ovf.len() as u64)?;
+    member(&mut output, DESCRIPTOR_NAME, ovf, ovf.len() as u64)?;
     member(&mut output, DISK_NAME, image, length)?;
     output.write_all(&[0; 1024])?;
     Ok(())
