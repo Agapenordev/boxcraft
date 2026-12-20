@@ -1,6 +1,6 @@
 //! Shared operations for interactive and headless clients.
 mod export;
-pub use export::DiskExport;
+pub use export::{ApplianceExport, DiskExport};
 mod network;
 mod persistent;
 mod setup;

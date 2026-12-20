@@ -1,5 +1,5 @@
 use super::{MachineId, Manager};
-pub use boxcraft_io::storage::DiskExport;
+pub use boxcraft_io::storage::{ApplianceExport, DiskExport};
 use std::path::{Path, PathBuf};
 
 impl Manager {
@@ -14,20 +14,25 @@ impl Manager {
         lease.export_disk(destination).map_err(|err| err.to_string())
     }
 
-    /// Cold-export the current disk view and basic BIOS hardware as one OVA.
+    /// Cold-export the current disk view and basic BIOS hardware as an appliance.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    pub fn export_appliance(&self, id: MachineId, destination: &Path) -> Result<PathBuf, String> {
+    pub fn export_appliance(
+        &self,
+        id: MachineId,
+        destination: &Path,
+        mode: ApplianceExport,
+    ) -> Result<PathBuf, String> {
         let lease = self.lease(id)?;
         if self.machine_state(id)? != "off" {
             return Err("Shut down the machine before exporting its appliance".into());
         }
         let machine = self.get(id).map_err(|e| e.to_string())?;
-        lease.export_appliance(&machine.config, destination).map_err(|e| e.to_string())
+        lease.export_appliance(&machine.config, destination, mode).map_err(|e| e.to_string())
     }
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    pub fn export_appliance(&self, _: MachineId, _: &Path) -> Result<PathBuf, String> {
-        Err("OVA export currently requires a BoxCraft-managed BIOS disk on Linux x86-64".into())
+    pub fn export_appliance(&self, _: MachineId, _: &Path, _: ApplianceExport) -> Result<PathBuf, String> {
+        Err("Appliance export currently requires a BoxCraft-managed BIOS disk on Linux x86-64".into())
     }
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
