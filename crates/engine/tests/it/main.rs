@@ -1,5 +1,5 @@
 mod storage;
-use boxcraft_engine::{Definition, Manager, plan_install};
+use boxcraft_engine::{Architecture, Definition, Firmware, Manager, plan_install};
 use std::fs;
 
 fn sample(name: &str) -> Definition {
@@ -96,6 +96,43 @@ fn profiles_include_manual_fallback_and_windows_firmware_warning() {
     assert!(windows.config.memory_mib > alpine.config.memory_mib);
     assert_eq!(alpine.architecture, Some("aarch64"));
     assert!(plan("unknown.iso").config.name.is_empty());
+}
+
+#[test]
+fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
+    let dir = tempfile::tempdir().unwrap();
+    for (filename, architecture) in [
+        ("Win11_25H2_English_Arm64.iso", Architecture::Aarch64),
+        ("tiny11-arm64.iso", Architecture::Aarch64),
+        ("tiny11-x64.iso", Architecture::X86_64),
+    ] {
+        let path = dir.path().join(filename);
+        fs::write(&path, []).unwrap();
+        let plan = plan_install(&path).unwrap();
+        assert_eq!(plan.config.guest, "Windows 11");
+        assert_eq!(plan.config.architecture, architecture);
+        assert_eq!(plan.config.firmware, Firmware::Uefi);
+        assert!(plan.guidance.contains("Secure Boot and TPM 2.0"));
+        assert!(plan.guidance.contains("cannot install Windows 11"));
+    }
+    let path = dir.path().join("Win11_English_x64.iso");
+    let mut image = vec![0; 18 * 2048];
+    let descriptor = &mut image[16 * 2048..];
+    descriptor[..7].copy_from_slice(b"\x01CD001\x01");
+    let volume = b"CCCOMA_A64FRE_EN-US_DV9";
+    descriptor[40..40 + volume.len()].copy_from_slice(volume);
+    fs::write(&path, &image).unwrap();
+    let plan = plan_install(&path).unwrap();
+    assert_eq!(plan.config.architecture, Architecture::Aarch64);
+    assert_eq!(plan.config.guest, "Windows 11");
+    assert!(plan.guidance.contains("cannot install Windows 11"));
+    assert_eq!(fs::read(&path).unwrap(), image);
+
+    let path = dir.path().join("tiny11-x86.iso");
+    fs::write(&path, []).unwrap();
+    let plan = plan_install(&path).unwrap();
+    assert_eq!(plan.config.firmware, Firmware::Uefi);
+    assert!(plan.guidance.contains("requires a 64-bit installer"));
 }
 
 #[test]

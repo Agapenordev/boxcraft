@@ -19,6 +19,20 @@ The FreeDOS 1.4 LiveCD uses a fallback RAM-disk driver on QEMU. Its startup scri
 
 Run `boxcraft-cli devices` or choose **USB & GPU** in the selected machine. Physical devices are opt-in for a single boot. The desktop rechecks the selected identifiers at launch. The CLI accepts one `--usb` and one `--gpu` argument with identifiers from that command. USB uses the Linux bus, address, vendor and product. Host input, hub and storage interfaces are excluded. A display adapter must be a spare, non-boot VGA device previously assigned to vfio-pci in its own IOMMU group. No host driver, permissions, binding, group or boot settings are changed. The guest retains its emulated VGA. A passed-through GPU may output on a physical monitor. Hardware assignment and release remain unverified. See [QEMU USB](https://www.qemu.org/docs/master/system/devices/usb.html) and the [Linux VFIO group model](https://www.kernel.org/doc/html/latest/driver-api/vfio.html).
 
+## Windows 11 as a guest
+
+BoxCraft recognizes stock Windows 11 and locally built Tiny11 media as setup hints. It does not yet support a complete Windows 11 installation on any host. A setup hint is not evidence that an image is signed, bootable or licensed.
+
+| Host | Current limitation | What to validate next |
+| --- | --- | --- |
+| Apple silicon macOS | The native Apple backend only offers a diskless EFI preview. Apple documents Linux and macOS guests for this framework. | Choose and validate a Windows-capable Arm64 provider with persistent disk, Secure Boot and vTPM. An x64 installer is not native on Apple silicon. |
+| Linux x86-64 | QEMU/KVM can retain a guest disk and EFI variables, but BoxCraft does not configure Secure Boot or a vTPM. | Use Secure Boot-capable OVMF and QEMU's TPM emulator integration. Persist and restore TPM state together with the disk and firmware variables. |
+| Windows x64 | Hyper-V Gen 2 is used only for transient live media. | Provision a managed Gen 2 VM with a persistent disk, Secure Boot and vTPM. Verify cleanup and permissions without automatically elevating. |
+
+Start with Microsoft's [stock Arm64](https://www.microsoft.com/en-us/software-download/windows11arm64) or [stock x64](https://www.microsoft.com/en-us/software-download/windows11) ISO, check the published SHA-256 for that edition and language, and use a disposable VM. The acceptance test is completing Setup, rebooting from the disk with the ISO detached, and checking graphics, input, storage and networking. Verify Secure Boot and TPM are still available after reboot. A VM that reaches only the installer is a boot smoke, not installation support.
+
+[Tiny11](https://github.com/ntdevlabs/tiny11builder) is an additional test, not the stock baseline. Build the regular, serviceable Tiny11 image locally from verified Microsoft media. Do not distribute the resulting ISO or depend on prebuilt third-party images. Tiny11 Core is not a substitute for testing updates, recovery or everyday Windows compatibility.
+
 ## Windows handoff test
 
 Use an existing Hyper-V installation with management tools, Windows PowerShell, VMConnect and an account allowed to manage local Hyper-V VMs. No auto-elevation. The [PowerShell adapter](../crates/host/native/hyper-v.ps1) uses an invocation-specific name and the object returned by [New-VM](https://learn.microsoft.com/en-us/powershell/module/hyper-v/new-vm). It removes network adapters and automatic checkpoints. UEFI live boot disables Secure Boot only for this temporary VM. Media must be readable by the Hyper-V service. Closing VMConnect ends the temporary run. Cleanup uses the original VM ID in a finally block. An abrupt host or PowerShell termination may leave an entry. Inspect its ID and storage before manual cleanup.
