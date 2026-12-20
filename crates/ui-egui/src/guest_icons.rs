@@ -11,19 +11,46 @@ use egui::{Color32, Painter, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2
 struct Logo {
     file: &'static str,
     bytes: &'static [u8],
+    dark_bytes: Option<&'static [u8]>,
+    fit_artwork: bool,
 }
 
 impl Logo {
-    fn raster(&self) -> Option<egui::ColorImage> {
+    fn raster(&self, dark: bool) -> Option<egui::ColorImage> {
+        let bytes = if dark { self.dark_bytes.unwrap_or(self.bytes) } else { self.bytes };
         if self.file.ends_with(".png") {
-            let image = eframe::icon_data::from_png_bytes(self.bytes).ok()?;
+            let image = eframe::icon_data::from_png_bytes(bytes).ok()?;
             return Some(egui::ColorImage::from_rgba_unmultiplied(
                 [image.width as usize, image.height as usize],
                 &image.rgba,
             ));
         }
-        svg_tree::rasterise(self.bytes, 96, 96)
+        let image = svg_tree::rasterise(bytes, 96, 96)?;
+        Some(if self.fit_artwork { fit_artwork(image) } else { image })
     }
+}
+
+/// Remove a generously padded source canvas while retaining a small, transparent margin.
+fn fit_artwork(image: egui::ColorImage) -> egui::ColorImage {
+    let [width, height] = image.size;
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (i, _) in image.pixels.iter().enumerate().filter(|(_, p)| p.a() != 0) {
+        let (x, y) = (i % width, i / width);
+        (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1));
+    }
+    if left >= right || top >= bottom {
+        return image;
+    }
+    let (w, h) = (right - left, bottom - top);
+    let pad = w.max(h).div_ceil(18);
+    let (out_w, out_h) = (w + 2 * pad, h + 2 * pad);
+    let mut out = vec![Color32::TRANSPARENT; out_w * out_h];
+    for row in 0..h {
+        let src = (top + row) * width + left;
+        let dst = (pad + row) * out_w + pad;
+        out[dst..dst + w].copy_from_slice(&image.pixels[src..src + w]);
+    }
+    egui::ColorImage::new([out_w, out_h], out)
 }
 
 impl MemoProps for Logo {
@@ -36,9 +63,10 @@ impl PaintGlyph for Logo {
     fn paint(&self, painter: &Painter, _: &UiTokens, rect: Rect, _: Color32, _: bool) {
         // Share one small full-colour raster per asset across catalog and machine rows.
         let ctx = painter.ctx();
-        let id = egui::Id::unique(("boxcraft-guest-art", self.file));
+        let dark = self.dark_bytes.is_some() && ctx.theme() == egui::Theme::Dark;
+        let id = egui::Id::unique(("boxcraft-guest-art", self.file, dark));
         let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id)).or_else(|| {
-            let image = self.raster()?;
+            let image = self.raster(dark)?;
             let handle = ctx.load_texture(self.file, image, TextureOptions::LINEAR);
             ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
             Some(handle)
@@ -66,14 +94,30 @@ use Mark::{Artwork, Glyph, Initial, Unknown};
 
 macro_rules! artwork {
     ($file:literal) => {
-        Artwork(&Logo { file: $file, bytes: include_bytes!(concat!("../../../assets/guest-icons/", $file)) })
+        Artwork(&Logo {
+            file: $file,
+            bytes: include_bytes!(concat!("../../../assets/guest-icons/", $file)),
+            dark_bytes: None,
+            fit_artwork: false,
+        })
     };
 }
 
 const DEBIAN: Mark = artwork!("debian-open-logo.svg");
 const FREEDOS: Mark = artwork!("freedos-fish.svg");
-const NIXOS: Mark = artwork!("nixos-snowflake.svg");
+const NIXOS: Mark = Artwork(&Logo {
+    file: "nixos-snowflake.svg",
+    bytes: include_bytes!("../../../assets/guest-icons/nixos-snowflake.svg"),
+    dark_bytes: None,
+    fit_artwork: true,
+});
 const TUX: Mark = artwork!("tux.svg");
+const HAIKU: Mark = Artwork(&Logo {
+    file: "vendor-preview/haiku-black.svg",
+    bytes: include_bytes!("../../../assets/guest-icons/vendor-preview/haiku-black.svg"),
+    dark_bytes: Some(include_bytes!("../../../assets/guest-icons/vendor-preview/haiku-white.svg")),
+    fit_artwork: false,
+});
 
 const ORANGE: (u8, u8, u8) = (214, 94, 39);
 const RED: (u8, u8, u8) = (216, 76, 101);
@@ -107,12 +151,12 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["mandriva", "mandrake"], Glyph("star"), ORANGE),
     (&["turbolinux"], Initial("T"), BLUE),
     (&["xandros"], Initial("X"), VIOLET),
-    (&["freebsd"], artwork!("vendor-preview/freebsd.svg"), RED),
-    (&["netbsd"], Glyph("flag"), ORANGE),
-    (&["openbsd"], Initial("O"), ORANGE),
+    (&["freebsd"], artwork!("vendor-preview/freebsd.png"), RED),
+    (&["netbsd"], artwork!("vendor-preview/netbsd.png"), ORANGE),
+    (&["openbsd"], artwork!("vendor-preview/openbsd.png"), ORANGE),
     (&["dragonflybsd", "dragonfly bsd"], Initial("D"), VIOLET),
     (&["oracle solaris", "oraclesolaris", "solaris", "opensolaris", "illumos"], Glyph("sun"), ORANGE),
-    (&["oracle linux", "oracle"], Initial("O"), RED),
+    (&["oracle linux", "oraclelinux", "ol"], artwork!("vendor-preview/oracle-linux.png"), RED),
     (&["centos", "centos-stream"], artwork!("boxes-preview/centos.svg"), VIOLET),
     (&["almalinux", "alma linux"], artwork!("boxes-preview/almalinux.svg"), ORANGE),
     (&["macos", "mac os", "os x", "darwin", "apple"], Glyph("monitor"), SLATE),
@@ -128,6 +172,9 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["trisquel"], artwork!("boxes-preview/trisquel.svg"), BLUE),
     (&["guix", "gnu guix"], artwork!("boxes-preview/guix.svg"), ORANGE),
     (&["elementary"], artwork!("boxes-preview/elementary.svg"), BLUE),
+    (&["haiku"], HAIKU, ORANGE),
+    (&["pureos", "pure os"], artwork!("vendor-preview/pureos.png"), VIOLET),
+    (&["solus"], artwork!("vendor-preview/solus.svg"), BLUE),
     (&["pop!_os", "pop os", "pop-os", "popos"], artwork!("boxes-preview/PopOS.svg"), TEAL),
     (&["circlelinux", "circle linux"], artwork!("boxes-preview/circlelinux.svg"), BLUE),
     (&["manjaro"], artwork!("boxes-preview/manjaro.svg"), GREEN),
@@ -198,11 +245,13 @@ mod tests {
                 if !seen.insert(logo.file) {
                     continue;
                 }
-                let image = logo.raster().unwrap_or_else(|| panic!("could not rasterise {}", logo.file));
-                assert!(image.pixels.iter().any(|pixel| pixel.a() != 0), "empty logo {}", logo.file);
+                for dark in [false, true] {
+                    let image = logo.raster(dark).unwrap_or_else(|| panic!("could not rasterise {}", logo.file));
+                    assert!(image.pixels.iter().any(|pixel| pixel.a() != 0), "empty logo {}", logo.file);
+                }
             }
         }
-        assert_eq!(seen.len(), 26);
+        assert_eq!(seen.len(), 32);
         assert_eq!(catalog_badge("fedora", "Fedora Silverblue 45").0, badge("silverblue").0);
         assert_eq!(catalog_badge("suse", "openSUSE Tumbleweed").0, badge("opensuse").0);
         assert_ne!(badge("SUSE Linux Enterprise").0, badge("opensuse").0);
@@ -211,6 +260,41 @@ mod tests {
             assert!(matches!(badge(os).0, Artwork(_)), "{os}");
         }
         assert_eq!(catalog_badge("ubuntu", "Kubuntu 26.10").0, badge("kubuntu").0);
+    }
+
+    #[test]
+    fn nix_logo_keeps_small_padding_without_resampling_nonblank_pixels() {
+        let Artwork(logo) = NIXOS else { panic!("missing NixOS artwork") };
+        let source = svg_tree::rasterise(logo.bytes, 96, 96).unwrap();
+        let fitted = logo.raster(false).unwrap();
+        let nonblank =
+            |image: &egui::ColorImage| image.pixels.iter().copied().filter(|pixel| pixel.a() != 0).collect::<Vec<_>>();
+        assert_eq!(nonblank(&source), nonblank(&fitted));
+        assert!(fitted.size[0].max(fitted.size[1]) < 96);
+        assert_eq!(fitted.pixels[0], Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn freebsd_asset_is_a_single_compact_transparent_orb() {
+        let Artwork(logo) = badge("FreeBSD 15.2").0 else { panic!("missing FreeBSD orb") };
+        let image = logo.raster(false).unwrap();
+        let [w, h] = image.size;
+        assert!((180..=210).contains(&w) && (180..=210).contains(&h));
+        assert!(image.pixels[0].a() == 0 && image.pixels[w * h - 1].a() == 0);
+        let center = (h / 2) * w + w / 2;
+        assert!(image.pixels[center].a() >= 128);
+        let mut seen = std::collections::HashSet::from([center]);
+        let mut queue = std::collections::VecDeque::from([center]);
+        while let Some(pixel) = queue.pop_front() {
+            let (x, y) = (pixel % w, pixel / w);
+            for (x, y) in [(x + 1, y), (x.wrapping_sub(1), y), (x, y + 1), (x, y.wrapping_sub(1))] {
+                if x < w && y < h && image.pixels[y * w + x].a() >= 128 && seen.insert(y * w + x) {
+                    queue.push_back(y * w + x);
+                }
+            }
+        }
+        let opaque = image.pixels.iter().filter(|p| p.a() >= 128).count();
+        assert!(opaque > w * h / 2 && seen.len() * 100 >= opaque * 99);
     }
 
     #[test]

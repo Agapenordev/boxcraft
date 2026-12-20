@@ -65,8 +65,24 @@ public distribution. They are unmodified publisher files:
 - Windows: the blue Windows symbol from [Microsoft’s product catalog](https://www.microsoft.com/en-gb/microsoft-products-and-apps)
   ([asset](https://cdn-dynmedia-1.microsoft.com/is/image/microsoftcorp/apps-windows-fy-24?scl=1&fmt=png-alpha)).
   See [Microsoft’s trademark guidance](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks).
-- FreeBSD: the [FreeBSD Project’s orb artwork](https://cgit.freebsd.org/doc/tree/website/static/logo/logo-basic.svg).
-  FreeBSD is a registered trademark of the FreeBSD Foundation; see its [brand terms](https://freebsdfoundation.org/legal/trademark-usage-terms-and-conditions/).
+- FreeBSD: the orb cropped directly from the transparent bitmap supplied by Dylan Taylor for this preview,
+  retaining the original artwork and alpha but omitting the separate wordmark. FreeBSD is a registered
+  trademark of the FreeBSD Foundation; see its [brand terms](https://freebsdfoundation.org/legal/trademark-usage-terms-and-conditions/).
 - KDE Linux: the [KDE Linux project’s own website icon](https://linux.kde.org/apple-touch-icon.png);
   used only to identify KDE Linux, not unrelated distributions with KDE Plasma.
   See the [KDE logo and terms](https://kde.org/stuff/clipart/).
+
+The following additional private preview marks use publisher assets as well:
+
+- OpenBSD: the exact transparent Puffy bitmap supplied by Dylan Taylor, with no recoloring or repainting.
+  See the [OpenBSD Project’s artwork page](https://www.openbsd.org/artwork.html).
+- NetBSD: the [NetBSD flag and wordmark](https://www.netbsd.org/images/NetBSD.png),
+  © 2004 The NetBSD Foundation, under its [logo usage guidelines](https://www.netbsd.org/about/disclaimer.html).
+- Haiku: the official [black wordmark](https://github.com/haiku/haiku/blob/master/data/artwork/HAIKU%20logo%20-%20black.svg)
+  and [white wordmark](https://www.haiku-os.org/images/haiku_logo_white.svg). Haiku branding belongs to Haiku, Inc.
+- Solus: the unmodified `Solus.svg` circular mark from the
+  [Solus media kit](https://downloads.getsol.us/branding-assets/solus.zip); see [Solus branding](https://getsol.us/branding/).
+- PureOS: the [PureOS website’s icon](https://pureos.net/images/favicon-192x192.png).
+- Oracle Linux: the Oracle mark selected by Dylan Taylor, rasterized from the
+  [exact SVG Repo source](https://www.svgrepo.com/svg/448245/oracle/) credited to HashiCorp.
+  SVG Repo labels it [Logo License](https://www.svgrepo.com/page/licensing/#Logo); Oracle’s trademark rights are not altered.
