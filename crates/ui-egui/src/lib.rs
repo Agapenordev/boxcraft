@@ -232,10 +232,10 @@ impl Desktop {
             Text::new(format!("{platform}  ·  {}", self.host.arch)).show(ui);
         });
         let (available, detail) = match &self.host.status {
-            Status::Available { .. } | Status::NativeReady => (true, self.host.backend.to_owned()),
-            Status::Unavailable { reason } => (false, reason.clone()),
-            Status::Planned => (false, format!("{} support is planned.", self.host.backend)),
-            Status::Unsupported => (false, "No supported backend".to_owned()),
+            Status::Available { .. } | Status::NativeReady => (true, None),
+            Status::Unavailable { reason } => (false, Some(reason.as_str())),
+            Status::Planned => (false, Some("Support for this platform is planned.")),
+            Status::Unsupported => (false, Some("This platform is not supported.")),
         };
         ui.horizontal(|ui| {
             let (icon, tone, label) = if available {
@@ -246,7 +246,9 @@ impl Desktop {
             Icon::new(IconId::new(icon).into()).tone(tone).show(ui);
             Text::new(label).show(ui);
         });
-        caption(ui, &detail);
+        if let Some(detail) = detail {
+            caption(ui, detail);
+        }
     }
 
     fn choose_iso(&mut self, machine: Option<MachineId>) {
