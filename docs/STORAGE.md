@@ -108,3 +108,17 @@ cargo test --locked -p boxcraft-engine --test it storage:: -- --include-ignored
 cargo test --locked -p boxcraft-engine --lib network:: -- --ignored
 scripts/smoke-disk.sh
 ```
+
+
+## Import a local appliance
+
+On Linux x86-64, the CLI can copy one trusted, uncompressed raw disk from a local OVF or a descriptor-first OVA. It creates a private standalone QCOW2, checks its guest-visible bytes against the source, and registers a new powered-off machine with networking disconnected. The original files are never changed.
+
+    boxcraft-cli inspect appliance.ova
+    boxcraft-cli import-appliance appliance.ova --architecture x86_64 --firmware bios --trust-source
+
+Choose the source VM's architecture and firmware; an imported machine gets the standard CPU and memory defaults. Its disk is rounded up to a whole GiB with zero-filled padding. UEFI requires a local OVMF pair and starts with fresh variables. OVF descriptors must declare one virtual system and one raw disk (the disk format must be `raw`), referenced by a plain adjacent filename. OVA members must be simple regular files; the disk is capped at 128 GiB. Allow free space for both the staged raw bytes and the new disk.
+
+`--trust-source` is required because BoxCraft does not authenticate manifests or signatures during import. Do not import untrusted appliances. VMDK, QCOW2-container appliances, links, external URLs, multi-VM appliances and hardware/network import are not supported in this workflow. Desktop inspection is read-only. macOS and Windows builds cannot import managed disks yet.
+
+To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the CLI and run `python3 scripts/smoke-appliance.py target/debug/boxcraft-cli`.

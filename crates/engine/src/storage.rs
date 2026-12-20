@@ -1,7 +1,7 @@
 //! Explicit permanent allocation. Live ISO sessions never call this module.
 use super::{Disk, DiskLease, Error, MachineId, Manager, SnapshotAction, compatibility};
 use boxcraft_io::storage;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl Manager {
     pub fn disk_dir(&self, id: MachineId) -> Result<PathBuf, String> {
@@ -26,6 +26,39 @@ impl Manager {
         Ok(new_id)
     }
 
+    /// Install a private copy of a trusted raw appliance; never power it on.
+    pub fn import_appliance(
+        &mut self,
+        path: &Path,
+        name: Option<String>,
+        architecture: super::Architecture,
+        firmware: super::Firmware,
+    ) -> Result<MachineId, String> {
+        use super::{Architecture, Definition, Firmware, Machine};
+        let raw = storage::open_raw_appliance(path).map_err(|err| err.to_string())?;
+        if !matches!(architecture, Architecture::X86 | Architecture::X86_64)
+            || !matches!(firmware, Firmware::Bios | Firmware::Uefi)
+        {
+            return Err("Choose the appliance's x86 or x86_64 architecture and BIOS or UEFI firmware".into());
+        }
+        let id = MachineId::new_v4();
+        let config = Definition {
+            name: name.unwrap_or_else(|| raw.name.clone()),
+            guest: "Imported appliance".to_owned(),
+            architecture,
+            firmware,
+            disk_gib: u32::try_from(raw.bytes.div_ceil(1024 * 1024 * 1024)).map_err(|err| err.to_string())?,
+            ..Definition::default()
+        };
+        compatibility(&config)?;
+        let disk = Disk { id: MachineId::new_v4(), gib: config.disk_gib, architecture, firmware };
+        let mut next = self.library.clone();
+        next.machines.push(Machine { id, config, disk: Some(disk), forwards: Vec::new() });
+        storage::import_disk(&self.path, &self.library, &next, id, raw).map_err(|err| err.to_string())?;
+        self.library = next;
+        Ok(id)
+    }
+
     pub fn allocate_disk(&mut self, id: MachineId) -> Result<Disk, String> {
         self.attach_disk(id, false)
     }
@@ -35,8 +68,8 @@ impl Manager {
         if self.get(id).is_err() {
             // A clone publishes both its disk and a pending definition before
             // the inventory commit. A forgotten machine has no such record.
-            let (machine, pending) =
-                storage::pending_clone(&self.path, id).map_err(|e| format!("No recoverable clone for {id}. {e}"))?;
+            let (machine, pending) = storage::pending_clone(&self.path, id)
+                .map_err(|e| format!("No recoverable import or clone for {id}. {e}"))?;
             let mut next = self.library.clone();
             next.machines.push(machine);
             self.commit(next).map_err(|e| e.to_string())?;
