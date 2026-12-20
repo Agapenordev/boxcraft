@@ -38,15 +38,15 @@ impl Manager {
         self.register_import(raw, name, architecture, firmware)
     }
 
-    /// Copy a standalone VirtualBox VDI into a new powered-off managed machine.
-    pub fn import_vdi(
+    /// Copy a standalone VDI or fixed VHD into a new powered-off managed machine.
+    pub fn import_standalone_disk(
         &mut self,
         path: &Path,
         name: Option<String>,
         architecture: super::Architecture,
         firmware: super::Firmware,
     ) -> Result<MachineId, String> {
-        let raw = storage::open_vdi(path).map_err(|err| err.to_string())?;
+        let raw = storage::open_standalone_disk(path).map_err(|err| err.to_string())?;
         self.register_import(raw, name, architecture, firmware)
     }
 
