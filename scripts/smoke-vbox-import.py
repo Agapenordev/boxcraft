@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vbox-") as tmp:
     assert not machine.get("forwards")
     dirs = root / "library.json.machines"
     target = dirs / result["id"] / "disk.qcow2"
+    assert (target.parent / "vars.fd").stat().st_size > 0
     subprocess.run(["qemu-img", "compare", "-q", "-f", "raw", "-F", "qcow2", raw, target], check=True)
     before = library.read_bytes()
     for bad_name, bad_xml, reason in [

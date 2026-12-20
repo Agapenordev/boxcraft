@@ -172,7 +172,7 @@ To copy a trusted cold VirtualBox machine, place its standalone disk beside its 
 boxcraft-cli import-virtualbox ./Guest.vbox --architecture x86_64 --trust-source
 ```
 
-The import preserves the name, CPU count, RAM and supported BIOS/EFI firmware. Select `x86` or `x86_64` explicitly because the VirtualBox x86 platform alone does not specify the guest bitness. This is a powered-off copy with no inherited network, MAC address, port forwards, device/controller model, boot order, EFI variables or removable media. Only files owned by the importing user are accepted, and the source is left unchanged. Test the new VM before removing its source.
+The import preserves the name, CPU count, RAM and supported BIOS/EFI firmware. For persistent UEFI, install a matching raw OVMF firmware pair on the host (the `ovmf` package on Ubuntu). Select `x86` or `x86_64` explicitly because the VirtualBox x86 platform alone does not specify the guest bitness. This is a powered-off copy with no inherited network, MAC address, port forwards, device/controller model, boot order, EFI variables or removable media. Only files owned by the importing user are accepted, and the source is left unchanged. Test the new VM before removing its source.
 
 [VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: Apple silicon already supports persistent native raw disks, but cannot import managed appliances yet. Windows lacks a persistent backend. Migrated guests may require firmware, drivers or security devices not provided by the target host.
 
