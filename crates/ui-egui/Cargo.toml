@@ -19,3 +19,6 @@ craft-theme.workspace = true
 craft-dialogs.workspace = true
 eframe.workspace = true
 zeroize = "1.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+craft-menu.workspace = true

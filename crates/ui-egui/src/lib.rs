@@ -39,6 +39,8 @@ enum Pick {
 }
 
 pub struct Desktop {
+    #[cfg(target_os = "macos")]
+    native_menu: Option<craft_menu::NativeMenu>,
     manager: Manager,
     host: Host,
     appearance: SuiteFollow,
@@ -79,6 +81,8 @@ impl Desktop {
         );
         let ctx = ctx.clone();
         let mut desktop = Self {
+            #[cfg(target_os = "macos")]
+            native_menu: Self::install_native_menu(&ctx),
             manager,
             host: Host::probe(),
             appearance,
@@ -376,6 +380,8 @@ impl ShellApp for Desktop {
                 _ => {}
             }
         }
+        #[cfg(target_os = "macos")]
+        self.poll_native_menu(ctx);
         self.poll_storage(ctx);
         if let Some(active) = &mut self.session {
             active.update(ctx);
