@@ -354,6 +354,7 @@ impl Running {
                     if let Some(frame) = self.frame.as_ref() {
                         ui.separator();
                         let scale = if view.actual() { "Actual size" } else { "Fit" };
+                        let engine = if cfg!(target_os = "windows") { "Hyper-V" } else { "KVM" };
                         let network = if self.session.has_network() { "NAT" } else { "Offline" };
                         let keys = if self.captured {
                             "US keyboard"
@@ -364,7 +365,7 @@ impl Running {
                         };
                         let description = if width >= 865. {
                             format!(
-                                "{} × {}    ·    {scale}    ·    KVM    ·    {mode}    ·    {network}    ·    {keys}",
+                                "{} × {}    ·    {scale}    ·    {engine}    ·    {mode}    ·    {network}    ·    {keys}",
                                 frame.width, frame.height
                             )
                         } else if width >= 660. {

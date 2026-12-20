@@ -23,8 +23,17 @@ impl Drop for LiveSession {
                 if !matches!(child.try_wait(), Ok(None)) {
                     return;
                 }
-                let _ = child.kill();
-                let _ = child.wait();
+                // Killing the Hyper-V script would strand its VM. Closing the console's
+                // input lets the script power off and remove the VM it created.
+                #[cfg(target_os = "windows")]
+                {
+                    self.console = None;
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
             }
             _ => {}
         }
@@ -64,7 +73,13 @@ impl LiveSession {
     }
     pub fn force_stop(&mut self) -> std::io::Result<()> {
         match &mut self.process {
-            Process::Local(child) => child.kill(),
+            Process::Local(child) => {
+                #[cfg(target_os = "windows")]
+                if let Some(console) = &self.console {
+                    return console.send(super::Control::PowerOff).map_err(std::io::Error::other);
+                }
+                child.kill()
+            }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Process::Managed(runtime) => runtime.quit(),
         }
@@ -139,9 +154,11 @@ fn launch(
     iso: &Path,
     firmware: Firmware,
     _: &Passthrough,
-    _: bool,
+    embedded: bool,
 ) -> Result<LiveSession, String> {
     use std::process::Stdio;
+    // Only Hyper-V has a console BoxCraft draws itself here. The Apple helper opens its own.
+    let embedded = cfg!(target_os = "windows") && embedded;
     let path = iso.to_str().ok_or("Expected a Unicode image path")?;
     #[cfg(target_os = "windows")]
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
@@ -149,14 +166,25 @@ fn launch(
     if !matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]) {
         return Err("Choose a local drive for Hyper-V media".into());
     }
-    let mut command = super::platform::command("live")?;
+    let mut command = super::platform::command(if embedded { "console" } else { "live" })?;
     #[cfg(target_os = "macos")]
     command.arg(&config.name);
     command
         .env("BOXCRAFT_FIRMWARE", firmware.label())
         .env("BOXCRAFT_ISO", path)
         .env("BOXCRAFT_CPUS", config.cpus.to_string())
-        .env("BOXCRAFT_MIB", config.memory_mib.to_string())
+        .env("BOXCRAFT_MIB", config.memory_mib.to_string());
+    #[cfg(target_os = "windows")]
+    if embedded {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Cannot start the Hyper-V console ({e})"))?;
+        let console = super::hyperv::attach(&mut child)?;
+        return Ok(LiveSession::local(child, Some(console)));
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()

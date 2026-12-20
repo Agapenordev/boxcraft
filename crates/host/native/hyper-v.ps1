@@ -10,12 +10,12 @@ try { $null = Get-VMHost -ErrorAction Stop } catch {
 }
 if ((Get-Service vmms).Status -ne 'Running') { throw 'Start the Hyper-V management service.' }
 if ($env:BOXCRAFT_ACTION -eq 'probe') { return }
-if ($env:BOXCRAFT_ACTION -notin 'check','live') { throw 'Unknown BoxCraft operation.' }
+if ($env:BOXCRAFT_ACTION -notin 'check','live','console') { throw 'Unknown BoxCraft operation.' }
 
 $name = 'BoxCraft-' + [guid]::NewGuid().ToString('N')
 $machine = $null
 try {
-    $live = $env:BOXCRAFT_ACTION -eq 'live'
+    $live = $env:BOXCRAFT_ACTION -ne 'check'
     $bytes = if ($live) { [int64]$env:BOXCRAFT_MIB * 1MB } else { 512MB }
     $legacy = $live -and $env:BOXCRAFT_FIRMWARE -eq 'BIOS'
     $generation = if ($legacy) { 1 } else { 2 }
@@ -34,9 +34,67 @@ try {
         Set-VMFirmware -VM $machine -FirstBootDevice $dvd -EnableSecureBoot Off
     }
     Start-VM -VM $machine | Out-Null
-    $console = Start-Process -FilePath "$env:SystemRoot\System32\vmconnect.exe" -ArgumentList @('localhost',$name) -PassThru
-    while (-not $console.WaitForExit(1000)) {
-        if ((Get-VM -Id $machine.Id).State -eq 'Off') { break }
+    if ($env:BOXCRAFT_ACTION -eq 'live') {
+        $console = Start-Process -FilePath "$env:SystemRoot\System32\vmconnect.exe" -ArgumentList @('localhost',$name) -PassThru
+        while (-not $console.WaitForExit(1000)) {
+            if ((Get-VM -Id $machine.Id).State -eq 'Off') { break }
+        }
+        return
+    }
+    # BoxCraft draws this console itself. Frames go to stdout as "F width height bytes" plus
+    # RGB565 data. Commands arrive as lines on stdin. End of input ends the session.
+    $ns = 'root\virtualization\v2'
+    $guid = $machine.Id.Guid.ToUpper()
+    $system = Get-CimInstance -Namespace $ns -ClassName Msvm_ComputerSystem -Filter "Name='$guid'"
+    $service = Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService
+    $settings = Get-CimAssociatedInstance $system -ResultClassName Msvm_VirtualSystemSettingData |
+        Where-Object VirtualSystemType -eq 'Microsoft:Hyper-V:System:Realized'
+    $keyboard = Get-CimAssociatedInstance $system -ResultClassName Msvm_Keyboard
+    $out = [Console]::OpenStandardOutput()
+    function Say($text) { $b = [Text.Encoding]::ASCII.GetBytes($text + "`n"); $out.Write($b, 0, $b.Length); $out.Flush() }
+    $queue = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+    $reader = [powershell]::Create().AddScript({
+        param($q)
+        while ($null -ne ($line = [Console]::In.ReadLine())) { $q.Enqueue($line) }
+        $q.Enqueue('quit')
+    }).AddArgument($queue)
+    $null = $reader.BeginInvoke()
+    Say 'N running'
+    $width = 0; $height = 0; $tick = 0; $paused = $false
+    :session while ($true) {
+        $line = $null
+        while ($queue.TryDequeue([ref]$line)) {
+            $part = $line -split ' '
+            try {
+                switch ($part[0]) {
+                    'key' {
+                        $method = if ($part[2] -eq '1') { 'PressKey' } else { 'ReleaseKey' }
+                        $null = Invoke-CimMethod -InputObject $keyboard -MethodName $method -Arguments @{ keyCode = [uint32]$part[1] }
+                    }
+                    'cad' { $null = Invoke-CimMethod -InputObject $keyboard -MethodName TypeCtrlAltDel }
+                    'pause' { Suspend-VM -VM $machine; $paused = $true; Say 'N paused' }
+                    'resume' { Resume-VM -VM $machine; $paused = $false; Say 'N running' }
+                    'reset' { Restart-VM -VM $machine -Force -Confirm:$false }
+                    'shutdown' { Stop-VM -VM $machine -Force -Confirm:$false }
+                    { $_ -in 'off','quit' } { break session }
+                }
+            } catch {
+                $message = if ($part[0] -eq 'shutdown') { 'This guest has no shutdown service. Use Power off.' } else { "$_" }
+                Say ('E ' + ($message -replace '\s+', ' '))
+            }
+        }
+        if (($tick++ % 10) -eq 0) {
+            if ((Get-VM -Id $machine.Id).State -eq 'Off') { break }
+            $head = Get-CimInstance -Namespace $ns -ClassName Msvm_VideoHead |
+                Where-Object { $_.SystemName -eq $guid -and $_.CurrentHorizontalResolution -gt 0 } | Select-Object -First 1
+            if ($head) { $width = $head.CurrentHorizontalResolution; $height = $head.CurrentVerticalResolution }
+        }
+        if ($width -gt 0 -and -not $paused) {
+            $image = (Invoke-CimMethod -InputObject $service -MethodName GetVirtualSystemThumbnailImage -Arguments @{
+                TargetSystem = $settings; WidthPixels = [uint16]$width; HeightPixels = [uint16]$height }).ImageData
+            if ($image) { Say "F $width $height $($image.Length)"; $out.Write($image, 0, $image.Length); $out.Flush() }
+        }
+        Start-Sleep -Milliseconds 50
     }
 } finally {
     # Only the VM returned from this invocation of New-VM can be removed.

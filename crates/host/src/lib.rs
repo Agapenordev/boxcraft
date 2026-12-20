@@ -3,6 +3,8 @@ use serde::Serialize;
 mod console;
 mod devices;
 mod emulation;
+#[cfg(target_os = "windows")]
+mod hyperv;
 mod keys;
 mod live;
 pub use console::{Console, Control, Frame, Notice};
