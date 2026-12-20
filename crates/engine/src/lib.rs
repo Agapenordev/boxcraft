@@ -9,6 +9,7 @@ pub use boxcraft_io::storage::{DiskLease, SnapshotAction};
 pub use boxcraft_model::{Disk, Forward, Transport};
 pub use setup::{SetupPlan, plan_install};
 use std::path::{Path, PathBuf};
+pub use storage::DiskRemoval;
 use thiserror::Error;
 
 pub use boxcraft_host::{
