@@ -123,10 +123,10 @@ mod platform {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod managed;
 
-/// Open the system dialog that turns on the hypervisor. Nothing is enabled without the user.
-pub fn open_hypervisor_setup() -> Result<(), String> {
+/// Open the system tool that fixes the given unavailable reason. Nothing changes without the user.
+pub fn open_hypervisor_setup(reason: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    return platform::open_hypervisor_setup();
+    return platform::open_hypervisor_setup(reason);
     #[cfg(not(target_os = "windows"))]
-    Err("Only Windows has a Hyper-V feature to turn on.".into())
+    Err(format!("Only Windows has Hyper-V setup to open ({reason})"))
 }

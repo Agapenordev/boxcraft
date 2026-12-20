@@ -3,7 +3,11 @@ $ErrorActionPreference = 'Stop'
 # The desktop matches "Hyper-V is not enabled" to offer its setup steps.
 if (-not (Get-Module -ListAvailable Hyper-V)) { throw 'Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart.' }
 Import-Module Hyper-V -ErrorAction Stop
-$null = Get-VMHost -ErrorAction Stop
+try { $null = Get-VMHost -ErrorAction Stop } catch {
+    # A standard (non-elevated) session needs group membership. The desktop matches this text.
+    if ("$_" -match 'required permission') { throw 'Hyper-V needs permission for this account. Add it to the Hyper-V Administrators group, then sign out and back in.' }
+    throw
+}
 if ((Get-Service vmms).Status -ne 'Running') { throw 'Start the Hyper-V management service.' }
 if ($env:BOXCRAFT_ACTION -eq 'probe') { return }
 if ($env:BOXCRAFT_ACTION -notin 'check','live') { throw 'Unknown BoxCraft operation.' }

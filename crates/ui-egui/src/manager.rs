@@ -7,6 +7,7 @@ use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Command {
+    Home,
     New,
     Settings,
     Download,
@@ -156,6 +157,7 @@ impl Desktop {
                 FileDialog::open().title("Inspect a virtual appliance").filter("Virtual appliance", &["ova", "ovf"]),
                 Pick::Appliance,
             ),
+            Command::Home => self.select(None),
             Command::Reload => self.reload(),
             Command::About => self.about = true,
             Command::Remove => self.confirm_remove = true,
@@ -387,6 +389,8 @@ impl Desktop {
                     "Main menu",
                     vec![
                         MenuTitle::new("&File", |ui| {
+                            item(ui, "Get started", Home, available);
+                            ui.separator();
                             item(ui, "Download ISO…", Download, available);
                             item(ui, "Inspect appliance…", Inspect, available);
                             item(ui, "Reload library", Reload, available);
@@ -468,23 +472,56 @@ impl Desktop {
 
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
         ui.add_space(14.);
-        heading(ui, "Create your first virtual machine");
-        caption(ui, "Start with an installer you have, or find an operating system to download.");
+        heading(ui, "Get started with BoxCraft");
+        caption(ui, "Create a machine, download an operating system, or bring a machine from VirtualBox or VMware.");
         ui.add_space(18.);
-        ui.horizontal_wrapped(|ui| {
-            if action(ui, "New machine", "plus", Variant::PRIMARY) {
-                self.execute(Command::New);
-            }
-            if action(ui, "Download ISO", "arrow_line_down", Variant::SECONDARY) {
-                self.execute(Command::Download);
-            }
-        });
-        ui.add_space(18.);
-        ui.separator();
-        ui.add_space(8.);
-        caption(ui, "Already have an OVF or OVA appliance?");
-        if action(ui, "Inspect appliance", "file_text", Variant::GHOST) {
-            self.execute(Command::Inspect);
+        // Open the remote page after the loop: it is not a manager command.
+        let mut remote = false;
+        for (label, icon, variant, command, about) in [
+            (
+                "New machine",
+                "plus",
+                Variant::PRIMARY,
+                Some(Command::New),
+                "Choose the hardware and an installer yourself.",
+            ),
+            (
+                "Download an OS",
+                "arrow_line_down",
+                Variant::SECONDARY,
+                Some(Command::Download),
+                "Pick an installer from the catalog. Pinned images are verified.",
+            ),
+            (
+                "Open appliance",
+                "file_text",
+                Variant::SECONDARY,
+                Some(Command::Inspect),
+                "Preview an OVF or OVA exported from VirtualBox or VMware before importing it.",
+            ),
+            ("Remote host", "network", Variant::SECONDARY, None, "Use BoxCraft on another computer over SSH."),
+        ] {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(190.);
+                    if action(ui, label, icon, variant) {
+                        match command {
+                            Some(command) => self.execute(command),
+                            None => remote = true,
+                        }
+                    }
+                });
+                caption(ui, about);
+            });
+            ui.add_space(6.);
+        }
+        if remote {
+            self.remote.open();
+        }
+        if !self.manager.machines().is_empty() {
+            ui.add_space(12.);
+            ui.separator();
+            caption(ui, "Select a machine in the list to see its details and start it.");
         }
     }
     pub(super) fn details(&mut self, ui: &mut Ui, id: MachineId) {
@@ -933,6 +970,7 @@ impl Desktop {
         if let Some(command) = clicks.into_iter().find_map(|command| match command.id.as_str() {
             "boxcraft.new" if !blocked => Some(New),
             "boxcraft.download" if !blocked => Some(Download),
+            "boxcraft.home" if !blocked => Some(Home),
             "boxcraft.inspect" if !blocked => Some(Inspect),
             "boxcraft.reload" if !blocked => Some(Reload),
             "boxcraft.about" | "boxcraft.help" if !blocked => Some(About),
@@ -959,6 +997,7 @@ fn native_layout(state: ToolbarState) -> craft_menu::Layout {
                 item("boxcraft.new", "New Machine…"),
                 item("boxcraft.download", "Download ISO…"),
                 item("boxcraft.inspect", "Inspect Appliance…"),
+                item("boxcraft.home", "Get Started"),
                 Node::Separator,
                 item("boxcraft.reload", "Reload Library"),
             ],

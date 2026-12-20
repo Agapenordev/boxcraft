@@ -25,14 +25,19 @@ pub fn command(action: &str) -> Result<Command, String> {
     Ok(command)
 }
 
-/// Windows Features needs elevation. Start it through the shell so Windows asks for consent.
+/// Both system tools need elevation. Start them through the shell so Windows asks for consent.
 #[cfg(target_os = "windows")]
-pub fn open_hypervisor_setup() -> Result<(), String> {
-    let status = powershell("Start-Process optionalfeatures")?.status().map_err(|e| e.to_string())?;
+pub fn open_hypervisor_setup(reason: &str) -> Result<(), String> {
+    let script = if reason.contains("Hyper-V Administrators") {
+        "Start-Process lusrmgr.msc -Verb RunAs"
+    } else {
+        "Start-Process optionalfeatures"
+    };
+    let status = powershell(script)?.status().map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {
-        Err("Windows Features did not open. Search for Turn Windows features on or off.".into())
+        Err("The Windows tool did not open. Open it from the Start menu instead.".into())
     }
 }
 

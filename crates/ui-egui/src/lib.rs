@@ -78,6 +78,10 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(ctx: &Context, manager: Manager, installer: Option<PathBuf>) -> Self {
         let selection = manager.machines().first().map(|m| m.id);
+        // shortcut: BoxCraft ships one dark theme, so egui's own panels stay dark on a light
+        // system. Only the visuals change: switching the window theme leaves Windows with a
+        // white title bar and white buttons. Follow the system once a light theme pair exists.
+        ctx.set_visuals_of(egui::Theme::Light, egui::Visuals::dark());
         let app = AppId::parse("boxcraft").expect("valid suite app ID");
         let appearance = SuiteFollow::open(
             ctx,
@@ -273,17 +277,36 @@ impl Desktop {
         if let Some(detail) = &detail {
             caption(ui, detail);
         }
-        if detail.is_some_and(|reason| reason.contains("Hyper-V is not enabled")) {
-            for step in [
-                "1. Open Windows Features and approve the prompt.",
-                "2. Tick Hyper-V, then choose OK.",
-                "3. Restart Windows and reopen BoxCraft.",
-            ] {
+        // The reasons come from crates/host/native/hyper-v.ps1.
+        let setup = detail.as_deref().and_then(|reason| {
+            if reason.contains("Hyper-V is not enabled") {
+                Some((
+                    "Open Windows Features",
+                    [
+                        "1. Open Windows Features and approve the prompt.",
+                        "2. Tick Hyper-V, then choose OK.",
+                        "3. Restart Windows and reopen BoxCraft.",
+                    ],
+                ))
+            } else if reason.contains("Hyper-V Administrators") {
+                Some((
+                    "Users and Groups",
+                    [
+                        "1. Open Users and Groups and approve the prompt.",
+                        "2. In Groups, open Hyper-V Administrators and add your account.",
+                        "3. Sign out of Windows, sign in and reopen BoxCraft.",
+                    ],
+                ))
+            } else {
+                None
+            }
+        });
+        if let Some((button, steps)) = setup {
+            for step in steps {
                 Text::new(step).show(ui);
             }
-            caption(ui, "Hyper-V needs Windows Pro, Enterprise or Education.");
-            if action(ui, "Open Windows Features", "settings", Variant::PRIMARY)
-                && let Err(error) = boxcraft_engine::open_hypervisor_setup()
+            if action(ui, button, "settings", Variant::PRIMARY)
+                && let Err(error) = boxcraft_engine::open_hypervisor_setup(detail.as_deref().unwrap_or_default())
             {
                 self.message = error;
             }
