@@ -1,8 +1,12 @@
 //! Network and hashing work happens outside the frame loop.
 use super::*;
+use boxcraft_engine::Architecture;
 use boxcraft_engine::catalog::{self, IMAGES, Image};
 use boxcraft_engine::osinfo::{self, Reference};
 use craft_behavior::Proposal;
+use craft_ui::contract::{PopupKind, ShowContainer as _, Trigger};
+use craft_ui::display::Divider;
+use craft_ui::menu::{Menu, MenuItem};
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
@@ -13,7 +17,7 @@ use std::sync::{
 #[derive(Default)]
 pub(super) struct Catalog {
     query: String,
-    all: bool,
+    filters: Filters,
     job: Option<Job>,
     error: String,
     osinfo: Vec<Reference>,
@@ -56,10 +60,108 @@ pub(super) enum Event {
     Use { path: PathBuf, pinned: bool },
 }
 
-const WINDOWS_INSTALLERS: &[(&str, &str)] = &[
-    ("Windows 11 (Arm64)", "https://www.microsoft.com/en-us/software-download/windows11arm64"),
-    ("Windows 11 (x86-64)", "https://www.microsoft.com/en-us/software-download/windows11"),
+const WINDOWS_INSTALLERS: &[(&str, Architecture, &str)] = &[
+    ("Windows 11 (Arm64)", Architecture::Aarch64, "https://www.microsoft.com/en-us/software-download/windows11arm64"),
+    ("Windows 11 (x86-64)", Architecture::X86_64, "https://www.microsoft.com/en-us/software-download/windows11"),
 ];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Architectures {
+    #[default]
+    ThisComputer,
+    All,
+    Exact(Architecture),
+}
+
+impl Architectures {
+    const OPTIONS: [Self; 5] = [
+        Self::ThisComputer,
+        Self::All,
+        Self::Exact(Architecture::Aarch64),
+        Self::Exact(Architecture::X86_64),
+        Self::Exact(Architecture::X86),
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ThisComputer => "For this computer",
+            Self::All => "All architectures",
+            Self::Exact(arch) => arch.label(),
+        }
+    }
+
+    fn includes(self, arch: Architecture, host: Architecture, legacy_x86: bool) -> bool {
+        match self {
+            Self::ThisComputer => arch == host || (arch == Architecture::X86 && legacy_x86),
+            Self::All => true,
+            Self::Exact(wanted) => wanted == arch,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Filters {
+    arch: Architectures,
+    popular: bool,
+    downloaded: bool,
+}
+
+impl Filters {
+    fn includes_arch(self, arch: Architecture) -> bool {
+        self.arch.includes(
+            arch,
+            Architecture::Native.resolved(),
+            cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))),
+        )
+    }
+
+    fn includes_microsoft_link(self, arch: Architecture) -> bool {
+        // These leave the app for Microsoft's site and do not suggest host compatibility.
+        !self.downloaded && (self.arch == Architectures::ThisComputer || self.includes_arch(arch))
+    }
+
+    fn includes_source(self, popular: bool, cached: bool) -> bool {
+        (!self.popular || popular) && (!self.downloaded || cached)
+    }
+
+    fn summary(self) -> String {
+        let mut summary = self.arch.label().to_owned();
+        if self.popular {
+            summary.push_str(" · Popular only");
+        }
+        if self.downloaded {
+            summary.push_str(" · Downloaded only");
+        }
+        summary
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let button = Button::new("Filters")
+            .icon(IconId::new("funnel"))
+            .popup(PopupKind::Menu)
+            .variant(Variant::SECONDARY)
+            .show(ui);
+        Menu::new("Installer filters").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Architecture").enabled(false).show(ui);
+            for choice in Architectures::OPTIONS {
+                if MenuItem::new(choice.label()).radio_mark(self.arch == choice).keep_open(true).show(ui).ran {
+                    self.arch = choice;
+                }
+            }
+            Divider::horizontal().show(ui);
+            if MenuItem::new("Popular only").check(self.popular).keep_open(true).show(ui).ran {
+                self.popular = !self.popular;
+            }
+            if MenuItem::new("Downloaded only").check(self.downloaded).keep_open(true).show(ui).ran {
+                self.downloaded = !self.downloaded;
+            }
+            Divider::horizontal().show(ui);
+            if MenuItem::new("Reset filters").enabled(*self != Self::default()).show(ui).ran {
+                *self = Self::default();
+            }
+        });
+    }
+}
 
 impl Catalog {
     fn load_osinfo(&mut self, ctx: Context) {
@@ -73,13 +175,6 @@ impl Catalog {
             let _ = tx.send(osinfo::bundled());
             ctx.request_repaint();
         });
-    }
-
-    fn available(&self, arch: boxcraft_engine::Architecture) -> bool {
-        self.all
-            || arch == boxcraft_engine::Architecture::Native.resolved()
-            || (arch == boxcraft_engine::Architecture::X86
-                && cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))))
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, dir: PathBuf) -> Option<Event> {
@@ -188,18 +283,19 @@ impl Catalog {
                     self.error.clear();
                     return true;
                 }
-                if Button::new(if self.all { "All architectures" } else { "For this computer" })
-                    .variant(Variant::SECONDARY)
-                    .show(ui)
-                    .clicked()
-                {
-                    self.all = !self.all;
+                let previous = self.filters;
+                self.filters.show(ui);
+                if previous != self.filters {
+                    self.osinfo_page = 0;
                 }
                 ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
-                    TextField::search("Find an OS", Bind::bound(&mut self.query))
+                    let search = TextField::search("Find an OS", Bind::bound(&mut self.query))
                         .placeholder("Search images")
                         .sizing(Sizing::Fill)
                         .show(ui);
+                    if search.response.changed() {
+                        self.osinfo_page = 0;
+                    }
                 });
                 false
             })
@@ -207,6 +303,7 @@ impl Catalog {
         {
             return Some(Event::Close);
         }
+        caption(ui, &self.filters.summary());
         if !self.error.is_empty() {
             Text::new(self.error.clone()).show(ui);
         }
@@ -229,7 +326,7 @@ impl Catalog {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if !self.osinfo_status.is_empty() {
+        if self.filters.includes_source(false, false) && !self.osinfo_status.is_empty() {
             caption(ui, &self.osinfo_status);
         }
         let query = self.query.to_lowercase();
@@ -239,25 +336,32 @@ impl Catalog {
                 .iter()
                 .filter(|image| {
                     image_section(image.id) == section
-                        && self.available(image.arch)
+                        && self
+                            .filters
+                            .includes_source(section == "Popular installers", self.cache.contains_key(image.id))
+                        && self.filters.includes_arch(image.arch)
                         && image.name.to_lowercase().contains(&query)
                 })
                 .map(Installer::Pinned)
                 .collect();
-            if section == "Popular installers" {
+            if section == "Popular installers" && !self.filters.downloaded {
                 rows.extend(
                     catalog::ROLLING_INSTALLERS
                         .iter()
-                        .filter(|(name, arch, _)| self.available(*arch) && name.to_lowercase().contains(&query))
+                        .filter(|(name, arch, _)| {
+                            self.filters.includes_arch(*arch) && name.to_lowercase().contains(&query)
+                        })
                         .copied()
                         .map(|(name, arch, url)| Installer::Rolling { name, arch, url }),
                 );
                 rows.extend(
                     WINDOWS_INSTALLERS
                         .iter()
-                        .filter(|(name, _)| name.to_lowercase().contains(&query))
+                        .filter(|(name, arch, _)| {
+                            self.filters.includes_microsoft_link(*arch) && name.to_lowercase().contains(&query)
+                        })
                         .copied()
-                        .map(|(name, url)| Installer::Windows { name, url }),
+                        .map(|(name, _, url)| Installer::Windows { name, url }),
                 );
             }
             if rows.is_empty() {
@@ -304,13 +408,13 @@ impl Catalog {
                 return None;
             }
         }
-        if !self.osinfo.is_empty() {
+        if self.filters.includes_source(false, false) && !self.osinfo.is_empty() {
             const PAGE: usize = 40;
             let matching: Vec<_> = self
                 .osinfo
                 .iter()
                 .filter(|entry| {
-                    self.available(entry.arch)
+                    self.filters.includes_arch(entry.arch)
                         && !entry.name.to_ascii_lowercase().contains("windows 11")
                         && catalog::iso_filename(&entry.url).is_ok()
                         && entry.name.to_lowercase().contains(&query)
@@ -496,5 +600,48 @@ mod layout_tests {
         assert_eq!(catalog_layout(1050.), (920., 1));
         assert_eq!(catalog_layout(1120.), (1120., 2));
         assert_eq!(catalog_layout(2400.), (1360., 2));
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn architecture_options_preserve_the_host_default_and_support_explicit_choices() {
+        use Architecture::*;
+        assert!(Architectures::ThisComputer.includes(Aarch64, Aarch64, false));
+        assert!(!Architectures::ThisComputer.includes(X86_64, Aarch64, false));
+        assert!(Architectures::ThisComputer.includes(X86, X86_64, true));
+        assert!(!Architectures::ThisComputer.includes(X86, X86_64, false));
+        for arch in [Aarch64, X86_64, X86] {
+            assert!(Architectures::All.includes(arch, Aarch64, false));
+            for candidate in [Aarch64, X86_64, X86] {
+                assert_eq!(Architectures::Exact(arch).includes(candidate, Aarch64, false), arch == candidate);
+            }
+        }
+    }
+
+    #[test]
+    fn microsoft_links_obey_explicit_architectures_but_remain_visible_by_default() {
+        let filters = Filters::default();
+        assert!(filters.includes_microsoft_link(Architecture::Aarch64));
+        assert!(filters.includes_microsoft_link(Architecture::X86_64));
+        let filters = Filters { arch: Architectures::Exact(Architecture::Aarch64), ..filters };
+        assert!(filters.includes_microsoft_link(Architecture::Aarch64));
+        assert!(!filters.includes_microsoft_link(Architecture::X86_64));
+        assert!(!Filters { downloaded: true, ..filters }.includes_microsoft_link(Architecture::Aarch64));
+    }
+
+    #[test]
+    fn downloaded_and_popular_filters_compose_and_exclude_unverified_candidates() {
+        let filters = Filters { downloaded: true, ..Filters::default() };
+        assert!(filters.includes_source(false, true));
+        assert!(!filters.includes_source(true, false));
+        let filters = Filters { popular: true, ..filters };
+        assert!(filters.includes_source(true, true));
+        assert!(!filters.includes_source(false, true));
+        assert!(!filters.includes_source(true, false));
+        assert_eq!(filters.summary(), "For this computer · Popular only · Downloaded only");
     }
 }
