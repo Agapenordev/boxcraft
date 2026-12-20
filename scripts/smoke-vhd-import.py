@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vhd-import-") as tmp:
             check=True,
         )
     original = fixed.read_bytes()
-    result = json.loads(subprocess.check_output([*base, fixed, *flags]))
+    result = json.loads(subprocess.check_output([*base, fixed, *flags, "--name", "Fixed guest"]))
     assert result["machine"]["config"]["network"] == "disconnected"
     machines = root / "library.json.machines"
     converted = machines / result["id"] / "disk.qcow2"
@@ -38,8 +38,13 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vhd-import-") as tmp:
     bad_size.write_bytes(original[:-512] + footer)
     broken = root / "corrupt.vhd"
     broken.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
-    for source in (dynamic, bad_size, broken):
-        assert subprocess.run([*base, source, *flags], capture_output=True).returncode != 0
+    for source, expected in (
+        (dynamic, b"Dynamically allocated VHD import is not supported yet"),
+        (bad_size, b"Malformed or unsupported fixed VHD disk"),
+        (broken, b"Malformed or unsupported fixed VHD disk"),
+    ):
+        failure = subprocess.run([*base, source, *flags, "--name", source.stem], capture_output=True)
+        assert failure.returncode != 0 and expected in failure.stderr, failure.stderr
         assert library.read_bytes() == before_failure
         assert sorted(machines.iterdir()) == before_dirs
 print("Fixed VHD copied without booting or changing the input")
