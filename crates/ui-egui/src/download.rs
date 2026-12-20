@@ -304,6 +304,7 @@ impl Catalog {
                 .iter()
                 .filter(|entry| {
                     self.available(entry.arch)
+                        && !entry.name.to_ascii_lowercase().contains("windows 11")
                         && catalog::iso_filename(&entry.url).is_ok()
                         && entry.name.to_lowercase().contains(&query)
                         && !IMAGES.iter().any(|image| {
