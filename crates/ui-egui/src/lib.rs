@@ -17,11 +17,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use boxcraft_engine::{
-    Appliance, Definition, Host, MachineId, Manager, Status, check_vm_creation, inspect, plan_install,
-};
+use boxcraft_engine::{Appliance, Definition, Host, MachineId, Manager, Status, inspect, plan_install};
 use craft_behavior::IconId;
 use craft_dialogs::{Answer, Dialogs, FileDialog, Wake};
+use craft_theme::variant::Tone;
 use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair, TypeRole, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
@@ -220,21 +219,34 @@ impl Desktop {
         }
     }
 
-    fn host_info(&mut self, ui: &mut Ui) {
+    fn host_info(&self, ui: &mut Ui) {
         section(ui, "This computer");
-        Text::new(format!("{}  ·  {}", self.host.os, self.host.arch)).show(ui);
-        match &self.host.status {
-            Status::Available { .. } | Status::NativeReady => {
-                caption(ui, &format!("{} available", self.host.backend));
-                if action(ui, "Check virtualization", "check", Variant::SECONDARY) {
-                    self.message =
-                        check_vm_creation().err().unwrap_or_else(|| "Created and released an empty VM.".into());
-                }
-            }
-            Status::Unavailable { reason } => caption(ui, reason),
-            Status::Planned => caption(ui, &format!("{} support is planned.", self.host.backend)),
-            Status::Unsupported => caption(ui, "No supported backend"),
-        }
+        let platform = match self.host.os {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            os => os,
+        };
+        ui.horizontal(|ui| {
+            crate::guest_icons::show(ui, platform, platform);
+            Text::new(format!("{platform}  ·  {}", self.host.arch)).show(ui);
+        });
+        let (available, detail) = match &self.host.status {
+            Status::Available { .. } | Status::NativeReady => (true, self.host.backend.to_owned()),
+            Status::Unavailable { reason } => (false, reason.clone()),
+            Status::Planned => (false, format!("{} support is planned.", self.host.backend)),
+            Status::Unsupported => (false, "No supported backend".to_owned()),
+        };
+        ui.horizontal(|ui| {
+            let (icon, tone, label) = if available {
+                ("check", Tone::Good, "Virtualization available")
+            } else {
+                ("x_circle", Tone::Bad, "Virtualization unavailable")
+            };
+            Icon::new(IconId::new(icon).into()).tone(tone).show(ui);
+            Text::new(label).show(ui);
+        });
+        caption(ui, &detail);
     }
 
     fn choose_iso(&mut self, machine: Option<MachineId>) {
@@ -445,7 +457,9 @@ impl ShellApp for Desktop {
             running.show(ui, self.manager.path().with_file_name("Screenshots"), view);
             return;
         }
-        Panel::top("toolbar").resizable(false).show(ui, |ui| self.toolbar(ui));
+        let mut toolbar_frame = egui::Frame::side_top_panel(ui.style());
+        toolbar_frame.inner_margin.top = 0;
+        Panel::top("toolbar").resizable(false).frame(toolbar_frame).show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status").resizable(false).show(ui, |ui| {
             ui.add_space(4.);
             if self.message.is_empty() {
