@@ -56,7 +56,10 @@ pub(super) enum Event {
     Use { path: PathBuf, pinned: bool },
 }
 
-const WINDOWS_URL: &str = "https://www.microsoft.com/en-us/software-download/windows11";
+const WINDOWS_INSTALLERS: &[(&str, &str)] = &[
+    ("Windows 11 (Arm64)", "https://www.microsoft.com/en-us/software-download/windows11arm64"),
+    ("Windows 11 (x86-64)", "https://www.microsoft.com/en-us/software-download/windows11"),
+];
 
 impl Catalog {
     fn load_osinfo(&mut self, ctx: Context) {
@@ -249,9 +252,13 @@ impl Catalog {
                         .copied()
                         .map(|(name, arch, url)| Installer::Rolling { name, arch, url }),
                 );
-                if "windows 11".contains(&query) {
-                    rows.push(Installer::Windows);
-                }
+                rows.extend(
+                    WINDOWS_INSTALLERS
+                        .iter()
+                        .filter(|(name, _)| name.to_lowercase().contains(&query))
+                        .copied()
+                        .map(|(name, url)| Installer::Windows { name, url }),
+                );
             }
             if rows.is_empty() {
                 continue;
@@ -284,10 +291,10 @@ impl Catalog {
                         picked = Some(Transfer::Direct { name: name.to_owned(), url: url.to_owned() });
                     }
                 }
-                Installer::Windows => {
-                    installer_row(ui, "Windows", "Windows 11", "Microsoft download page   ·   x86-64", |ui| {
+                Installer::Windows { name, url } => {
+                    installer_row(ui, "Windows", name, "Microsoft download page", |ui| {
                         if iso_action(ui, false, false) {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(WINDOWS_URL));
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                         }
                     });
                 }
@@ -385,7 +392,7 @@ impl Catalog {
 enum Installer {
     Pinned(&'static Image),
     Rolling { name: &'static str, arch: boxcraft_engine::Architecture, url: &'static str },
-    Windows,
+    Windows { name: &'static str, url: &'static str },
 }
 
 enum Transfer {

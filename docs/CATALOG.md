@@ -1,6 +1,6 @@
 # Installer catalog
 
-**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. The Windows 11 row opens Microsoft’s download page; other displayed installers download inside BoxCraft. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
+**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. The Windows 11 Arm64 and x86-64 rows open their respective Microsoft download pages; other displayed installers download inside BoxCraft. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
 
 ![The ISO browser filtered to x86 images on a Linux PC. Previously downloaded files have a Verify action.](catalog.png)
 
@@ -41,7 +41,7 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | FreeBSD 15.2 and 15.1 | [Release ISO checksums](https://download.freebsd.org/releases/ISO-IMAGES/) for x86-64 or Arm64 |
 | OpenBSD 8.0 | Full installation ISO for [x86-64](https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/SHA256) or [Arm64](https://cdn.openbsd.org/pub/OpenBSD/8.0/arm64/SHA256); each keeps a distinct local filename |
 
-Entries with only a web page or sign-in route are omitted. Windows 11 is the lone exception: its link opens Microsoft’s x86-64 download page. Use **New → Choose ISO** after saving it.
+Entries with only a web page or sign-in route are omitted. Windows 11 is the lone exception: its two rows open Microsoft’s architecture-specific download pages. Use **New → Choose ISO** after saving it.
 
 ## Browse the broader osinfo catalog
 
