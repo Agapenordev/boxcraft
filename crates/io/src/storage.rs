@@ -4,6 +4,9 @@ use super::Error;
 use boxcraft_model::{Disk, Library, Machine, MachineId};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod vdi;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotAction {
     Create,
@@ -33,6 +36,12 @@ impl DiskLease {
             ));
         }
         Ok(self.snapshots.clone())
+    }
+
+    /// Export only the currently visible disk sectors, not its snapshot tree.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn export_vdi(&self, destination: &Path) -> Result<PathBuf, Error> {
+        vdi::export(self, destination)
     }
 
     pub fn snapshot(self, name: &str, action: SnapshotAction) -> Result<(), Error> {
@@ -155,7 +164,7 @@ mod platform {
         Ok(dir)
     }
 
-    fn private_file(path: &Path) -> Result<File, Error> {
+    pub(super) fn private_file(path: &Path) -> Result<File, Error> {
         let md = fs::symlink_metadata(path)?;
         if !md.is_file() || md.nlink() != 1 || md.uid() != rustix::process::geteuid().as_raw() {
             return Err(Error::Disk(format!("Expected a private regular file at {}", path.display())));
@@ -185,7 +194,7 @@ mod platform {
         })
     }
 
-    fn recheck(lease: &DiskLease) -> Result<(), Error> {
+    pub(super) fn recheck(lease: &DiskLease) -> Result<(), Error> {
         if lease.spec_stamp != stamp(&private_file(&lease.dir.join(SPEC))?)?
             || lease.image != lease.dir.join(IMAGE)
             || inspect(&lease.image, &lease.disk)? != lease.snapshots
@@ -196,11 +205,11 @@ mod platform {
         Ok(())
     }
 
-    fn command(args: &[&str], image: &Path) -> Result<Vec<u8>, Error> {
+    pub(super) fn command(args: &[&str], image: &Path) -> Result<Vec<u8>, Error> {
         run(Command::new("qemu-img").args(args).arg(image))
     }
 
-    fn run(cmd: &mut Command) -> Result<Vec<u8>, Error> {
+    pub(super) fn run(cmd: &mut Command) -> Result<Vec<u8>, Error> {
         let out = cmd.stdin(Stdio::null()).output().map_err(|e| Error::Disk(format!("Cannot start qemu-img ({e})")))?;
         if !out.status.success() {
             let detail = String::from_utf8_lossy(&out.stderr);
@@ -253,7 +262,7 @@ mod platform {
         Ok(snapshots)
     }
 
-    fn free_space(root: &Path, required: u64) -> Result<(), Error> {
+    pub(super) fn free_space(root: &Path, required: u64) -> Result<(), Error> {
         let stat = statvfs(root).map_err(std::io::Error::from)?;
         if stat.f_bavail.saturating_mul(stat.f_frsize) < required {
             return Err(Error::Disk(format!(

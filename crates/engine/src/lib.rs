@@ -1,4 +1,5 @@
 //! Shared operations for interactive and headless clients.
+mod export;
 mod network;
 mod persistent;
 mod setup;
