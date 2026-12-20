@@ -47,6 +47,11 @@ impl DiskLease {
         disk_export::export(self, destination)
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn export_appliance(&self, config: &boxcraft_model::Definition, destination: &Path) -> Result<PathBuf, Error> {
+        disk_export::export_appliance(self, config, destination)
+    }
+
     pub fn snapshot(self, name: &str, action: SnapshotAction) -> Result<(), Error> {
         platform::snapshot(&self, name, action)
     }

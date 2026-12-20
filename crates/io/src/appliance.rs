@@ -14,6 +14,9 @@ pub(crate) mod vhd;
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod vmdk;
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod export;
+
 const MAX_DESCRIPTOR: usize = 4 * 1024 * 1024;
 const OVF: Canonical<'static> = Canonical::new(&[
     ("ovf", "http://schemas.dmtf.org/ovf/envelope/1"),

@@ -44,5 +44,7 @@ jobs:
         run: python3 scripts/smoke-vmdk-import.py target/debug/boxcraft-cli
       - name: Compare VDI, VHD and VMDK disk exports
         run: python3 scripts/smoke-disk-export.py target/debug/boxcraft-cli
+      - name: Round-trip a cold OVA export and check its sectors
+        run: python3 scripts/smoke-ova-export.py target/debug/boxcraft-cli
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
