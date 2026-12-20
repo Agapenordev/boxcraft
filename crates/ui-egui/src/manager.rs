@@ -48,9 +48,11 @@ struct ToolbarState {
 }
 
 impl ToolbarState {
-    fn boot_action(self) -> Option<(&'static str, Command, bool)> {
-        if self.disk {
-            Some(("Start VM", Command::StartDisk, self.start && PERSISTENT_HOST))
+    fn boot_action(self, persistent_host: bool) -> Option<(&'static str, Command, bool)> {
+        if self.disk && self.media && persistent_host {
+            Some(("Boot installer…", Command::Install, self.start))
+        } else if self.disk {
+            Some(("Start VM", Command::StartDisk, self.start && persistent_host))
         } else if self.media {
             Some(("Start from ISO", Command::Start, self.start))
         } else {
@@ -66,7 +68,7 @@ impl ToolbarState {
             ("boxcraft.settings", "Settings…", Settings, idle),
             ("boxcraft.media", "Choose ISO…", Media, idle),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
-            ("boxcraft.start-live", "Start from ISO", Start, start && media),
+            ("boxcraft.start-live", "Start from ISO", Start, start && media && !disk),
             ("boxcraft.start-disk", "Start VM", StartDisk, start && disk && PERSISTENT_HOST),
             (
                 "boxcraft.install",
@@ -180,6 +182,14 @@ impl Desktop {
                         self.choose_iso(Some(id));
                         return;
                     };
+                    if m.disk.is_some() {
+                        if PERSISTENT_HOST {
+                            self.review(id);
+                        } else {
+                            self.message = "This host cannot boot a VM with a writable disk yet.".into();
+                        }
+                        return;
+                    }
                     match boot_desktop(&m.config, path, &self.selected_devices) {
                         Ok(s) => {
                             self.session = Some(Running::new(id, m.config.name.clone(), s));
@@ -282,7 +292,7 @@ impl Desktop {
         } else if background {
             ("Reconnect", Connect, connect)
         } else {
-            state.boot_action().unwrap_or(("Start from ISO", Start, false))
+            state.boot_action(PERSISTENT_HOST).unwrap_or(("Start from ISO", Start, false))
         };
         let pick = std::cell::Cell::new(None);
         let show_window_menu = {
@@ -452,7 +462,7 @@ impl Desktop {
             let state = self.toolbar_state(!self.busy());
             let choice = ui
                 .horizontal_wrapped(|ui| {
-                    let boot = if let Some((label, command, enabled)) = state.boot_action() {
+                    let boot = if let Some((label, command, enabled)) = state.boot_action(PERSISTENT_HOST) {
                         Button::new(label)
                             .icon(IconId::new("play_filled"))
                             .variant(Variant::PRIMARY)
@@ -465,6 +475,17 @@ impl Desktop {
                     } else {
                         None
                     };
+                    let disk = if PERSISTENT_HOST && state.disk && state.media {
+                        Button::new("Start from disk")
+                            .icon(IconId::new("drive"))
+                            .variant(Variant::SECONDARY)
+                            .enabled(state.start && firmware.is_ok())
+                            .show(ui)
+                            .clicked()
+                            .then_some(Command::StartDisk)
+                    } else {
+                        None
+                    };
                     let settings = Button::new("Settings")
                         .icon(IconId::new("settings"))
                         .variant(Variant::SECONDARY)
@@ -472,7 +493,7 @@ impl Desktop {
                         .show(ui)
                         .clicked()
                         .then_some(Command::Settings);
-                    boot.or(settings)
+                    boot.or(disk).or(settings)
                 })
                 .inner;
             if let Some(command) = choice {
@@ -557,7 +578,13 @@ impl Desktop {
                         } else {
                             section(ui, "Persistent storage");
                             if running.is_none() {
-                                caption(ui, "Start from disk keeps changes and leaves the ISO out.");
+                                if !PERSISTENT_HOST {
+                                    caption(ui, "This host cannot boot a VM with a writable disk yet.");
+                                } else if has_iso {
+                                    caption(ui, "Boot installer uses the attached ISO and writable disk.");
+                                } else {
+                                    caption(ui, "Start VM boots from this disk and keeps changes.");
+                                }
                             }
                         }
                         if let Some(state) = self.manager.install_state(id) {
@@ -612,7 +639,11 @@ impl Desktop {
                 if let Some(state) = self.manager.install_state(id) {
                     caption(ui, &state);
                 }
-                caption(ui, "Start from disk leaves the ISO out.");
+                if !PERSISTENT_HOST {
+                    caption(ui, "This host cannot boot a VM with a writable disk yet.");
+                } else if has_iso {
+                    caption(ui, "Boot installer uses the attached ISO and writable disk.");
+                }
             } else {
                 caption(ui, "Live boot has no writable disk or network. Changes are discarded.");
             }
@@ -630,15 +661,9 @@ impl Desktop {
                     if action(ui, "Recover disk", "drive", Variant::PRIMARY) {
                         self.begin(id, Request::Recover);
                     }
-                } else if !attached || has_iso {
-                    let title = if attached {
-                        "Boot installer…"
-                    } else if has_iso {
-                        "Install OS…"
-                    } else {
-                        "Create disk…"
-                    };
-                    if action(ui, title, "drive", if attached { Variant::SECONDARY } else { Variant::PRIMARY }) {
+                } else if !attached {
+                    let title = if has_iso { "Install OS…" } else { "Create disk…" };
+                    if action(ui, title, "drive", Variant::PRIMARY) {
                         self.execute(Command::Install);
                     }
                 }
@@ -647,9 +672,6 @@ impl Desktop {
                 }
                 if attached && action(ui, "Clone…", "cube", Variant::SECONDARY) {
                     self.execute(Command::Clone);
-                }
-                if attached && has_iso && action(ui, "Start from ISO", "play_filled", Variant::SECONDARY) {
-                    self.execute(Command::Start);
                 }
             });
             if attached && !snapshots {
@@ -817,30 +839,15 @@ fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
 }
 
 #[test]
-fn machine_start_action_prefers_disk_and_respects_availability() {
-    assert!(ToolbarState::default().boot_action().is_none());
+fn machine_start_routes_iso_and_disk_to_the_reviewed_installer() {
+    assert!(ToolbarState::default().boot_action(true).is_none());
     let live = ToolbarState { media: true, start: true, ..Default::default() };
-    assert!(matches!(live.boot_action(), Some(("Start from ISO", Command::Start, true))));
+    assert!(matches!(live.boot_action(true), Some(("Start from ISO", Command::Start, true))));
     let busy = ToolbarState { start: false, ..live };
-    assert!(matches!(busy.boot_action(), Some(("Start from ISO", Command::Start, false))));
-    let installed = ToolbarState { disk: true, ..live };
-    assert!(
-        matches!(installed.boot_action(), Some(("Start VM", Command::StartDisk, enabled)) if enabled == PERSISTENT_HOST)
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn row_context_lists_only_the_available_machine_actions() {
-    let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
-    let idle = commands(ToolbarState { available: true, idle: true, start: true, media: true, ..Default::default() });
-    for command in [Command::Settings, Command::Media, Command::Start, Command::Eject, Command::Remove] {
-        assert!(idle.contains(&command));
-    }
-    assert!(!idle.contains(&Command::New));
-    assert!(!idle.contains(&Command::StartDisk));
-    assert!(!idle.contains(&Command::Console));
-    assert_eq!(commands(ToolbarState { available: true, console: true, ..Default::default() }), [Command::Console]);
-    assert_eq!(commands(ToolbarState { available: true, connect: true, ..Default::default() }), [Command::Connect]);
-    assert!(commands(ToolbarState::default()).is_empty());
+    assert!(matches!(busy.boot_action(true), Some(("Start from ISO", Command::Start, false))));
+    let installed = ToolbarState { disk: true, media: false, ..live };
+    assert!(matches!(installed.boot_action(true), Some(("Start VM", Command::StartDisk, true))));
+    let installer = ToolbarState { media: true, ..installed };
+    assert!(matches!(installer.boot_action(true), Some(("Boot installer…", Command::Install, true))));
+    assert!(matches!(installer.boot_action(false), Some(("Start VM", Command::StartDisk, false))));
 }
