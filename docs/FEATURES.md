@@ -15,7 +15,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | HOST01 | V W1 | Open and query KVM on Linux x86-64 or arm64. Missing access gives an explanation while the library remains usable. | M0 | Working |
 | HOST02 | Craft | Explicitly create and release an empty KVM VM with no vCPU or disk. Propagate failures to the caller. | M0 | Working |
 | HOST03 | V W5 25 | Hyper-V management, Gen 1 BIOS, Gen 2 EFI and VMConnect adapter added. Validate on Windows. WHP and VBS coexistence pending. | M2 | Partial |
-| HOST04 | V | Apple Virtualization.framework helper for native EFI Linux, attached read-only via virtual USB. Verify entitlement and boot on Mac. Lower-level Hypervisor.framework pending. | M2 | Partial |
+| HOST04 | V | Apple silicon boots an Arm64 EFI guest in a native console, with optional read-only ISO, writable disk and NAT. Guest data survived restart without the ISO in an Alpine test. Full installer and other guest validation remain. | M2 | Partial |
 | HOST05 | Craft | FreeBSD bhyve provider. Report missing host support independently of inventory availability. | M4 | Planned |
 | HOST06 | V W1 25 26a 26b | Versioned CPU, host and guest support tables. Exercise Intel hybrid CPUs, AMD, Arm, Windows 11 through 26H2, Linux including Fedora 45, BSD and nested ESX. | M2 | Planned |
 | HOST07 | V W2 26a | 64-bit builds, interactive and unattended install, component choice, repair, upgrade, rollback and uninstall. Preserve user VMs after removal. | M2 | Planned |
@@ -68,7 +68,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | DISK04 | V W6 W7 W12 | Expand, compact, trim, zero, defragment, check, repair a copy and reclaim host space. Keep the source after interrupted maintenance. | M3 | Planned |
 | DISK05 | V W7 W12 | Fixed QEMU disk and optical slots on the PC or Q35 machine. Add controller selection, IDE, SATA, SCSI variants, SAS, NVMe, virtio, editable bus addresses, cache and I/O limits. Detect duplicate slots and honor flush. | M2 | Partial |
 | DISK06 | V W7 | Read-only mounts, disk mapping, iSCSI, immutable, multiattach, shareable and write-through modes. Reject conflicting writers. | M3 | Planned |
-| DISK07 | Craft | Allocate one private sparse QCOW2 image per machine. Never replace an existing directory. Recover a completed allocation after a failed inventory commit and reject mismatched metadata. | M1 | Working |
+| DISK07 | Craft | Allocate one private sparse QCOW2 image on Linux or sparse raw image on Apple silicon. Never replace an existing directory. Recover a completed allocation after a failed inventory commit and reject mismatched metadata. | M1 | Working |
 | DEV01 | V W1 W7 W12 | SMP topology, cores and sockets, CPU profiles, feature masks, limits, nested virtualization, PMU, IOMMU and paravirtual interfaces. Verify guest-visible topology. | M2 | Planned |
 | DEV02 | V W7 W12 | RAM allocation, hot-add, ballooning, shared pages and NUMA. Exercise pressure and verify requested versus committed RAM. | M3 | Planned |
 | DEV03 | V W3 W11 | Legacy PC BIOS for 32-bit x86 and DOS, BIOS or UEFI for x86-64 on Linux. Verify private persistent UEFI variables. Add chipset, boot order, APIC, RTC, watchdog and NVRAM options. | M1 | Partial |

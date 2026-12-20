@@ -45,9 +45,9 @@ Only the guest display goes into the PNG. Click either image for the original re
 ## What runs today
 
 - **Linux x86-64** runs KVM guests through QEMU. We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell.
-- **Managed disks** use sparse QCOW2 files. Take an offline BIOS snapshot, restore a clean system or make an independent full clone. Disk guests can use NAT with loopback-only TCP and UDP forwarding. Several guests can run in the background. One console is interactive per window.
+- **Managed disks** keep changes between boots. On Linux x86-64, BoxCraft uses sparse QCOW2, supports offline BIOS snapshots and cloning, and can forward ports for NAT guests. On Apple silicon, BoxCraft uses a private sparse disk with a native console and optional NAT.
 - **Shared library** in the Craft desktop and CLI. Create, search and edit machines, inspect OVF and descriptor-first OVA metadata or automate a lab over [MCP](docs/MCP.md). Inventory is also available over read-only JSON-RPC.
-- **Experimental hosts and hardware** include Hyper-V and Apple Virtualization.framework live boot adapters with native console windows. Both still need testing on those hosts. Linux USB and spare VFIO GPU assignment need physical hardware tests. See [host setup](docs/HOSTS.md).
+- **Host support** includes persistent Linux x86-64 and Apple silicon guests. Windows Hyper-V live boot remains experimental. Linux USB and spare VFIO GPU assignment need physical hardware tests. See [host setup](docs/HOSTS.md).
 
 The [product spec](docs/SPEC.md), [feature matrix](docs/FEATURES.md), [hands-on reference audit](docs/REFERENCE-AUDIT.md) and [roadmap](ROADMAP.md) track the full scope and what remains.
 
