@@ -30,7 +30,7 @@ See [guided setup](docs/GUIDED-SETUP.md) for requirements and [storage and netwo
 
 **Click inside the guest to type. Press Ctrl+Alt to get back out.** The toolbar stays within reach. Pause and resume, send Ctrl+Alt+Del, save a full-resolution PNG or request a shutdown. Reset and power-off ask for confirmation. Open **Keys** to send shortcuts the host would intercept. Choose **View** to fit the window or pan at actual size. With input released, F11 toggles full screen.
 
-**Manager** leaves your guest running and shows a live preview. Choose **Show console** to return. With a disk guest you can also choose **Keep running** when closing the app, then **Reconnect** after reopening it. See the [console guide](docs/CONSOLE.md).
+**Manager** leaves your guest running and shows a live preview. Choose **Show console** to return. With a disk guest you can also choose **Keep running** when closing the app, then **Reconnect** after reopening it, or pause, shut down or power off the background guest from the manager. See the [console guide](docs/CONSOLE.md).
 
 ![FreeDOS 1.4 LiveCD running in BoxCraft on the legacy x86 BIOS profile](docs/guest-freedos.png)
 

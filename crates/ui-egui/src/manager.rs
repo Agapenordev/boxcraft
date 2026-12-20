@@ -25,6 +25,24 @@ enum Command {
     Eject,
     Media,
     Console,
+    /// Pause, or resume when the selected background guest is paused.
+    Pause,
+    Shutdown,
+    Reset,
+    PowerOff,
+}
+
+impl Command {
+    /// Ctrl plus this key, as in the VirtualBox manager.
+    fn shortcut(self) -> Option<(egui::Key, &'static str)> {
+        match self {
+            Self::New => Some((egui::Key::N, "Ctrl+N")),
+            Self::Settings => Some((egui::Key::S, "Ctrl+S")),
+            Self::Download => Some((egui::Key::D, "Ctrl+D")),
+            Self::Inspect => Some((egui::Key::I, "Ctrl+I")),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct MachineMenuRequest {
@@ -45,6 +63,7 @@ struct ToolbarState {
     manage: bool,
     snapshots: bool,
     connect: bool,
+    paused: bool,
 }
 
 impl ToolbarState {
@@ -60,9 +79,9 @@ impl ToolbarState {
         }
     }
 
-    fn machine_items(self) -> [(&'static str, &'static str, Command, bool); 13] {
+    fn machine_items(self) -> [(&'static str, &'static str, Command, bool); 17] {
         use Command::*;
-        let Self { available, idle, disk, media, console, start, manage, snapshots, connect, .. } = self;
+        let Self { available, idle, disk, media, console, start, manage, snapshots, connect, paused, .. } = self;
         [
             ("boxcraft.new", "New…", New, available),
             ("boxcraft.settings", "Settings…", Settings, idle),
@@ -86,6 +105,11 @@ impl ToolbarState {
             ("boxcraft.clone", "Clone…", Clone, manage && disk && PERSISTENT_HOST),
             ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
             ("boxcraft.connect", "Reconnect", Connect, connect),
+            ("boxcraft.pause", if paused { "Resume" } else { "Pause" }, Pause, connect),
+            // A paused guest cannot answer the ACPI button.
+            ("boxcraft.shutdown", "Shut down", Shutdown, connect && !paused),
+            ("boxcraft.reset", "Reset…", Reset, connect),
+            ("boxcraft.power-off", "Power off…", PowerOff, connect),
             ("boxcraft.console", "Show console", Console, console),
             ("boxcraft.remove", "Remove…", Remove, idle),
         ]
@@ -109,6 +133,7 @@ impl Desktop {
         self.preview = None;
         self.confirm_remove = false;
         self.confirm_disk_trash = None;
+        self.confirm_power = None;
         self.message.clear();
         match cmd {
             Command::New => self.editor = Some(Editor::new(None, Definition::default())),
@@ -135,6 +160,17 @@ impl Desktop {
                 }
             }
             Command::Media => self.choose_iso(selected),
+            Command::Pause | Command::Shutdown => {
+                let Some(id) = selected else { return };
+                let action = match cmd {
+                    Command::Shutdown => Control::Shutdown,
+                    _ if self.meter.paused() => Control::Resume,
+                    _ => Control::Pause,
+                };
+                self.begin(id, Request::Power(action));
+            }
+            Command::Reset => self.confirm_power = Some(Control::Reset),
+            Command::PowerOff => self.confirm_power = Some(Control::PowerOff),
             Command::Forwarding => {
                 if let Some(id) = selected
                     && let Ok(m) = self.manager.get(id)
@@ -236,6 +272,7 @@ impl Desktop {
             start,
             manage,
             connect,
+            paused: connect && selection == self.selection && self.meter.paused(),
             snapshots: PERSISTENT_HOST && machine.is_some_and(snapshots_supported),
         }
     }
@@ -310,7 +347,11 @@ impl Desktop {
         };
         if show_window_menu {
             let item = |ui: &mut Ui, label: &'static str, cmd: Command, enabled: bool| {
-                if MenuItem::new(label).enabled(enabled).show(ui).ran {
+                let mut item = MenuItem::new(label).enabled(enabled);
+                if let Some((_, chord)) = cmd.shortcut() {
+                    item = item.shortcut(chord);
+                }
+                if item.show(ui).ran {
                     pick.set(Some(cmd))
                 }
             };
@@ -370,7 +411,12 @@ impl Desktop {
                 } else {
                     button.show(ui).clicked()
                 };
-                if clicked {
+                let pressed = enabled
+                    && !craft_ui::menu::bar::is_open(ui.ctx())
+                    && cmd
+                        .shortcut()
+                        .is_some_and(|(key, _)| ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, key)));
+                if clicked || pressed {
                     pick.set(Some(cmd))
                 }
             }
@@ -416,12 +462,16 @@ impl Desktop {
         let attached = m.disk.is_some();
         let snapshots = snapshots_supported(m);
         let background = self.background.contains(&id);
-        let sample = self
-            .session
-            .as_mut()
-            .filter(|s| s.id == id && s.session.persistent() && !s.visible)
-            .and_then(|s| s.meter.sample(ui.ctx(), &self.manager, id))
-            .cloned();
+        let sample = if background && PERSISTENT_HOST {
+            self.meter.sample(ui.ctx(), &self.manager, id).cloned()
+        } else {
+            self.session
+                .as_mut()
+                .filter(|s| s.id == id && s.session.persistent() && !s.visible)
+                .and_then(|s| s.meter.sample(ui.ctx(), &self.manager, id))
+                .cloned()
+        };
+        let paused = background && self.meter.paused();
         let running = self.session.as_ref().filter(|s| s.id == id);
         ui.horizontal_wrapped(|ui| {
             heading(ui, &cfg.name);
@@ -511,6 +561,24 @@ impl Desktop {
                     Err(message) => self.message = message,
                 }
             }
+            return;
+        }
+        if let Some(control) = self.confirm_power.filter(|_| background) {
+            let reset = control == Control::Reset;
+            Text::new(if reset {
+                "Reset the guest now? Unsaved work will be lost."
+            } else {
+                "Cut power? Unsaved work will be lost and the guest disk may be damaged."
+            })
+            .show(ui);
+            ui.horizontal(|ui| {
+                if action(ui, "Cancel", "x_circle", Variant::SECONDARY) {
+                    self.confirm_power = None;
+                } else if action(ui, if reset { "Reset now" } else { "Power off now" }, "square", Variant::DANGER) {
+                    self.confirm_power = None;
+                    self.begin(id, Request::Power(control));
+                }
+            });
             return;
         }
         // Put the start action beside the selected machine, not only in the global toolbar.
@@ -682,8 +750,26 @@ impl Desktop {
             if !PERSISTENT_HOST {
                 caption(ui, "This machine is running in a separate native console.");
             } else if self.session.is_none() {
-                if action(ui, "Reconnect", "monitor", Variant::PRIMARY) {
-                    self.execute(Command::Connect);
+                let mut pick = None;
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "Reconnect", "monitor", Variant::PRIMARY) {
+                        pick = Some(Command::Connect);
+                    }
+                    let toggle = if paused { ("Resume", "play") } else { ("Pause", "pause") };
+                    for (label, icon, command, enabled) in [
+                        (toggle.0, toggle.1, Command::Pause, true),
+                        ("Shut down", "circle", Command::Shutdown, !paused),
+                        ("Reset…", "refresh", Command::Reset, true),
+                        ("Power off…", "square", Command::PowerOff, true),
+                    ] {
+                        let button = Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY);
+                        if button.enabled(enabled).show(ui).clicked() {
+                            pick = Some(command);
+                        }
+                    }
+                });
+                if let Some(command) = pick {
+                    self.execute(command);
                 }
             } else {
                 caption(ui, "Finish or detach the open session to reconnect.");
@@ -939,6 +1025,16 @@ fn row_context_lists_only_the_available_machine_actions() {
 
     assert!(!idle.contains(&Command::Console));
     assert_eq!(commands(ToolbarState { available: true, console: true, ..Default::default() }), [Command::Console]);
-    assert_eq!(commands(ToolbarState { available: true, connect: true, ..Default::default() }), [Command::Connect]);
+    let background = ToolbarState { available: true, connect: true, ..Default::default() };
+    assert_eq!(
+        commands(background),
+        [Command::Connect, Command::Pause, Command::Shutdown, Command::Reset, Command::PowerOff]
+    );
+    let paused = ToolbarState { paused: true, ..background };
+    assert!(paused.context_items().any(|item| item == ("Resume", Command::Pause)));
+    assert!(!commands(paused).contains(&Command::Shutdown));
+    for command in [Command::Pause, Command::Shutdown, Command::Reset, Command::PowerOff] {
+        assert!(!idle.contains(&command));
+    }
     assert!(commands(ToolbarState::default()).is_empty());
 }

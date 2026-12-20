@@ -12,7 +12,7 @@ mod manager;
 mod network;
 mod remote;
 mod viewer;
-use boxcraft_engine::{Device, Passthrough};
+use boxcraft_engine::{Control, Device, Passthrough};
 use console::Running;
 
 use std::collections::HashMap;
@@ -56,6 +56,9 @@ pub struct Desktop {
     filter: String,
     confirm_remove: bool,
     confirm_disk_trash: Option<MachineId>,
+    confirm_power: Option<Control>,
+    /// Samples the selected background guest. Reset it whenever the selection changes.
+    meter: activity::Meter,
     message: String,
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
@@ -100,6 +103,8 @@ impl Desktop {
             filter: String::new(),
             confirm_remove: false,
             confirm_disk_trash: None,
+            confirm_power: None,
+            meter: Default::default(),
             message: String::new(),
             media: HashMap::new(),
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
@@ -136,6 +141,8 @@ impl Desktop {
         self.about = false;
         self.confirm_remove = false;
         self.confirm_disk_trash = None;
+        self.confirm_power = None;
+        self.meter = Default::default();
         self.message.clear();
     }
 
@@ -356,6 +363,10 @@ impl Desktop {
             caption(
                 ui,
                 "Click the display or press Ctrl+G to send input. Ctrl+Alt releases it. Press F10 for console shortcuts or F11 for full screen.",
+            );
+            caption(
+                ui,
+                "In the manager, Ctrl+N creates a machine, Ctrl+S opens settings, Ctrl+D downloads an ISO and Ctrl+I inspects an appliance.",
             );
             if action(ui, "Back", "arrow_left_fixed", Variant::SECONDARY) {
                 self.about = false;

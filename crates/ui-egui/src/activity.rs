@@ -33,6 +33,10 @@ impl Meter {
         self.last.as_ref()
     }
 
+    pub fn paused(&self) -> bool {
+        self.last.as_ref().is_some_and(|sample| sample.state == "paused")
+    }
+
     fn receive(&mut self) {
         if let Some(rx) = &self.pending {
             self.last = match rx.try_recv() {

@@ -25,9 +25,11 @@ pub(super) enum Request {
     Connect,
     List,
     Snapshot(SnapshotAction, String),
+    Power(Control),
 }
 
 enum Outcome {
+    Power(Control),
     Allocated,
     Recovered,
     Cloned(MachineId),
@@ -55,6 +57,7 @@ impl Job {
             Request::Connect => "Connecting to the running machine…",
             Request::List => "Reading disk snapshots…",
             Request::Snapshot(..) => "Updating disk snapshots…",
+            Request::Power(_) => "Sending the power request…",
         };
         let phase = Arc::new(Mutex::new(text.to_owned()));
         let cancel = matches!(request, Request::Install { .. }).then(|| Arc::new(AtomicBool::new(false)));
@@ -131,6 +134,7 @@ fn run(
             manager.install(id, &iso, &account.user, &account.host, &account.password, progress).map(Outcome::Console)
         }
         Request::Connect => manager.reconnect(id).map(Outcome::Console),
+        Request::Power(action) => manager.control(id, action).map(|()| Outcome::Power(action)),
         Request::List => manager.snapshots(id).map(Outcome::Snapshots),
         Request::Snapshot(operation, name) => {
             manager.snapshot(id, &name, operation)?;
@@ -155,7 +159,13 @@ impl Desktop {
         if self.job.as_ref().is_some_and(|job| job.machine.id == id) {
             return "Working";
         }
-        if self.background.contains(&id) { "In background" } else { "Powered off" }
+        if !self.background.contains(&id) {
+            "Powered off"
+        } else if self.selection == Some(id) && self.meter.paused() {
+            "Paused"
+        } else {
+            "In background"
+        }
     }
 
     pub(super) fn review(&mut self, id: MachineId) {
@@ -244,6 +254,17 @@ impl Desktop {
                 Ok(Outcome::Snapshots(names)) => {
                     self.page = Some(Page::Snapshots(Snapshots { names, ..Default::default() }));
                     String::new()
+                }
+                Ok(Outcome::Power(action)) => {
+                    self.meter = Default::default();
+                    match action {
+                        Control::Pause => "Machine paused. It keeps its memory and its disk open.",
+                        Control::Resume => "Machine resumed.",
+                        Control::Shutdown => "Shutdown requested. The guest decides when to power off.",
+                        Control::Reset => "Machine reset.",
+                        _ => "Machine powered off.",
+                    }
+                    .into()
                 }
                 Err(error) => error,
             };
