@@ -3,7 +3,8 @@ use boxcraft_model::Architecture;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    io::{Read, Write},
+    fs::{self, File},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -12,19 +13,13 @@ use std::{
 mod images;
 pub use images::IMAGES;
 
-/// Vendor-managed media from the GNOME Boxes recommendations that BoxCraft cannot pin.
-pub const VENDOR_INSTALLERS: &[(&str, &str, &str)] = &[
-    (
-        "Red Hat Enterprise Linux",
-        "Red Hat account and vendor download",
-        "https://developers.redhat.com/products/rhel/download",
-    ),
-    (
-        "Endless OS",
-        "Vendor download with detached signature",
-        "https://support.endlessos.org/en/installation/direct-download",
-    ),
-    ("GNOME OS Nightly", "Rolling nightly published by GNOME", "https://os.gnome.org/"),
+mod direct_iso;
+pub use direct_iso::{download_iso, iso_filename};
+
+/// Publisher URLs for rolling images without an immutable checksum pin.
+pub const ROLLING_INSTALLERS: &[(&str, Architecture, &str)] = &[
+    ("GNOME OS Nightly", Architecture::X86_64, "https://os.gnome.org/download/latest/gnome_os_x86_64.iso"),
+    ("GNOME OS Nightly", Architecture::Aarch64, "https://os.gnome.org/download/latest/gnome_os_aarch64.iso"),
 ];
 
 #[derive(Serialize, Debug)]
@@ -76,22 +71,56 @@ pub(crate) fn transfer(
     Ok(())
 }
 
-pub fn download(id: &str, dir: &Path, progress: &mut Progress<'_>) -> Result<PathBuf> {
-    let image = IMAGES.iter().find(|i| i.id == id).ok_or("Unknown catalog ID")?;
+/// The system Downloads folder, or the library's media directory on hosts with no such folder.
+pub fn download_directory(fallback: &Path) -> PathBuf {
+    directories::UserDirs::new()
+        .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
+        .unwrap_or_else(|| fallback.to_path_buf())
+}
+
+fn image_for(id: &str) -> Result<&'static Image> {
+    IMAGES.iter().find(|i| i.id == id).ok_or_else(|| "Unknown catalog ID".into())
+}
+
+/// Check a previously downloaded catalog ISO without contacting the network or changing any files.
+/// A missing ISO is not an error. A nonregular or mismatched destination is left untouched.
+pub fn verify_cached(id: &str, dir: &Path, progress: &mut Progress<'_>) -> Result<Option<PathBuf>> {
+    let image = image_for(id)?;
     let path = dir.join(image.filename);
-    std::fs::create_dir_all(dir)?;
-    if path.try_exists()? {
-        if !path.symlink_metadata()?.is_file() {
-            return Err("Destination must be a regular file".into());
-        }
-        transfer(
-            std::fs::File::open(&path)?,
-            std::io::sink(),
-            image.iso_size,
-            image.iso_sha256,
-            "Checking existing image",
-            progress,
-        )?;
+    if verify_file(image, &path, progress)? { Ok(Some(path)) } else { Ok(None) }
+}
+
+fn verify_file(image: &Image, path: &Path, progress: &mut Progress<'_>) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err("Destination must be a regular file".into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    }
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err("Destination must be a regular file".into());
+    }
+    if metadata.len() != image.iso_size {
+        return Err("Size or SHA-256 mismatch. Check the catalog version or choose a different directory.".into());
+    }
+    transfer(
+        file.take(image.iso_size.saturating_add(1)),
+        io::sink(),
+        image.iso_size,
+        image.iso_sha256,
+        "Checking existing image",
+        progress,
+    )?;
+    Ok(true)
+}
+
+pub fn download(id: &str, dir: &Path, progress: &mut Progress<'_>) -> Result<PathBuf> {
+    let image = image_for(id)?;
+    let path = dir.join(image.filename);
+    fs::create_dir_all(dir)?;
+    if verify_file(image, &path, progress)? {
         return Ok(path);
     }
     let config = ureq::Agent::config_builder()
@@ -135,6 +164,47 @@ mod tests {
         }
         assert!(transfer(&b"abc"[..], Vec::new(), 3, &digest, "test", &mut |_, _, _| false).is_err());
     }
+    #[test]
+    fn local_verification_distinguishes_missing_matched_mismatched_and_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("untouched");
+        assert_eq!(verify_cached(IMAGES[0].id, &absent, &mut |_, _, _| true).unwrap(), None);
+        assert!(!absent.exists());
+
+        const DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let image = Image { iso_size: 3, iso_sha256: DIGEST, ..IMAGES[0] };
+        let path = dir.path().join("iso");
+        let mut progress = |phase, read, total| {
+            assert_eq!(phase, "Checking existing image");
+            assert!(read <= total);
+            true
+        };
+        fs::write(&path, b"abc").unwrap();
+        assert!(verify_file(&image, &path, &mut progress).unwrap());
+        assert!(verify_file(&image, &path, &mut |_, _, _| false).is_err());
+        for wrong in [&b"ab"[..], b"abcd", b"xyz"] {
+            fs::write(&path, wrong).unwrap();
+            assert!(verify_file(&image, &path, &mut progress).is_err());
+            assert_eq!(fs::read(&path).unwrap(), wrong);
+        }
+        assert!(verify_file(&image, dir.path(), &mut progress).is_err());
+        assert!(verify_cached("not-in-the-catalog", dir.path(), &mut progress).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_verification_refuses_all_symlinks() {
+        let image = &IMAGES[0];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(image.filename);
+        let target = dir.path().join("target");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(verify_cached(image.id, dir.path(), &mut |_, _, _| true).is_err());
+        fs::write(&target, b"elsewhere").unwrap();
+        assert!(verify_cached(image.id, dir.path(), &mut |_, _, _| true).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"elsewhere");
+    }
+
     #[test]
     fn no_clobber_or_unlisted_sources() {
         let dir = tempfile::tempdir().unwrap();
