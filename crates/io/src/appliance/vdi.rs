@@ -66,7 +66,7 @@ impl<R: Read + Seek> Decoder<R> {
             let mut entry = [0; 4];
             reader.read_exact(&mut entry)?;
             let index = u32::from_le_bytes(entry);
-            if !(matches!(index, FREE | ZERO) && !fixed) {
+            if fixed || !matches!(index, FREE | ZERO) {
                 let seen = used.get_mut(index as usize).ok_or(BAD)?;
                 if *seen {
                     return Err(BAD);
