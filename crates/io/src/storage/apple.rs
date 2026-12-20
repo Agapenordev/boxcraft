@@ -162,6 +162,10 @@ pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease
     unsupported()
 }
 
+pub fn open_vdi(_: &Path) -> Result<RawAppliance, Error> {
+    Err(Error::Disk("VDI import currently requires a Linux x86-64 host".into()))
+}
+
 pub fn open_raw_appliance(_: &Path) -> Result<RawAppliance, Error> {
     unsupported()
 }

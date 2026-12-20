@@ -152,8 +152,17 @@ To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the 
 | Local OVF/OVA with one raw disk | Preview on all desktop hosts; copy and register on Linux x86-64 | No manifest authentication or imported hardware/network settings. |
 | VirtualBox-style OVF/OVA with one stream-optimized VMDK | Preview; copy and register the bounded standalone format on Linux x86-64 | Tested with format fixtures, not real VirtualBox migrations. Multiple disks/systems and manifest verification need separate coverage. |
 | Native `.vbox` VM folder | Unsupported | Read native settings, select and validate attached media, and safely map guest architecture, firmware, storage and boot order. |
-| Standalone VDI, VMDK, VHD, legacy Parallels HDD | Unsupported as machine imports | Add safe readers or isolated import for each exact variant. Start with standalone VDI fixed/dynamic and VHD fixed/dynamic, followed by split/differencing formats and legacy HDD. A loose disk does not provide machine settings. |
+| Standalone VirtualBox VDI 1.1 | Linux x86-64 CLI: fixed and dynamically allocated, one disk, no snapshots | Add desktop selection; a loose disk does not provide machine settings. |
+| Standalone VMDK, VHD, legacy Parallels HDD | Unsupported as machine imports | Add a safe reader for each exact variant. |
 | Snapshots, backing files, saved memory state, encryption, raw-device mappings | Unsupported | Require separately verified chains or explicit export/flattening. Never open arbitrary paths or attach physical disks from an appliance. Saved state is not a substitute for a cold boot. |
+
+To copy a standalone VDI into a new powered-off machine, supply its source architecture and firmware:
+
+```sh
+boxcraft-cli import-disk ./legacy.vdi --name "Old VM" --architecture x86_64 --firmware bios
+```
+
+The input is opened read-only. BoxCraft rejects parent-backed and snapshot VDIs, does not read another disk through a VDI, and builds a private managed copy from decoded sectors. The input VM should be shut down before import.
 
 [VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: Apple silicon already supports persistent native raw disks, but cannot import managed appliances yet. Windows lacks a persistent backend. Migrated guests may require firmware, drivers or security devices not provided by the target host.
 

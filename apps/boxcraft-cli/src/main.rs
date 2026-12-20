@@ -78,6 +78,18 @@ enum Command {
         #[arg(long, required = true)]
         trust_source: bool,
     },
+    /// Copy a standalone dynamic or fixed VirtualBox VDI (Linux x86-64 only). Leaves it powered off.
+    ImportDisk {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// Architecture of the system disk: x86 or x86_64.
+        #[arg(long)]
+        architecture: Architecture,
+        /// Firmware used by the original VM: bios or uefi.
+        #[arg(long)]
+        firmware: Firmware,
+    },
     /// Boot a disposable ISO (no disks or network). Wait for exit.
     Live {
         id: MachineId,
@@ -269,6 +281,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::ImportAppliance { trust_source: false, .. } => {
             return Err("An explicit --trust-source is required".into());
+        }
+
+        Command::ImportDisk { path, name, architecture, firmware } => {
+            let mut manager = open()?;
+            let id = manager.import_vdi(&path, name, architecture, firmware)?;
+            json!({ "id": id, "machine": manager.get(id)? })
         }
 
         Command::Catalog { osinfo: true, .. } => {

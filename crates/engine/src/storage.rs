@@ -43,8 +43,30 @@ impl Manager {
         architecture: super::Architecture,
         firmware: super::Firmware,
     ) -> Result<MachineId, String> {
-        use super::{Architecture, Definition, Firmware, Machine};
         let raw = storage::open_raw_appliance(path).map_err(|err| err.to_string())?;
+        self.register_import(raw, name, architecture, firmware)
+    }
+
+    /// Copy a standalone VirtualBox VDI into a new powered-off managed machine.
+    pub fn import_vdi(
+        &mut self,
+        path: &Path,
+        name: Option<String>,
+        architecture: super::Architecture,
+        firmware: super::Firmware,
+    ) -> Result<MachineId, String> {
+        let raw = storage::open_vdi(path).map_err(|err| err.to_string())?;
+        self.register_import(raw, name, architecture, firmware)
+    }
+
+    fn register_import(
+        &mut self,
+        raw: storage::RawAppliance,
+        name: Option<String>,
+        architecture: super::Architecture,
+        firmware: super::Firmware,
+    ) -> Result<MachineId, String> {
+        use super::{Architecture, Definition, Firmware, Machine};
         if !matches!(architecture, Architecture::X86 | Architecture::X86_64)
             || !matches!(firmware, Firmware::Bios | Firmware::Uefi)
         {
