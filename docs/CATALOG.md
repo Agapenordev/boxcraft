@@ -39,6 +39,7 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | GNOME OS Nightly | [Rolling direct ISO download](https://os.gnome.org/docs/ci-outputs.html) for x86-64 or Arm64 |
 | KDE Linux Nightly | Pinned [Testing installer](https://linux.kde.org/docs/install/) for x86-64 |
 | FreeBSD 15.2 and 15.1 | [Release ISO checksums](https://download.freebsd.org/releases/ISO-IMAGES/) for x86-64 or Arm64 |
+| OpenBSD 8.0 | Full installation ISO for [x86-64](https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/SHA256) or [Arm64](https://cdn.openbsd.org/pub/OpenBSD/8.0/arm64/SHA256); each keeps a distinct local filename |
 
 Entries with only a web page or sign-in route are omitted. Windows 11 is the lone exception: its link opens Microsoft’s x86-64 download page. Use **New → Choose ISO** after saving it.
 
