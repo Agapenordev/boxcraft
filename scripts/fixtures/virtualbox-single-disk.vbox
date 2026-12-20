@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!-- Synthetic fixture based on the Oracle settings XML layout; not a VirtualBox export. -->
+<VirtualBox xmlns="http://www.innotek.de/VirtualBox-settings" version="1.20-linux">
+  <Machine name="Legacy VM">
+    <MediaRegistry>
+      <HardDisks>
+        <HardDisk uuid="{e416031d-fdfb-4d8f-a346-0b425ddd1269}" location="Old Disk.vdi" format="VDI" type="Normal"/>
+      </HardDisks>
+    </MediaRegistry>
+    <Platform architecture="x86"><CPU count="3"/><x86><CPU/></x86></Platform>
+    <Hardware><Memory RAMSize="3072"/><Firmware type="EFI"/></Hardware>
+    <StorageControllers>
+      <StorageController type="AHCI">
+        <AttachedDevice type="HardDisk"><Image uuid="{e416031d-fdfb-4d8f-a346-0b425ddd1269}"/></AttachedDevice>
+        <AttachedDevice type="DVD"/>
+      </StorageController>
+    </StorageControllers>
+  </Machine>
+</VirtualBox>

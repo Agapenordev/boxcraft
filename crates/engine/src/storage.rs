@@ -44,7 +44,7 @@ impl Manager {
         firmware: super::Firmware,
     ) -> Result<MachineId, String> {
         let raw = storage::open_raw_appliance(path).map_err(|err| err.to_string())?;
-        self.register_import(raw, name, architecture, firmware)
+        self.register_import(raw, name, architecture, firmware, None)
     }
 
     /// Copy a standalone VDI or VHD into a new powered-off managed machine.
@@ -56,7 +56,24 @@ impl Manager {
         firmware: super::Firmware,
     ) -> Result<MachineId, String> {
         let raw = storage::open_standalone_disk(path).map_err(|err| err.to_string())?;
-        self.register_import(raw, name, architecture, firmware)
+        self.register_import(raw, name, architecture, firmware, None)
+    }
+
+    /// Copy the validated disk and settings of a trusted powered-off VirtualBox machine.
+    pub fn import_virtualbox(
+        &mut self,
+        path: &Path,
+        name: Option<String>,
+        architecture: super::Architecture,
+    ) -> Result<MachineId, String> {
+        let (raw, settings) = storage::open_virtualbox(path).map_err(|err| err.to_string())?;
+        self.register_import(
+            raw,
+            name.or(Some(settings.name)),
+            architecture,
+            settings.firmware,
+            Some((settings.cpus, settings.memory_mib)),
+        )
     }
 
     fn register_import(
@@ -65,6 +82,7 @@ impl Manager {
         name: Option<String>,
         architecture: super::Architecture,
         firmware: super::Firmware,
+        resources: Option<(u16, u32)>,
     ) -> Result<MachineId, String> {
         use super::{Architecture, Definition, Firmware, Machine};
         if !matches!(architecture, Architecture::X86 | Architecture::X86_64)
@@ -73,7 +91,7 @@ impl Manager {
             return Err("Choose the appliance's x86 or x86_64 architecture and BIOS or UEFI firmware".into());
         }
         let id = MachineId::new_v4();
-        let config = Definition {
+        let mut config = Definition {
             name: name.unwrap_or_else(|| raw.name.clone()),
             guest: "Imported appliance".to_owned(),
             architecture,
@@ -81,6 +99,10 @@ impl Manager {
             disk_gib: u32::try_from(raw.bytes.div_ceil(1024 * 1024 * 1024)).map_err(|err| err.to_string())?,
             ..Definition::default()
         };
+        if let Some((cpus, memory_mib)) = resources {
+            config.cpus = cpus;
+            config.memory_mib = memory_mib;
+        }
         compatibility(&config)?;
         let disk = Disk { id: MachineId::new_v4(), gib: config.disk_gib, architecture, firmware };
         let mut next = self.library.clone();

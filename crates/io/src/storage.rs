@@ -76,6 +76,13 @@ fn validate_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+pub struct VirtualBoxMetadata {
+    pub name: String,
+    pub cpus: u16,
+    pub memory_mib: u32,
+    pub firmware: boxcraft_model::Firmware,
+}
+
 pub struct RawAppliance {
     pub name: String,
     pub bytes: u64,
@@ -90,7 +97,8 @@ pub struct RawAppliance {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use platform::apple_disk_busy;
 pub use platform::{
-    allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, open_standalone_disk, pending_clone,
+    allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, open_standalone_disk, open_virtualbox,
+    pending_clone,
 };
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -107,6 +115,9 @@ mod platform {
         unsupported()
     }
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
+        unsupported()
+    }
+    pub fn open_virtualbox(_: &Path) -> Result<(super::RawAppliance, super::VirtualBoxMetadata), Error> {
         unsupported()
     }
     pub fn open_standalone_disk(_: &Path) -> Result<super::RawAppliance, Error> {
@@ -331,8 +342,40 @@ mod platform {
         Ok(())
     }
 
+    pub fn open_virtualbox(path: &Path) -> Result<(RawAppliance, super::VirtualBoxMetadata), Error> {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("vbox")) {
+            return Err(Error::Appliance("Choose a local .vbox settings file"));
+        }
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let dir = open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+            .map_err(std::io::Error::from)?;
+        let read_owned = |name: &std::ffi::OsStr| -> Result<File, Error> {
+            let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+            let file = File::from(openat(&dir, name, flags, Mode::empty()).map_err(std::io::Error::from)?);
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 || meta.uid() != rustix::process::geteuid().as_raw() {
+                return Err(Error::Appliance("Choose a regular VirtualBox file you own, without links"));
+            }
+            Ok(file)
+        };
+        let name = path.file_name().ok_or(Error::Appliance("Choose a local .vbox settings file"))?;
+        let mut descriptor = read_owned(name)?;
+        let source = stamp(&descriptor)?;
+        let vm = crate::appliance::vbox::read(&mut descriptor)?;
+        if source != stamp(&descriptor)? {
+            return Err(Error::Appliance("VirtualBox settings changed during import"));
+        }
+        // The parser permits only a plain basename; lookup stays on the same directory handle.
+        let medium = read_owned(vm.file.as_ref())?;
+        Ok((read_standalone(Path::new(&vm.file), medium)?, vm.settings))
+    }
+
     pub fn open_standalone_disk(path: &Path) -> Result<RawAppliance, Error> {
-        let file = source_file(path)?;
+        read_standalone(path, source_file(path)?)
+    }
+
+    fn read_standalone(path: &Path, file: File) -> Result<RawAppliance, Error> {
         let source_stamp = stamp(&file)?;
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
         let (bytes, decoder): (u64, Box<dyn Read + Send>) = if extension.eq_ignore_ascii_case("vdi") {

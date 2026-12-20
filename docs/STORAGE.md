@@ -151,7 +151,7 @@ To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the 
 | --- | --- | --- |
 | Local OVF/OVA with one raw disk | Preview on all desktop hosts; copy and register on Linux x86-64 | No manifest authentication or imported hardware/network settings. |
 | VirtualBox-style OVF/OVA with one stream-optimized VMDK | Preview; copy and register the bounded standalone format on Linux x86-64 | Tested with format fixtures, not real VirtualBox migrations. Multiple disks/systems and manifest verification need separate coverage. |
-| Native `.vbox` VM folder | Unsupported | Read native settings, select and validate attached media, and safely map guest architecture, firmware, storage and boot order. |
+| Native `.vbox` VM settings | Linux x86-64 CLI: one cold x86-family machine with one adjacent standalone VDI, VHD or sparse VMDK | No snapshots, attached removable media, saved state, external paths or original controller/network settings. |
 | Standalone VirtualBox VDI 1.1 | Linux x86-64 CLI: fixed and dynamically allocated, one disk, no snapshots | Add desktop selection; a loose disk does not provide machine settings. |
 | Standalone VHD 1.0 | Linux x86-64 CLI: fixed and dynamically allocated, no parent | Differencing and split VHD and VHDX are not accepted. |
 | Standalone sparse VMDK | Linux x86-64 CLI: self-contained streamOptimized and monolithicSparse | Flat, split, backing disks and other layouts are unsupported. |
@@ -165,6 +165,14 @@ boxcraft-cli import-disk ./legacy.vdi --name "Old VM" --architecture x86_64 --fi
 ```
 
 For a fixed or dynamically allocated VHD, use a .vhd path in the same command. The input is opened read-only. BoxCraft rejects parent-backed and snapshot VDIs, does not read another disk through a VDI, and builds a private managed copy from decoded sectors. The input VM should be shut down before import. A standalone `.vmdk` must have one embedded sparse extent; BoxCraft does not open files named inside disk descriptors.
+
+To copy a trusted cold VirtualBox machine, place its standalone disk beside its `.vbox` file and shut down the source VM. The settings must reference that disk by a local basename and an attached UUID in the machine's media registry:
+
+```sh
+boxcraft-cli import-virtualbox ./Guest.vbox --architecture x86_64 --trust-source
+```
+
+The import preserves the name, CPU count, RAM and supported BIOS/EFI firmware. For persistent UEFI, install a matching raw OVMF firmware pair on the host (the `ovmf` package on Ubuntu). Select `x86` or `x86_64` explicitly because the VirtualBox x86 platform alone does not specify the guest bitness. This is a powered-off copy with no inherited network, MAC address, port forwards, device/controller model, boot order, EFI variables or removable media. Only files owned by the importing user are accepted, and the source is left unchanged. Test the new VM before removing its source.
 
 [VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: Apple silicon already supports persistent native raw disks, but cannot import managed appliances yet. Windows lacks a persistent backend. Migrated guests may require firmware, drivers or security devices not provided by the target host.
 

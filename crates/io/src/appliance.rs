@@ -8,6 +8,8 @@ use std::path::Path;
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod raw;
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod vbox;
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod vdi;
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod vhd;
