@@ -32,6 +32,7 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | --- | --- |
 | Fedora Workstation 45 and Fedora Silverblue 45 | Download for x86-64 or Arm64; [Fedora release checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/) |
 | Rocky Linux 10.3 | Download the boot installer for [x86-64](https://dl.rockylinux.org/pub/rocky/10.3/isos/x86_64/) or [Arm64](https://dl.rockylinux.org/pub/rocky/10.3/isos/aarch64/); installation may need networking |
+| AlmaLinux 10.3 | Download the network boot installer for [x86-64 (v3)](https://repo.almalinux.org/almalinux/10.3/isos/x86_64/CHECKSUM) or [Arm64](https://repo.almalinux.org/almalinux/10.3/isos/aarch64/CHECKSUM) |
 | openSUSE Leap 16.0 | Download the [versioned Agama installer](https://download.opensuse.org/pub/opensuse/distribution/leap/16.0/installer/iso/) for x86-64 or Arm64 |
 | openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); rolling snapshots can expire |
 | Ubuntu and Debian | Verified downloads listed above |
