@@ -1,5 +1,6 @@
 # Local Hyper-V only. Environment variables carry data, never PowerShell code.
 $ErrorActionPreference = 'Stop'
+if (-not (Get-Module -ListAvailable Hyper-V)) { throw 'Hyper-V is not enabled. Turn on the Hyper-V Windows feature, then restart.' }
 Import-Module Hyper-V -ErrorAction Stop
 $null = Get-VMHost -ErrorAction Stop
 if ((Get-Service vmms).Status -ne 'Running') { throw 'Start the Hyper-V management service.' }
