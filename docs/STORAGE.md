@@ -112,13 +112,29 @@ scripts/smoke-disk.sh
 
 ## Import a local appliance
 
-On Linux x86-64, the CLI can copy one trusted, uncompressed raw disk from a local OVF or a descriptor-first OVA. It creates a private standalone QCOW2, checks its guest-visible bytes against the source, and registers a new powered-off machine with networking disconnected. The original files are never changed.
+On Linux x86-64, BoxCraft can copy one trusted, uncompressed raw disk from a local OVF or a descriptor-first OVA. It creates a private standalone QCOW2, checks its guest-visible bytes against the source, and registers a new powered-off machine with networking disconnected. The original files are never changed.
+
+In the desktop app, choose **Inspect appliance**, open the OVF or OVA, then choose the source architecture and firmware, confirm the source, and select **Import appliance**. The disk copy runs in the background. Import never powers on the new machine. The command-line equivalent is:
 
     boxcraft-cli inspect appliance.ova
     boxcraft-cli import-appliance appliance.ova --architecture x86_64 --firmware bios --trust-source
 
 Choose the source VM's architecture and firmware; an imported machine gets the standard CPU and memory defaults. Its disk is rounded up to a whole GiB with zero-filled padding. UEFI requires a local OVMF pair and starts with fresh variables. OVF descriptors must declare one virtual system and one raw disk (the disk format must be `raw`), referenced by a plain adjacent filename. OVA members must be simple regular files; the disk is capped at 128 GiB. Allow free space for both the staged raw bytes and the new disk.
 
-`--trust-source` is required because BoxCraft does not authenticate manifests or signatures during import. Do not import untrusted appliances. VMDK, QCOW2-container appliances, links, external URLs, multi-VM appliances and hardware/network import are not supported in this workflow. Desktop inspection is read-only. macOS and Windows builds cannot import managed disks yet.
+`--trust-source` is required because BoxCraft does not authenticate manifests or signatures during import. Do not import untrusted appliances. VMDK, QCOW2-container appliances, links, external URLs, multi-VM appliances and hardware/network import are not supported in this workflow. The preview remains read-only until you explicitly choose Import. macOS and Windows builds can preview OVF/OVA but cannot import managed disks yet.
 
 To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the CLI and run `python3 scripts/smoke-appliance.py target/debug/boxcraft-cli`.
+
+### VirtualBox migration coverage
+
+[VirtualBox 7.2 documents](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html) OVF as a descriptor plus disk files and OVA as the single archive form. Stock exports typically use compressed VMDK. OVF/OVA exports flatten the current disk state; they do not carry over snapshot history.
+
+| Source | Current BoxCraft capability | Remaining work |
+| --- | --- | --- |
+| Local OVF/OVA with one raw disk | Preview on all desktop hosts; copy and register on Linux x86-64 | No manifest authentication or imported hardware/network settings. |
+| Ordinary VirtualBox OVF/OVA export (stream-optimized VMDK) | Preview; no disk import | First migration target: one flattened self-contained disk, verified with real VirtualBox exports. Multiple disks/systems and manifest verification need separate coverage. |
+| Native `.vbox` VM folder | Unsupported | Read native settings, select and validate attached media, and safely map guest architecture, firmware, storage and boot order. |
+| Standalone VDI, VMDK, VHD, legacy Parallels HDD | Unsupported as machine imports | Add safe readers or isolated import for each exact variant. Start with standalone VDI fixed/dynamic and VHD fixed/dynamic, followed by split/differencing formats and legacy HDD. A loose disk does not provide machine settings. |
+| Snapshots, backing files, saved memory state, encryption, raw-device mappings | Unsupported | Require separately verified chains or explicit export/flattening. Never open arbitrary paths or attach physical disks from an appliance. Saved state is not a substitute for a cold boot. |
+
+[VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: macOS and Windows need their own persistent backend support, and migrated x86 or Windows guests may require firmware, drivers or security devices not provided by the target host.

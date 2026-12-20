@@ -141,7 +141,11 @@ fn run(
 
 impl Desktop {
     pub(super) fn busy(&self) -> bool {
-        self.editor.is_some() || self.catalog.is_some() || self.page.is_some() || self.job.is_some()
+        self.editor.is_some()
+            || self.catalog.is_some()
+            || self.page.is_some()
+            || self.job.is_some()
+            || self.preview.as_ref().is_some_and(crate::appliance::Preview::importing)
     }
 
     pub(super) fn status(&self, id: MachineId) -> &'static str {
