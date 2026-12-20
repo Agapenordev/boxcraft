@@ -269,7 +269,7 @@ pub static IMAGES: &[Image] = &[
     },
     Image {
         id: "alma",
-        name: "AlmaLinux 10.3 Boot",
+        name: "AlmaLinux 10.3 Boot (x86-64-v3)",
         arch: Architecture::X86_64,
         url: "https://repo.almalinux.org/almalinux/10.3/isos/x86_64/AlmaLinux-10.3-x86_64-boot.iso",
         download_size: 953014272,
@@ -277,6 +277,17 @@ pub static IMAGES: &[Image] = &[
         filename: "AlmaLinux-10.3-x86_64-boot.iso",
         iso_size: 953014272,
         iso_sha256: "d842df0dca98a3bf79c84cfcce49505ba7a7f56f03dcb02639b8377410154f4d",
+    },
+    Image {
+        id: "alma-v2",
+        name: "AlmaLinux 10.3 Boot (x86-64-v2)",
+        arch: Architecture::X86_64,
+        url: "https://repo.almalinux.org/almalinux/10.3/isos/x86_64_v2/AlmaLinux-10.3-x86_64_v2-boot.iso",
+        download_size: 962920448,
+        sha256: "d0523d002e3d9b40b3a812d4bf5972d611f12085ea143a062caf9dfb9ec767e9",
+        filename: "AlmaLinux-10.3-x86_64_v2-boot.iso",
+        iso_size: 962920448,
+        iso_sha256: "d0523d002e3d9b40b3a812d4bf5972d611f12085ea143a062caf9dfb9ec767e9",
     },
     Image {
         id: "alma-arm",
