@@ -1,5 +1,5 @@
 use super::{action, caption, heading};
-use boxcraft_engine::{Architecture, Definition, Firmware, MachineId, Network, SetupPlan};
+use boxcraft_engine::{Architecture, Definition, Firmware, MachineId, Network, SetupPlan, Status, compatibility};
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
@@ -44,6 +44,7 @@ enum SettingsPage {
 pub struct Editor {
     pub id: Option<MachineId>,
     pub iso: Option<PathBuf>,
+    iso_boot_modes: Option<(bool, bool)>,
     pub fixed_disk: bool,
     hint: String,
     expanded: bool,
@@ -64,9 +65,21 @@ pub struct Editor {
 pub enum Event {
     ChooseIso,
     Catalog,
-    Save,
-    Install,
+    Save(Option<AfterSave>),
     Cancel,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AfterSave {
+    Start,
+    ReviewInstall,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootOffer {
+    None,
+    Live,
+    LiveAndInstall,
 }
 
 impl Editor {
@@ -74,6 +87,7 @@ impl Editor {
         Self {
             id,
             iso: None,
+            iso_boot_modes: None,
             fixed_disk: false,
             hint: String::new(),
             expanded: true,
@@ -125,7 +139,8 @@ impl Editor {
             || self.disk != next.disk_gib.to_string();
         self.suggested = next;
         self.iso = Some(iso);
-        let modes = match plan.boot.map(|m| (m.bios, m.uefi)) {
+        self.iso_boot_modes = plan.boot.map(|m| (m.bios, m.uefi));
+        let modes = match self.iso_boot_modes {
             Some((true, true)) => " · BIOS and UEFI",
             Some((true, false)) => " · BIOS",
             Some((false, true)) => " · UEFI",
@@ -154,7 +169,44 @@ impl Editor {
         Ok(definition)
     }
 
-    pub fn show(&mut self, ui: &mut Ui, can_install: bool) -> Option<Event> {
+    fn boot_offer(&self, status: &Status, session_open: bool) -> Result<BootOffer, String> {
+        if self.id.is_some() || self.iso.is_none() {
+            return Ok(BootOffer::None);
+        }
+        if session_open {
+            return Err("Finish or detach the current session before starting another.".into());
+        }
+        match status {
+            Status::Unavailable { reason } => return Err(reason.clone()),
+            Status::Available { .. } | Status::NativeReady => {}
+            _ => return Err("Live boot is unavailable on this host.".into()),
+        }
+        if cfg!(target_os = "macos") && self.suggested.guest.starts_with("Windows") {
+            return Err("The native macOS provider does not support Windows guests yet.".into());
+        }
+        let config = self.definition()?;
+        let firmware = compatibility(&config)?;
+        if let Some((bios, uefi)) = self.iso_boot_modes
+            && ((firmware == Firmware::Bios && !bios) || (firmware == Firmware::Uefi && !uefi))
+        {
+            return Err(format!(
+                "This ISO does not advertise {} boot. Check the firmware in Customize hardware.",
+                firmware.label()
+            ));
+        }
+        if let Status::Available { max_vcpus, .. } = status
+            && usize::from(config.cpus) > *max_vcpus
+        {
+            return Err(format!("This host allows up to {max_vcpus} virtual CPUs."));
+        }
+        Ok(if super::PERSISTENT_HOST && matches!(status, Status::Available { .. }) {
+            BootOffer::LiveAndInstall
+        } else {
+            BootOffer::Live
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, status: &Status, session_open: bool) -> Option<Event> {
         let mut event = None;
         let new = self.id.is_none();
         if new {
@@ -163,23 +215,46 @@ impl Editor {
             self.settings(ui);
         }
         ui.add_space(18.);
-        caption(
-            ui,
-            if new && can_install && self.iso.is_some() {
-                "Create machine saves settings only. Install OS also opens a disk review."
-            } else if self.fixed_disk {
-                "CPU, memory and network changes apply at the next disk boot."
-            } else {
-                "Live ISO sessions run without a writable disk or a network adapter."
-            },
-        );
+        let boot = self.boot_offer(status, session_open);
+        if new {
+            caption(
+                ui,
+                match &boot {
+                    Ok(BootOffer::Live | BootOffer::LiveAndInstall) => {
+                        "This preview boots the ISO without a writable disk or network. Changes are discarded at power off."
+                    }
+                    Ok(BootOffer::None) => "Choose or download an ISO to start the machine from here.",
+                    Err(reason) => reason,
+                },
+            );
+        } else if self.fixed_disk {
+            caption(ui, "CPU, memory and network changes apply at the next disk boot.");
+        }
         ui.add_space(8.);
-        ui.horizontal(|ui| {
-            if action(ui, if new { "Create machine" } else { "Save changes" }, "save", Variant::PRIMARY) {
-                event = Some(Event::Save);
+        ui.horizontal_wrapped(|ui| {
+            let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
+            let launch_label = if super::PERSISTENT_HOST { "Create and Start" } else { "Create and Preview" };
+            if start && action(ui, launch_label, "play_filled", Variant::PRIMARY) {
+                event = Some(Event::Save(Some(AfterSave::Start)));
             }
-            if new && can_install && self.iso.is_some() && action(ui, "Install OS…", "drive", Variant::SECONDARY) {
-                event = Some(Event::Install);
+            if matches!(boot, Ok(BootOffer::LiveAndInstall))
+                && action(ui, "Create and Install…", "drive", Variant::SECONDARY)
+            {
+                event = Some(Event::Save(Some(AfterSave::ReviewInstall)));
+            }
+            if action(
+                ui,
+                if start {
+                    "Create only"
+                } else if new {
+                    "Create machine"
+                } else {
+                    "Save changes"
+                },
+                "save",
+                if start { Variant::SECONDARY } else { Variant::PRIMARY },
+            ) {
+                event = Some(Event::Save(None));
             }
             if Button::new("Cancel").show(ui).clicked() {
                 event = Some(Event::Cancel);
@@ -213,18 +288,21 @@ impl Editor {
         super::section(ui, "Hardware");
         if self.expanded {
             self.hardware(ui);
-            self.disk_capacity(ui);
-            self.network_choices(ui);
+            if super::PERSISTENT_HOST {
+                self.disk_capacity(ui);
+                self.network_choices(ui);
+            }
         } else {
-            Text::new(format!(
-                "{} {}   ·   {} MiB memory   ·   {} GiB disk   ·   {}",
+            let mut resources = format!(
+                "{} {}   ·   {} MiB memory",
                 self.cpus,
                 if self.cpus == "1" { "virtual CPU" } else { "virtual CPUs" },
                 self.memory,
-                self.disk,
-                self.network.label()
-            ))
-            .show(ui);
+            );
+            if super::PERSISTENT_HOST {
+                resources.push_str(&format!("   ·   {} GiB planned disk   ·   {}", self.disk, self.network.label()));
+            }
+            Text::new(resources).show(ui);
             caption(ui, &format!("{}  ·  Firmware  {}", self.architecture.label(), self.firmware.label()));
             if action(ui, "Customize hardware", "settings", Variant::SECONDARY) {
                 self.expanded = true;
@@ -309,7 +387,7 @@ impl Editor {
         if self.fixed_disk {
             readout(ui, "Disk capacity", &format!("{} GiB", self.disk));
         } else {
-            field(ui, "Disk (GiB)", &mut self.disk, "GiB");
+            field(ui, "Planned disk (GiB)", &mut self.disk, "GiB");
         }
     }
 
@@ -456,5 +534,27 @@ mod tests {
             editor.definition().unwrap(),
             Definition { name: "Development".into(), cpus: 4, memory_mib: 8192, ..original }
         );
+    }
+
+    #[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64")))]
+    #[test]
+    fn preview_needs_bootable_media_and_an_idle_supported_host() {
+        use super::{BootOffer, Firmware, Status};
+
+        let mut editor = Editor::new(None, Definition::default());
+        assert_eq!(editor.boot_offer(&Status::NativeReady, false), Ok(BootOffer::None));
+
+        let mut media = plan("Fedora", 2);
+        let firmware = if cfg!(target_os = "linux") { Firmware::Bios } else { Firmware::Uefi };
+        media.config.firmware = firmware;
+        editor.suggest("fedora.iso".into(), media);
+        assert_eq!(editor.boot_offer(&Status::NativeReady, false), Ok(BootOffer::Live));
+        assert!(editor.id.is_none(), "selecting media never creates or starts a VM");
+        assert!(editor.boot_offer(&Status::NativeReady, true).unwrap_err().contains("current session"));
+        assert!(editor.boot_offer(&Status::Unsupported, false).unwrap_err().contains("unavailable"));
+
+        // Advertise only the firmware the current configuration does not use.
+        editor.iso_boot_modes = Some((firmware != Firmware::Bios, firmware != Firmware::Uefi));
+        assert!(editor.boot_offer(&Status::NativeReady, false).unwrap_err().contains(firmware.label()));
     }
 }
