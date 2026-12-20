@@ -27,6 +27,7 @@ pub(super) enum Choice {
     Memory(u32),
     Paste,
     Copy,
+    TypeText,
 }
 
 impl View {
@@ -43,6 +44,12 @@ impl View {
                     if MenuItem::new(label).enabled(options.active && !options.blocked).show(ui).ran {
                         pick.set(Some(Choice::Keys(chord)));
                     }
+                }
+                // Key presses, not clipboard sharing: nothing in the guest takes part.
+                if options.type_text
+                    && MenuItem::new("Type clipboard text").enabled(options.active && !options.blocked).show(ui).ran
+                {
+                    pick.set(Some(Choice::TypeText));
                 }
             }),
             MenuTitle::new("View", |ui| {
