@@ -61,7 +61,7 @@ mod tests {
         image
     }
 
-    fn parse(image: &[u8]) -> Result<(u64, Take<Cursor<&[u8]>>), Error> {
+    fn parse(image: &[u8]) -> Result<(u64, impl Read + '_), Error> {
         open(Cursor::new(image), image.len() as u64)
     }
 
