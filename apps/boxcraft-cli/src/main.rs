@@ -5,6 +5,7 @@ use boxcraft_engine::{
     Architecture, Definition, Firmware, Host, MachineId, Manager, Network, check_vm_creation, inspect, plan_install,
 };
 use boxcraft_engine::{Control, SnapshotAction};
+use boxcraft_provider::{self as remote, Power};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io::{IsTerminal, Read};
 use zeroize::Zeroizing;
@@ -14,15 +15,6 @@ enum DeviceAction {
     Connect,
     Disconnect,
     Eject,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Power {
-    Pause,
-    Resume,
-    Shutdown,
-    Reset,
-    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -201,6 +193,15 @@ enum Command {
     },
     /// Forget a definition by UUID. Never deletes media.
     Remove { id: MachineId },
+    /// Use an SSH-configured BoxCraft host instead of this computer.
+    Remote {
+        destination: remote::Destination,
+        /// Use this OpenSSH configuration in place of the default.
+        #[arg(long)]
+        ssh_config: Option<PathBuf>,
+        #[command(subcommand)]
+        request: remote::Operation,
+    },
     /// Serve read-only, line-delimited JSON-RPC on stdin and stdout.
     Rpc,
 }
@@ -329,14 +330,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({"id":id,"requested":format!("{control:?}")})
         }
         Command::Power { id, action, confirm } => {
-            let control = match action {
-                Power::Pause => Control::Pause,
-                Power::Resume => Control::Resume,
-                Power::Shutdown => Control::Shutdown,
-                Power::Off if confirm => Control::PowerOff,
-                Power::Reset if confirm => Control::Reset,
-                _ => return Err("Unsaved changes may be lost. Add --confirm to continue.".into()),
-            };
+            let control = action.control(confirm)?;
             open()?.control(id, control)?;
             json!({"id":id,"requested":format!("{control:?}")})
         }
@@ -405,6 +399,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Remove { id } => {
             open()?.remove(id)?;
             json!({"removed": id})
+        }
+        Command::Remote { destination, request, ssh_config } => {
+            if cli.library.is_some() {
+                return Err("For remote access, the library is selected on the server.".into());
+            }
+            remote::request(&destination, ssh_config.as_deref(), request)?
         }
         Command::Rpc => {
             rpc::serve(open()?)?;

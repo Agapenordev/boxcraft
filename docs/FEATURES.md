@@ -115,7 +115,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | REM02 | W9 26a | Connect to ESXi and vCenter, including Arm preview targets. Navigate hosts, clusters, pools, datastores, vApps and VMs and handle certificate changes. | M4 | Planned |
 | REM03 | W9 | Create, configure, upload, download, power, view console and monitor remote jobs. Cancel transfer and keep source intact. | M4 | Planned |
 | REM04 | W9 | Roles, privileges, users, sessions, privacy and stored exceptions. Clone a role and confirm denied actions stay denied after reconnect. | M4 | Planned |
-| REM05 | V W9 | Shared VM service and remote inventory, historical sharing workflows, cloud profiles, OCI import, export and control. Distinguish local from remote deletion. | M4 | Planned |
+| REM05 | V W9 | Shared VM service and remote inventory. [SSH provider](REMOTE.md) reports host, inventory and status; supported Linux x86-64 disk start and power are opt-in. Verify one trusted connection and reject an untrusted host key. Sharing, cloud profiles and transfer remain planned. | M4 | Partial |
 | REM06 | V | Live migration and teleportation. Preflight storage, CPU and device compatibility and abort without losing the source. | M4 | Planned |
 
 ## Automation and operations
