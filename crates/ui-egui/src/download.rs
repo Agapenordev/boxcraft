@@ -210,8 +210,8 @@ impl Catalog {
                     }
                 }
                 Installer::Vendor { name, details, url } => {
-                    installer_row(ui, name, name, details, |ui| {
-                        Link::new("Get ISO").url(url).show(ui);
+                    installer_row(ui, name, name, &format!("{details} · Publisher page"), |ui| {
+                        Link::new("Download").url(url).show(ui);
                     });
                 }
             });
