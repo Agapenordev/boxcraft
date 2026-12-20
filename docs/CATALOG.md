@@ -24,7 +24,7 @@ The desktop uses the system Downloads folder, falling back to the library’s Me
 | Alpine Standard 3.25.1 | x86, x86-64, Arm64 | [x86](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86/latest-releases.yaml), [x86-64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/latest-releases.yaml) and [Arm64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/latest-releases.yaml) |
 | FreeDOS 1.4 LiveCD | x86 BIOS | [FreeDOS release](https://www.freedos.org/download/) and [published ZIP checksums](https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/verify.txt) |
 
-## GNOME Boxes recommendations
+## GNOME Boxes recommendations and additional installers
 
 The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-logos/recommended-downloads.xml) reference operating-system families, mostly by osinfo-db ID, rather than providing checksummed downloads. BoxCraft includes direct ISO sources from the recommendations where available. Versions are BoxCraft pins and are not necessarily the older builds mentioned upstream. This is not a mirror of the broader [osinfo-db](https://libosinfo.org/download/) search corpus. BoxCraft does not execute the database’s install scripts or treat its media URLs as checksum-pinned downloads.
 
@@ -32,6 +32,7 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | --- | --- |
 | Fedora Workstation 45 and Fedora Silverblue 45 | Download for x86-64 or Arm64; [Fedora release checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/) |
 | Rocky Linux 10.3 | Download the boot installer for [x86-64](https://dl.rockylinux.org/pub/rocky/10.3/isos/x86_64/) or [Arm64](https://dl.rockylinux.org/pub/rocky/10.3/isos/aarch64/); installation may need networking |
+| AlmaLinux 10.3 | Download the network boot installer for [x86-64 (v3)](https://repo.almalinux.org/almalinux/10.3/isos/x86_64/CHECKSUM), [x86-64 (v2)](https://repo.almalinux.org/almalinux/10.3/isos/x86_64_v2/CHECKSUM) or [Arm64](https://repo.almalinux.org/almalinux/10.3/isos/aarch64/CHECKSUM) |
 | openSUSE Leap 16.0 | Download the [versioned Agama installer](https://download.opensuse.org/pub/opensuse/distribution/leap/16.0/installer/iso/) for x86-64 or Arm64 |
 | openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); rolling snapshots can expire |
 | Ubuntu and Debian | Verified downloads listed above |
