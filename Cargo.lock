@@ -651,7 +651,10 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "directories",
+ "flate2",
  "lzma-rs",
+ "rust-fs-core",
+ "rust-img-vmdk",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4753,6 +4756,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rust-fs-core"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8d5109c3aff2e9fbeedd31aee4a10c618f38b9fc09a000b35c707a92b8c2aaf"
+dependencies = [
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "rust-img-vmdk"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42ad1d2d68d646487a4b181c121bbe4b49f54c91bc4b5f6b1b7d805edbe3b8cf"
+dependencies = [
+ "flate2",
+ "rust-fs-core",
+ "serde",
 ]
 
 [[package]]

@@ -71,7 +71,7 @@ enum Command {
     Plan { iso: PathBuf },
     /// Preview an OVF or the first descriptor of an OVA without extraction.
     Inspect { path: PathBuf },
-    /// Import one local appliance with a raw disk (Linux x86-64 only). Leaves it powered off.
+    /// Import one local raw or stream-optimized VMDK appliance (Linux x86-64 only). Leaves it powered off.
     ImportAppliance {
         path: PathBuf,
         #[arg(long)]

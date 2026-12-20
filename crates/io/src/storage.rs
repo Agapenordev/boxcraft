@@ -58,6 +58,10 @@ pub struct RawAppliance {
     pub bytes: u64,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     file: std::fs::File,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    decoder: Option<Box<crate::appliance::vmdk::Decoder>>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    source_stamp: platform::FileStamp,
 }
 
 pub use platform::{allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, pending_clone};
@@ -287,22 +291,35 @@ mod platform {
 
     pub fn open_raw_appliance(path: &Path) -> Result<RawAppliance, Error> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
-        if extension.eq_ignore_ascii_case("ova") {
+        let (mut file, desc, offset, stored, source_stamp) = if extension.eq_ignore_ascii_case("ova") {
             let mut file = source_file(path)?;
-            let (desc, offset, bytes) = raw::ova(&mut file)?;
-            file.seek(IoSeekFrom::Start(offset))?;
-            reject_structured_media(&mut file)?;
-            return Ok(RawAppliance { name: desc.name, bytes, file });
-        }
-        if !extension.eq_ignore_ascii_case("ovf") {
+            let stamp = stamp(&file)?;
+            let (desc, offset, stored) = raw::ova(&mut file)?;
+            (file, desc, offset, stored, stamp)
+        } else if extension.eq_ignore_ascii_case("ovf") {
+            let desc = raw::read_descriptor(source_file(path)?)?;
+            let file = source_file(&path.with_file_name(&desc.file))?;
+            let stamp = stamp(&file)?;
+            (file, desc, 0, stamp.length, stamp)
+        } else {
             return Err(Error::Appliance("Choose an OVF or OVA file"));
+        };
+        raw::check_disk(&desc, stored)?;
+        let (bytes, decoder) = match desc.format {
+            raw::Format::Raw => {
+                file.seek(IoSeekFrom::Start(offset))?;
+                reject_structured_media(&mut file)?;
+                (stored, None)
+            }
+            raw::Format::StreamVmdk => {
+                let decoder = crate::appliance::vmdk::Decoder::open(file.try_clone()?, offset, stored, desc.capacity)?;
+                (decoder.virtual_size(), Some(Box::new(decoder)))
+            }
+        };
+        if source_stamp != stamp(&file)? {
+            return Err(Error::Disk("Appliance changed during import; no machine was registered".into()));
         }
-        let desc = raw::read_descriptor(source_file(path)?)?;
-        let mut file = source_file(&path.with_file_name(&desc.file))?;
-        let bytes = file.metadata()?.len();
-        raw::check_disk(&desc, bytes)?;
-        reject_structured_media(&mut file)?;
-        Ok(RawAppliance { name: desc.name, bytes, file })
+        Ok(RawAppliance { name: desc.name, bytes, file, decoder, source_stamp })
     }
 
     enum Source<'a> {
@@ -352,18 +369,27 @@ mod platform {
                 .arg(&source.image)
                 .arg(image))?;
         } else if let Source::Raw(source) = source {
-            // Work only on a privately staged exact range. qemu-img is told
-            // raw explicitly: no image probing, external data or backing paths.
+            // Stage only raw guest-visible bytes. Compressed VMDK is decoded
+            // in process, never passed to qemu-img or given external paths.
             free_space(parent, source.bytes.saturating_mul(2).saturating_add(GIB))?;
             let mut raw = tempfile::NamedTempFile::new_in(image.parent().expect("staging parent"))?;
             let before = stamp(&source.file)?;
-            if std::io::copy(&mut (&mut source.file).take(source.bytes), raw.as_file_mut())? != source.bytes
-                || before != stamp(&source.file)?
-            {
+            if before != source.source_stamp {
+                return Err(Error::Disk("Appliance changed during import; no machine was registered".into()));
+            }
+            let copied = if let Some(decoder) = &mut source.decoder {
+                let mut buffered = std::io::BufReader::with_capacity(1024 * 1024, decoder);
+                std::io::copy(&mut buffered, raw.as_file_mut())?
+            } else {
+                std::io::copy(&mut (&mut source.file).take(source.bytes), raw.as_file_mut())?
+            };
+            if copied != source.bytes || before != stamp(&source.file)? {
                 return Err(Error::Disk("Appliance changed during import; no machine was registered".into()));
             }
             raw.as_file_mut().rewind()?;
-            reject_structured_media(raw.as_file_mut())?;
+            if source.decoder.is_none() {
+                reject_structured_media(raw.as_file_mut())?;
+            }
             raw.as_file().sync_all()?;
             run(cmd.args(["convert", "-f", "raw", "-O", "qcow2"]).arg(raw.path()).arg(image))?;
             let capacity = u64::from(disk.gib) * GIB;
