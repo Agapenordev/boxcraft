@@ -5,6 +5,7 @@ mod console;
 mod download;
 mod drives;
 mod editor;
+mod guest_icons;
 mod install;
 mod manager;
 mod network;
@@ -181,7 +182,16 @@ impl Desktop {
                     .allocate_ui(egui::vec2(ui.available_width(), 44.), |ui| {
                         craft_ui::list::ListRow::new(cfg.name.clone())
                             .detail(format!("{}   ·   {status}", cfg.guest))
-                            .icon(IconId::new(if status == "Powered off" { "monitor" } else { "play_filled" }).into())
+                            .icon({
+                                let icon = guest_icons::icon(&cfg.guest);
+                                match status {
+                                    "Running" | "In background" => {
+                                        icon.badge(egui::Color32::from_rgb(102, 151, 56).into())
+                                    }
+                                    "Working" | "Paused" => icon.badge(egui::Color32::from_rgb(214, 148, 65).into()),
+                                    _ => icon,
+                                }
+                            })
                             .state(craft_ui::contract::RowState { selected, ..Default::default() })
                             .id_salt(machine.id.as_u128())
                             .enabled(!self.busy())

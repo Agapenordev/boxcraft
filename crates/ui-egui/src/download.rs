@@ -163,7 +163,7 @@ impl Catalog {
             let cached = dir.join(image.filename).is_file();
             let clicked = ui
                 .horizontal(|ui| {
-                    Icon::new(IconId::new("drive").into()).show(ui);
+                    crate::guest_icons::show(ui, image.name, image.name);
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 142.).max(125.));
                         Text::new(image.name).role(TypeRole::Title).show(ui);
@@ -213,7 +213,7 @@ impl Catalog {
             found = true;
             ui.separator();
             ui.horizontal(|ui| {
-                Icon::new(IconId::new("drive").into()).show(ui);
+                crate::guest_icons::show(ui, name, name);
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 142.).max(125.));
                     Text::new(name).role(TypeRole::Title).show(ui);
@@ -255,6 +255,7 @@ impl Catalog {
             for entry in matching.into_iter().skip(self.osinfo_page * PAGE).take(PAGE) {
                 ui.separator();
                 ui.horizontal(|ui| {
+                    crate::guest_icons::show(ui, entry.distro(), &entry.name);
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 142.).max(125.));
                         Text::new(entry.name.clone()).role(TypeRole::Title).show(ui);

@@ -12,7 +12,14 @@ The BoxCraft tortoise illustration was supplied by Dylan Taylor for use as the a
 
 The icon uses a 112 px corner radius on a 512 px tile, matching StencilCraft. The macOS bundle uses the same artwork on a centered 412 px tile to match the suite’s Dock icon margins.
 
-
 ## Installer catalog data
 
 The bundled [osinfo-db snapshot](crates/io/assets/osinfo-db/UPSTREAM.md) is distributed as a separate, unmodified GPL-2.0-or-later resource. The BoxCraft source remains under MIT or Apache-2.0.
+
+## Guest icons
+
+The catalog identifies Debian with the [Debian Open Use Logo, without lettering](https://www.debian.org/logos/openlogo-nd.svg),
+copyright © 1999 Software in the Public Interest, Inc., used under [CC BY-SA 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/).
+The bundled SVG omits Illustrator metadata and the external DTD; the artwork is unchanged.
+The other guest badges use Craft's glyphs or initials; no third-party endorsement or guest support is implied.
+No VirtualBox artwork or Microsoft Windows flag is bundled.

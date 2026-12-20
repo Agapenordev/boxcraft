@@ -28,6 +28,13 @@ pub struct Reference {
     release_date: String,
 }
 
+impl Reference {
+    /// Distribution key from upstream metadata, for matching a catalog row to its OS family.
+    pub fn distro(&self) -> &str {
+        &self.distro
+    }
+}
+
 /// Put the newest release of each distro, flavor, and architecture ahead of older media.
 pub fn sort_for_browse(references: &mut [Reference]) {
     let mut latest = BTreeMap::new();
