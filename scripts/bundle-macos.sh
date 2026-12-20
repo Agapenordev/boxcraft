@@ -17,6 +17,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 app="$tmp/BoxCraft.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$out/boxcraft" "$out/boxcraft-cli" "$out/boxcraft-vz" "$app/Contents/MacOS/"
+cp -R crates/io/assets/osinfo-db "$app/Contents/Resources/"
 sips -s format icns assets/boxcraft-icon-macos.png --out "$app/Contents/Resources/BoxCraft.icns" >/dev/null
 read -r _ version <<< "$("$out/boxcraft" --version)"
 cat > "$app/Contents/Info.plist" <<PLIST

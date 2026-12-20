@@ -20,7 +20,6 @@ pub(super) struct Catalog {
     osinfo_status: String,
     osinfo_page: usize,
     osinfo_started: bool,
-    osinfo_failed: bool,
 }
 
 struct Job {
@@ -42,16 +41,15 @@ pub(super) enum Event {
 }
 
 impl Catalog {
-    fn fetch_osinfo(&mut self, cache: PathBuf, ctx: Context) {
+    fn load_osinfo(&mut self, ctx: Context) {
         let (tx, rx) = mpsc::channel();
         self.osinfo_job = Some(rx);
         self.osinfo.clear();
         self.osinfo_page = 0;
         self.osinfo_started = true;
-        self.osinfo_failed = false;
-        self.osinfo_status = "Loading the upstream catalog…".into();
+        self.osinfo_status = "Loading more installers…".into();
         std::thread::spawn(move || {
-            let _ = tx.send(osinfo::fetch(&cache));
+            let _ = tx.send(osinfo::bundled());
             ctx.request_repaint();
         });
     }
@@ -64,9 +62,8 @@ impl Catalog {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, dir: PathBuf) -> Option<Event> {
-        let cache = dir.with_file_name("Catalog");
         if !self.osinfo_started {
-            self.fetch_osinfo(cache.clone(), ui.ctx().clone());
+            self.load_osinfo(ui.ctx().clone());
         }
         heading(ui, "Download an operating system");
         caption(ui, "Find an installer for your virtual machine.");
@@ -135,25 +132,18 @@ impl Catalog {
                     self.osinfo_job = None;
                 }
                 Ok(Err(e)) => {
-                    self.osinfo_status = format!("Could not load the upstream catalog: {e}");
-                    self.osinfo_failed = true;
+                    self.osinfo_status = format!("Could not load the included installer catalog: {e}");
                     self.osinfo_job = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.osinfo_status = "Catalog reader stopped.".into();
-                    self.osinfo_failed = true;
                     self.osinfo_job = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.osinfo_failed && Button::new("Retry upstream catalog").variant(Variant::SECONDARY).show(ui).clicked() {
-            self.fetch_osinfo(cache, ui.ctx().clone());
-        }
         if !self.osinfo_status.is_empty() {
-            if self.osinfo_job.is_some() || self.osinfo_failed {
-                caption(ui, &self.osinfo_status);
-            }
+            caption(ui, &self.osinfo_status);
         }
         let mut found = false;
         let mut section = "";
