@@ -348,7 +348,7 @@ mod platform {
     }
 
     pub(super) fn command(args: &[&str], image: &Path) -> Result<Vec<u8>, Error> {
-        run(Command::new("qemu-img").args(args).arg(image))
+        run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg).args(args).arg(image))
     }
 
     pub(super) fn run(cmd: &mut Command) -> Result<Vec<u8>, Error> {
@@ -440,7 +440,7 @@ mod platform {
             _ => None,
         };
         let tool = |action: &str| {
-            let mut cmd = Command::new("qemu-img");
+            let mut cmd = boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg);
             cmd.arg(action)
                 .arg("--object")
                 .arg(format!("secret,id={},file=/dev/stdin", if old.is_some() { "old" } else { "new" }));
@@ -732,7 +732,7 @@ mod platform {
     }
 
     fn make_image(parent: &Path, image: &Path, disk: &Disk, source: &mut Source<'_>) -> Result<(), Error> {
-        let mut cmd = Command::new("qemu-img");
+        let mut cmd = boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg);
         if let Source::Clone(source) = source {
             let size: serde_json::Value = serde_json::from_slice(&command(
                 &["measure", "--output=json", "-f", "qcow2", "-O", "qcow2"],
@@ -743,7 +743,7 @@ mod platform {
             free_space(parent, required.saturating_add(GIB))?;
             run(cmd.args(["convert", "-f", "qcow2", "-O", "qcow2"]).arg(&source.image).arg(image))?;
             // Check actual guest-visible sectors, not allocation or host metadata.
-            run(Command::new("qemu-img")
+            run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
                 .args(["compare", "-q", "-f", "qcow2", "-F", "qcow2"])
                 .arg(&source.image)
                 .arg(image))?;
@@ -776,9 +776,12 @@ mod platform {
                 return Err(Error::Disk("The target capacity is smaller than the source appliance disk".into()));
             }
             if capacity > source.bytes {
-                run(Command::new("qemu-img").args(["resize", "-f", "qcow2"]).arg(image).arg(capacity.to_string()))?;
+                run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
+                    .args(["resize", "-f", "qcow2"])
+                    .arg(image)
+                    .arg(capacity.to_string()))?;
             }
-            run(Command::new("qemu-img")
+            run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
                 .args(["compare", "-q", "-f", "raw", "-F", "qcow2"])
                 .arg(raw.path())
                 .arg(image))?;
@@ -980,7 +983,7 @@ mod platform {
                     }
                     (_, (firmware::Format::Qcow2, size)) => {
                         vars.set_len(size)?;
-                        run(Command::new("qemu-img")
+                        run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
                             .args(["convert", "-n", "-f", "qcow2", "-O", "raw"])
                             .arg(template)
                             .arg(&target))?;
@@ -1135,7 +1138,7 @@ mod platform {
             let lease = lease(path, &before)?;
             free_space(&lease.dir, GIB)?;
             let stage = tempfile::Builder::new().prefix("allocating-").tempfile_in(&lease.dir)?;
-            run(Command::new("qemu-img")
+            run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
                 .args(["create", "-q", "-f", "qcow2"])
                 .arg(stage.path())
                 .arg(format!("{}G", new.gib)))?;
@@ -1184,7 +1187,7 @@ mod platform {
             // As with snapshots, edit and check a private copy, then replace the image.
             let stage = stage_snapshot(&lease)?;
             inspect(stage.path(), &lease.disk)?;
-            run(Command::new("qemu-img")
+            run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
                 .args(["resize", "-q", "-f", "qcow2"])
                 .arg(stage.path())
                 .arg(format!("{}G", target.gib)))?;
