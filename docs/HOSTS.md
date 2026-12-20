@@ -1,6 +1,6 @@
 # Boot modes and host testing
 
-Live media opens without a persistent guest disk or a configured network adapter. On Linux x86-64, [managed disk sessions](STORAGE.md) can keep an installed OS and use NAT. The selected firmware and architecture are saved on the definition. **Auto** defaults to BIOS on Linux and UEFI for native 64-bit guests on Windows and macOS. The 32-bit x86 profile selects BIOS. Pick native images for the target architecture. There is no cross-architecture CPU emulation in this build.
+Live media opens without a persistent guest disk or a configured network adapter. On Linux x86-64, [managed disk sessions](STORAGE.md) can keep an installed OS and use NAT. The selected firmware and architecture are saved on the definition. **Auto** defaults to BIOS on Linux and UEFI for native 64-bit guests on Windows and macOS. The 32-bit x86 profile selects BIOS. Use native images with the default providers. An explicit CLI-only [QEMU preview](#cross-architecture-software-emulation) can run x86 BIOS media on other hosts.
 
 | Host | Provider and display | Status |
 | --- | --- | --- |
@@ -18,6 +18,19 @@ We installed 32-bit Alpine Linux 3.25.1 with BIOS on an 8 GiB managed disk. The 
 The FreeDOS 1.4 LiveCD uses a fallback RAM-disk driver on QEMU. Its startup script warns that some packages are unavailable even with 1 GiB RAM. The default 512 MiB preset reaches a working shell with the CD mounted. Use the live environment option. BoxCraft has no installation disk in this mode.
 
 Run `boxcraft-cli devices` or choose **USB & GPU** in the selected machine. Physical devices are opt-in for a single boot. The desktop rechecks the selected identifiers at launch. The CLI accepts one `--usb` and one `--gpu` argument with identifiers from that command. USB uses the Linux bus, address, vendor and product. Host input, hub and storage interfaces are excluded. A display adapter must be a spare, non-boot VGA device previously assigned to vfio-pci in its own IOMMU group. No host driver, permissions, binding, group or boot settings are changed. The guest retains its emulated VGA. A passed-through GPU may output on a physical monitor. Hardware assignment and release remain unverified. See [QEMU USB](https://www.qemu.org/docs/master/system/devices/usb.html) and the [Linux VFIO group model](https://www.kernel.org/doc/html/latest/driver-api/vfio.html).
+
+## Cross-architecture software emulation
+
+The default providers stay hardware accelerated. An explicit `live --emulate-with` path uses [QEMU's TCG accelerator](https://www.qemu.org/docs/master/system/introduction.html#virtualisation-accelerators) instead. Software CPU emulation is slower than native virtualization, but can run a 32-bit or 64-bit x86 BIOS guest on an Arm host. It is not a fallback when a native VM fails.
+
+Use a current, trusted installation of QEMU with its x86 system emulator and Cocoa display on macOS, GTK on Linux, or SDL on Windows. BoxCraft does not install, bundle or elevate QEMU. On a scratch library, select a trusted BIOS ISO such as FreeDOS:
+
+```sh
+boxcraft-cli --library ./scratch.json create FreeDOS --architecture x86 --firmware bios
+boxcraft-cli --library ./scratch.json live MACHINE_ID ./FD14LIVE.iso --emulate-with /path/to/qemu-system-x86_64
+```
+
+Use the UUID printed by `create`. A preview opens QEMU's own console window and never adds a writable disk, a guest NIC, device passthrough or a listening display. This first slice does not support Arm guests, UEFI, Windows 11 Setup, persistent disks or the embedded desktop console. Use only trusted media: running a guest is not a way to make an untrusted image safe.
 
 ## Windows 11 as a guest
 
