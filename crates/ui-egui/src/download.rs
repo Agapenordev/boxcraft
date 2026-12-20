@@ -3,6 +3,7 @@ use super::*;
 use boxcraft_engine::catalog::{self, IMAGES, Image};
 use boxcraft_engine::osinfo::{self, Reference};
 use craft_ui::buttons::Link;
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -20,10 +21,14 @@ pub(super) struct Catalog {
     osinfo_status: String,
     osinfo_page: usize,
     osinfo_started: bool,
+    cache: HashMap<&'static str, PathBuf>,
+    cache_scan: Option<CacheScan>,
+    destination: Option<PathBuf>,
 }
 
 struct Job {
-    name: &'static str,
+    name: String,
+    pinned: bool,
     progress: Arc<Mutex<(&'static str, u64, u64)>>,
     cancel: Arc<AtomicBool>,
     result: Receiver<Result<PathBuf, String>>,
@@ -35,10 +40,23 @@ impl Drop for Job {
     }
 }
 
+struct CacheScan {
+    cancel: Arc<AtomicBool>,
+    result: Receiver<HashMap<&'static str, PathBuf>>,
+}
+
+impl Drop for CacheScan {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 pub(super) enum Event {
     Close,
-    Use(PathBuf),
+    Use { path: PathBuf, pinned: bool },
 }
+
+const WINDOWS_URL: &str = "https://www.microsoft.com/en-us/software-download/windows11";
 
 impl Catalog {
     fn load_osinfo(&mut self, ctx: Context) {
@@ -74,7 +92,51 @@ impl Catalog {
         .inner
     }
 
-    fn show_contents(&mut self, ui: &mut Ui, dir: PathBuf, columns: usize) -> Option<Event> {
+    fn load_cache(&mut self, destination: &PathBuf, legacy: PathBuf, ctx: Context) {
+        let dirs = [destination.clone(), legacy];
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (tx, result) = mpsc::channel();
+        self.cache_scan = Some(CacheScan { cancel, result });
+        std::thread::spawn(move || {
+            let mut matches = HashMap::new();
+            for image in IMAGES {
+                if worker_cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut progress = |_, _, _| !worker_cancel.load(Ordering::Relaxed);
+                let locations = if dirs[0] == dirs[1] { &dirs[..1] } else { &dirs[..] };
+                for dir in locations {
+                    if matches!(catalog::verify_cached(image.id, dir, &mut progress), Ok(Some(_))) {
+                        matches.insert(image.id, dir.clone());
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(matches);
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_contents(&mut self, ui: &mut Ui, legacy: PathBuf, columns: usize) -> Option<Event> {
+        let destination = if let Some(dst) = &self.destination {
+            dst.clone()
+        } else {
+            let dst = catalog::download_directory(&legacy);
+            self.load_cache(&dst, legacy.clone(), ui.ctx().clone());
+            self.destination = Some(dst.clone());
+            dst
+        };
+        if let Some(scan) = &self.cache_scan {
+            match scan.result.try_recv() {
+                Ok(matches) => {
+                    self.cache = matches;
+                    self.cache_scan = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.cache_scan = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if !self.osinfo_started {
             self.load_osinfo(ui.ctx().clone());
         }
@@ -83,16 +145,19 @@ impl Catalog {
         ui.add_space(12.);
         if let Some(job) = &self.job {
             let (phase, n, total) = *job.progress.lock().unwrap();
-            Text::new(job.name).role(TypeRole::Title).show(ui);
-            caption(
-                ui,
-                &format!(
+            let pinned = job.pinned;
+            Text::new(job.name.clone()).role(TypeRole::Title).show(ui);
+            let detail = if total == 0 {
+                format!("{phase}   ·   {:.0} MiB", n as f64 / 1048576.)
+            } else {
+                format!(
                     "{phase}   ·   {:.0} / {:.0} MiB   ·   {:.1}%",
                     n as f64 / 1048576.,
                     total as f64 / 1048576.,
                     n as f64 * 100. / total as f64
-                ),
-            );
+                )
+            };
+            caption(ui, &detail);
             if action(ui, "Cancel download", "x_circle", Variant::SECONDARY) {
                 job.cancel.store(true, Ordering::Relaxed);
             }
@@ -100,9 +165,15 @@ impl Catalog {
             match job.result.try_recv() {
                 Ok(Ok(path)) => {
                     self.job = None;
-                    return Some(Event::Use(path));
+                    return Some(Event::Use { path, pinned });
                 }
-                Ok(Err(e)) => self.error = e,
+                Ok(Err(e)) => {
+                    self.error = e;
+                    if pinned {
+                        // Re-evaluate the affordance if a file disappeared or changed since the background scan.
+                        self.load_cache(&destination, legacy.clone(), ui.ctx().clone());
+                    }
+                }
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(_) => self.error = "Download worker stopped".into(),
             }
@@ -160,12 +231,7 @@ impl Catalog {
         }
         let query = self.query.to_lowercase();
         let mut found = false;
-        for (section, links) in [
-            ("Popular installers", catalog::NIGHTLY_INSTALLERS),
-            ("More current installers", &[][..]),
-            ("Older releases", &[][..]),
-            ("Vendor downloads", catalog::VENDOR_INSTALLERS),
-        ] {
+        for section in ["Popular installers", "More current installers", "Older releases"] {
             let mut rows: Vec<_> = IMAGES
                 .iter()
                 .filter(|image| {
@@ -175,23 +241,31 @@ impl Catalog {
                 })
                 .map(Installer::Pinned)
                 .collect();
-            rows.extend(
-                links
-                    .iter()
-                    .filter(|(name, _, _)| name.to_lowercase().contains(&query))
-                    .copied()
-                    .map(|(name, details, url)| Installer::Vendor { name, details, url }),
-            );
+            if section == "Popular installers" {
+                rows.extend(
+                    catalog::ROLLING_INSTALLERS
+                        .iter()
+                        .filter(|(name, arch, _)| self.available(*arch) && name.to_lowercase().contains(&query))
+                        .copied()
+                        .map(|(name, arch, url)| Installer::Rolling { name, arch, url }),
+                );
+                if "windows 11".contains(&query) {
+                    rows.push(Installer::Windows);
+                }
+            }
             if rows.is_empty() {
                 continue;
             }
             found = true;
             ui.add_space(8.);
             heading(ui, section);
-            let mut clicked = None;
+            let mut picked = None;
             installer_rows(ui, &rows, columns, |ui, installer| match *installer {
                 Installer::Pinned(image) => {
-                    let cached = dir.join(image.filename).is_file();
+                    let cached = self.cache.get(image.id);
+                    let checking = cached.is_none()
+                        && self.cache_scan.is_some()
+                        && (destination.join(image.filename).is_file() || legacy.join(image.filename).is_file());
                     let domain = image.url.split('/').nth(2).unwrap_or_default();
                     let details = format!(
                         "{}   ·   {:.0} MiB   ·   {domain}",
@@ -199,24 +273,25 @@ impl Catalog {
                         image.download_size as f64 / 1048576.
                     );
                     if installer_row(ui, image.name, image.name, &details, |ui| {
-                        action(
-                            ui,
-                            if cached { "Use ISO" } else { "Download" },
-                            if cached { "check" } else { "arrow_line_down" },
-                            Variant::SECONDARY,
-                        )
+                        iso_action(ui, cached.is_some(), checking)
                     }) {
-                        clicked = Some(image);
+                        picked = Some(Transfer::Pinned { image, cached: cached.cloned() });
                     }
                 }
-                Installer::Vendor { name, details, url } => {
-                    installer_row(ui, name, name, &format!("{details} · Publisher page"), |ui| {
-                        Link::new("Download").url(url).show(ui);
+                Installer::Rolling { name, arch, url } => {
+                    let details = format!("{}   ·   Rolling nightly", arch.label());
+                    if installer_row(ui, name, name, &details, |ui| iso_action(ui, false, false)) {
+                        picked = Some(Transfer::Direct { name: name.to_owned(), url: url.to_owned() });
+                    }
+                }
+                Installer::Windows => {
+                    installer_row(ui, "Windows", "Windows 11", "Microsoft download page   ·   x86-64", |ui| {
+                        Link::new("Download").url(WINDOWS_URL).show(ui);
                     });
                 }
             });
-            if let Some(image) = clicked {
-                self.start_download(image, dir, ui.ctx().clone());
+            if let Some(picked) = picked {
+                self.start_transfer(picked, destination, ui.ctx().clone());
                 return None;
             }
         }
@@ -227,6 +302,7 @@ impl Catalog {
                 .iter()
                 .filter(|entry| {
                     self.available(entry.arch)
+                        && catalog::iso_filename(&entry.url).is_ok()
                         && entry.name.to_lowercase().contains(&query)
                         && !IMAGES.iter().any(|image| {
                             image.arch == entry.arch && entry.url.rsplit('/').next() == Some(image.filename)
@@ -239,7 +315,7 @@ impl Catalog {
             if !matching.is_empty() {
                 ui.add_space(8.);
                 heading(ui, "More downloads");
-                caption(ui, "After downloading in your browser, attach the file with New → Choose ISO.");
+                caption(ui, "Publisher downloads without a pinned checksum.");
                 if pages > 1 {
                     ui.horizontal(|ui| {
                         if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
@@ -252,13 +328,18 @@ impl Catalog {
                     });
                 }
                 let start = self.osinfo_page * PAGE;
+                let mut picked = None;
                 installer_rows(ui, &matching[start..(start + PAGE).min(matching.len())], columns, |ui, entry| {
                     let domain = entry.url.split('/').nth(2).unwrap_or_default();
                     let details = format!("{}   ·   {domain}", entry.arch.label());
-                    installer_row(ui, entry.distro(), &entry.name, &details, |ui| {
-                        Link::new("Download").url(entry.url.as_str()).show(ui);
-                    });
+                    if installer_row(ui, entry.distro(), &entry.name, &details, |ui| iso_action(ui, false, false)) {
+                        picked = Some(Transfer::Direct { name: entry.name.clone(), url: entry.url.clone() });
+                    }
                 });
+                if let Some(picked) = picked {
+                    self.start_transfer(picked, destination, ui.ctx().clone());
+                    return None;
+                }
             }
         }
         if !found {
@@ -267,18 +348,30 @@ impl Catalog {
         None
     }
 
-    fn start_download(&mut self, image: &'static Image, destination: PathBuf, ctx: Context) {
+    fn start_transfer(&mut self, pick: Transfer, destination: PathBuf, ctx: Context) {
         self.error.clear();
+        let (name, pinned, total) = match &pick {
+            Transfer::Pinned { image, cached } => {
+                (image.name.to_owned(), true, if cached.is_some() { image.iso_size } else { image.download_size })
+            }
+            Transfer::Direct { name, .. } => (name.clone(), false, 0),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(Mutex::new(("Connecting", 0, image.download_size)));
+        let progress = Arc::new(Mutex::new(("Connecting", 0, total)));
         let (tx, result) = mpsc::channel();
-        self.job = Some(Job { name: image.name, progress: progress.clone(), cancel: cancel.clone(), result });
+        self.job = Some(Job { name, pinned, progress: progress.clone(), cancel: cancel.clone(), result });
         ctx.request_repaint();
         std::thread::spawn(move || {
-            let result = catalog::download(image.id, &destination, &mut |phase, done, total| {
+            let mut notify = |phase, done, total| {
                 *progress.lock().unwrap() = (phase, done, total);
                 !cancel.load(Ordering::Relaxed)
-            })
+            };
+            let result = match pick {
+                Transfer::Pinned { image, cached: Some(dir) } => catalog::verify_cached(image.id, &dir, &mut notify)
+                    .and_then(|path| path.ok_or_else(|| "The local ISO was moved or removed.".into())),
+                Transfer::Pinned { image, cached: None } => catalog::download(image.id, &destination, &mut notify),
+                Transfer::Direct { url, .. } => catalog::download_iso(&url, &destination, &mut notify),
+            }
             .map_err(|e| e.to_string());
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -288,7 +381,24 @@ impl Catalog {
 
 enum Installer {
     Pinned(&'static Image),
-    Vendor { name: &'static str, details: &'static str, url: &'static str },
+    Rolling { name: &'static str, arch: boxcraft_engine::Architecture, url: &'static str },
+    Windows,
+}
+
+enum Transfer {
+    Pinned { image: &'static Image, cached: Option<PathBuf> },
+    Direct { name: String, url: String },
+}
+
+fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
+    let (label, icon) = if cached {
+        ("Launch", "play_filled")
+    } else if checking {
+        ("Checking…", "check")
+    } else {
+        ("Download", "arrow_line_down")
+    };
+    Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).enabled(!checking).show(ui).clicked()
 }
 
 fn catalog_layout(available: f32) -> (f32, usize) {
@@ -333,7 +443,7 @@ fn image_section(id: &str) -> &'static str {
     match id {
         "ubuntu-2610" | "ubuntu-2610-arm" | "ubuntu-2604" | "ubuntu-2604-arm" | "fedora-45" | "fedora-45-arm"
         | "debian" | "debian-arm" | "freebsd" | "freebsd-arm" | "freebsd-151" | "freebsd-151-arm" | "silverblue-45"
-        | "silverblue-45-arm" | "tumbleweed" | "tumbleweed-arm" => "Popular installers",
+        | "silverblue-45-arm" | "tumbleweed" | "tumbleweed-arm" | "kde-nightly" | "freedos" => "Popular installers",
         "ubuntu" | "ubuntu-arm" | "ubuntu-server" | "ubuntu-server-arm" | "fedora" | "fedora-arm" | "silverblue"
         | "silverblue-arm" => "Older releases",
         _ => "More current installers",

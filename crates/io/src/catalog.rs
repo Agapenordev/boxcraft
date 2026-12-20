@@ -16,24 +16,10 @@ pub use images::IMAGES;
 mod direct_iso;
 pub use direct_iso::{download_iso, iso_filename};
 
-/// Vendor-managed media from the GNOME Boxes recommendations that BoxCraft cannot pin.
-pub const VENDOR_INSTALLERS: &[(&str, &str, &str)] = &[
-    (
-        "Red Hat Enterprise Linux",
-        "Red Hat account and vendor download",
-        "https://developers.redhat.com/products/rhel/download",
-    ),
-    (
-        "Endless OS",
-        "Vendor download with detached signature",
-        "https://support.endlessos.org/en/installation/direct-download",
-    ),
-];
-
-/// Rolling images go to publisher downloads rather than the pinned ISO downloader.
-pub const NIGHTLY_INSTALLERS: &[(&str, &str, &str)] = &[
-    ("GNOME OS Nightly", "Rolling nightly · Arm64 and x86-64", "https://os.gnome.org/"),
-    ("KDE Linux Nightly", "Rolling nightly · x86-64 only", "https://files.kde.org/kde-linux/"),
+/// Publisher URLs for rolling images without an immutable checksum pin.
+pub const ROLLING_INSTALLERS: &[(&str, Architecture, &str)] = &[
+    ("GNOME OS Nightly", Architecture::X86_64, "https://os.gnome.org/download/latest/gnome_os_x86_64.iso"),
+    ("GNOME OS Nightly", Architecture::Aarch64, "https://os.gnome.org/download/latest/gnome_os_aarch64.iso"),
 ];
 
 #[derive(Serialize, Debug)]

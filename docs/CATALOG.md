@@ -1,6 +1,6 @@
 # Installer catalog
 
-**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. Vendor links open in the browser. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
+**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. The Windows 11 row opens Microsoft’s download page; other displayed installers download inside BoxCraft. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
 
 ![The ISO browser filtered to x86 images on a Linux PC. Previously downloaded files have a Verify action.](catalog.png)
 
@@ -13,7 +13,7 @@ target/debug/boxcraft-cli download freedos ./Media
 target/debug/boxcraft-cli plan ./Media/FD14LIVE.iso
 ```
 
-The desktop uses a Media directory beside the selected inventory. It writes a temporary file on that filesystem, enforces a byte cap and checks the pinned digest while streaming. Cancellation takes effect on the next progress update. A concurrent download cannot replace the destination. A mismatched existing file remains untouched. To recover, move that file aside or choose a new location with the CLI. Live boot accepts user-supplied media independently and does not reauthenticate the ISO on every launch.
+The desktop uses the system Downloads folder, falling back to the library’s Media folder when Downloads is unavailable. Existing checksum-matching installer files in either location offer Launch, which rechecks the file and opens setup before any VM starts. It writes a temporary file on that filesystem, enforces a byte cap and checks the pinned digest while streaming. Cancellation takes effect on the next progress update. A concurrent download cannot replace the destination. A mismatched existing file remains untouched. To recover, move that file aside or choose a new location with the CLI. Live boot accepts user-supplied media independently and does not reauthenticate the ISO on every launch.
 
 ## Pinned sources reviewed 2026-12-19
 
@@ -26,7 +26,7 @@ The desktop uses a Media directory beside the selected inventory. It writes a te
 
 ## GNOME Boxes recommendations
 
-The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-logos/recommended-downloads.xml) reference operating-system families, mostly by osinfo-db ID, rather than providing checksummed downloads. BoxCraft covers the ten families through pinned downloads and vendor links. Versions are BoxCraft pins and are not necessarily the older builds mentioned upstream. This is not a mirror of the broader [osinfo-db](https://libosinfo.org/download/) search corpus. BoxCraft does not execute the database’s install scripts or treat its media URLs as checksum-pinned downloads.
+The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-logos/recommended-downloads.xml) reference operating-system families, mostly by osinfo-db ID, rather than providing checksummed downloads. BoxCraft includes direct ISO sources from the recommendations where available. Versions are BoxCraft pins and are not necessarily the older builds mentioned upstream. This is not a mirror of the broader [osinfo-db](https://libosinfo.org/download/) search corpus. BoxCraft does not execute the database’s install scripts or treat its media URLs as checksum-pinned downloads.
 
 | Family | BoxCraft route |
 | --- | --- |
@@ -35,17 +35,17 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | openSUSE Leap 16.0 | Download the [versioned Agama installer](https://download.opensuse.org/pub/opensuse/distribution/leap/16.0/installer/iso/) for x86-64 or Arm64 |
 | openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); rolling snapshots can expire |
 | Ubuntu and Debian | Verified downloads listed above |
-| Red Hat Enterprise Linux | [Get media from Red Hat](https://developers.redhat.com/products/rhel/download); an account may be required |
-| Endless OS | [Get the ISO and its detached signature from Endless](https://support.endlessos.org/en/installation/direct-download) |
-| GNOME OS Nightly | [Get the rolling installer from GNOME](https://os.gnome.org/) |
+| GNOME OS Nightly | [Rolling direct ISO download](https://os.gnome.org/docs/ci-outputs.html) for x86-64 or Arm64 |
+| KDE Linux Nightly | Pinned [Testing installer](https://linux.kde.org/docs/install/) for x86-64 |
+| FreeBSD 15.2 and 15.1 | [Release ISO checksums](https://download.freebsd.org/releases/ISO-IMAGES/) for x86-64 or Arm64 |
 
-For vendor links, pick the right guest architecture, verify the download as the vendor instructs, then use **New → Choose ISO**. BoxCraft’s architecture filter applies to its pinned downloads, not vendor links. Guided installation is unchanged.
+Entries with only a web page or sign-in route are omitted. Windows 11 is the lone exception: its link opens Microsoft’s x86-64 download page. Use **New → Choose ISO** after saving it.
 
 ## Browse the broader osinfo catalog
 
 Opening **Download ISO** also reads the included [osinfo-db 20260812 release](https://gitlab.com/libosinfo/osinfo-db/-/releases/v20260812) in the background. BoxCraft packages the original pinned metadata archive as a separate data resource. No network connection, cache, or folder selection is needed to browse it. BoxCraft reads installer references without extracting files or executing install scripts; actually downloading an ISO still needs a connection.
 
-Search names and use the architecture filter as usual. The **More downloads** section lists x86, x86-64 and Arm64 HTTPS media references. These are links, not checksum-pinned ISOs: some may be stale or unsupported. BoxCraft does not apply GNOME Boxes’ release or end-of-life filters or its app-specific metadata overlays. **Download** opens your browser; verify media with its publisher before using **New → Choose ISO**.
+Search names and use the architecture filter as usual. The **More downloads** section lists x86, x86-64 and Arm64 HTTPS media references. Only direct HTTPS ISO links are shown. BoxCraft checks the format before saving these images, but does not claim publisher checksum verification; older links may no longer be available. The downloader never overwrites existing files or starts the VM automatically.
 
 From the CLI, `boxcraft-cli catalog --osinfo` reads the same included catalog without opening a VM inventory. To read a separately obtained and verified archive offline, unpack it and pass its root directory with `--osinfo-dir`. Plain `catalog` and `download` still use only the built-in pins.
 
