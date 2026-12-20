@@ -1,5 +1,5 @@
 //! Bounded, one-request protocol behind OS-owned SSH authentication.
-use boxcraft_engine::{Control, Host, MachineId, Manager, Passthrough};
+use boxcraft_engine::{Control, Host, MachineId, Manager, Passthrough, Status};
 use clap::{Subcommand, ValueEnum};
 use craft_jsonrpc::{LineError, read_line};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     str::FromStr,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, ValueEnum, serde::Serialize, serde::Deserialize)]
@@ -38,6 +41,7 @@ const VERSION: u16 = 1;
 const SUBSYSTEM: &str = "boxcraft-provider";
 const MAX_REQUEST: usize = 4096;
 const MAX_REPLY: usize = 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(45);
 type Error = Box<dyn std::error::Error>;
 
 #[derive(Clone)]
@@ -99,7 +103,7 @@ struct Reply {
 
 fn frame(input: &mut impl BufRead, max: usize) -> Result<Vec<u8>, Error> {
     match read_line(input, max) {
-        Ok(Some(line)) => Ok(line.into()),
+        Ok(Some(line)) => Ok(line),
         Ok(None) => Err("Missing provider protocol message".into()),
         Err(LineError::TooLong) => Err("Provider protocol message exceeds the size limit".into()),
         Err(LineError::Io(err)) => Err(err.into()),
@@ -125,45 +129,75 @@ pub fn request(destination: &Destination, ssh_config: Option<&Path>, operation: 
     if let Some(config) = ssh_config {
         command.arg("-F").arg(config);
     }
-    let mut ssh = command
-        .args([
-            "-T",
-            "-oBatchMode=yes",
-            "-oStrictHostKeyChecking=yes",
-            "-oClearAllForwardings=yes",
-            "-oForwardAgent=no",
-            "-oForwardX11=no",
-            "-oControlMaster=no",
-            "-oControlPath=none",
-            "-oPermitLocalCommand=no",
-            "-oRemoteCommand=none",
-            "-oConnectTimeout=10",
-            "-oServerAliveInterval=10",
-            "-oServerAliveCountMax=2",
-            "-s",
-            "--",
-            &destination.0,
-            SUBSYSTEM,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let response = (|| -> Result<Reply, Error> {
-        let mut input = ssh.stdin.take().expect("piped SSH input");
-        write_frame(&mut input, &Request { version: VERSION, command: operation }, MAX_REQUEST)?;
-        drop(input);
-        let mut output = BufReader::new(ssh.stdout.take().expect("piped SSH output"));
-        let reply = serde_json::from_slice(&frame(&mut output, MAX_REPLY)?)?;
-        if !output.fill_buf()?.is_empty() {
-            return Err("Unexpected extra output from the provider".into());
+    command.args([
+        "-T",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oClearAllForwardings=yes",
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oControlMaster=no",
+        "-oControlPath=none",
+        "-oPermitLocalCommand=no",
+        "-oRemoteCommand=none",
+        "-oConnectTimeout=10",
+        "-oServerAliveInterval=10",
+        "-oServerAliveCountMax=2",
+        "-s",
+        "--",
+        &destination.0,
+        SUBSYSTEM,
+    ]);
+    transact_client(&mut command, operation, TIMEOUT)
+}
+
+fn transact_client(command: &mut Command, operation: Operation, timeout: Duration) -> Result<Value, Error> {
+    let deadline = Instant::now() + timeout;
+    let mut ssh = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut input = ssh.stdin.take().expect("piped SSH input");
+    let stdout = ssh.stdout.take().expect("piped SSH output");
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let timeout_message = "SSH provider request timed out. Check guest status before retrying a control.";
+    let worker = thread::Builder::new().spawn(move || {
+        let result = (|| -> Result<Reply, Error> {
+            write_frame(&mut input, &Request { version: VERSION, command: operation }, MAX_REQUEST)?;
+            drop(input);
+            let mut output = BufReader::new(stdout);
+            let reply = serde_json::from_slice(&frame(&mut output, MAX_REPLY)?)?;
+            if !output.fill_buf()?.is_empty() {
+                return Err("Unexpected extra output from the provider".into());
+            }
+            Ok(reply)
+        })();
+        let _ = sender.send(result.map_err(|error| error.to_string()));
+    });
+    let response = (|| -> Result<(Reply, std::process::ExitStatus), Error> {
+        worker?;
+        let reply =
+            receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(
+                |error| match error {
+                    mpsc::RecvTimeoutError::Timeout => timeout_message,
+                    mpsc::RecvTimeoutError::Disconnected => "SSH provider response reader failed",
+                },
+            )??;
+        // EOF alone does not guarantee that the SSH child exited.
+        loop {
+            if let Some(status) = ssh.try_wait()? {
+                break Ok((reply, status));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(timeout_message.into());
+            }
+            thread::sleep(left.min(Duration::from_millis(10)));
         }
-        Ok(reply)
     })();
     if response.is_err() {
+        // Do not retry. Closing this SSH connection cannot undo a remote mutation.
         let _ = ssh.kill();
+        let _ = ssh.wait();
     }
-    let status = ssh.wait()?;
-    let reply = response?;
+    let (reply, status) = response?;
     if !status.success() {
         return Err(format!("SSH provider connection failed ({status})").into());
     }
@@ -202,13 +236,17 @@ fn execute(operation: Operation, library: Option<PathBuf>, allow_power: bool) ->
     let managed_state = headless_power || cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let power_enabled = headless_power && allow_power;
     match operation {
-        Operation::Host {} => Ok(json!({
-            "host": Host::probe(),
-            "operations": {
-                "list": true, "status": true, "managed_state": managed_state,
-                "start_from_disk": power_enabled, "power": power_enabled, "interactive_console": false
-            },
-        })),
+        Operation::Host {} => {
+            let host = Host::probe();
+            let start_from_disk = power_enabled && matches!(host.status, Status::Available { .. });
+            Ok(json!({
+                "host": host,
+                "operations": {
+                    "list": true, "status": true, "managed_state": managed_state,
+                    "start_from_disk": start_from_disk, "power": power_enabled, "interactive_console": false
+                },
+            }))
+        }
         Operation::List {} => Ok(json!(Manager::open(library)?.machines())),
         Operation::Status { id } => {
             let manager = Manager::open(library)?;
@@ -293,6 +331,23 @@ mod tests {
                 .unwrap_err()
                 .contains("not enabled")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalls_before_eof_or_process_exit_are_bounded() {
+        for script in [
+            "cat >/dev/null; exec sleep 10",
+            "cat >/dev/null; printf '{\"version\":1,\"result\":{\"Ok\":null}}\n'; exec sleep 10",
+            "cat >/dev/null; printf '{\"version\":1,\"result\":{\"Ok\":null}}\n'; exec 1>&-; exec sleep 10",
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let start = Instant::now();
+            let error = transact_client(&mut command, Operation::Host {}, Duration::from_millis(100)).unwrap_err();
+            assert!(error.to_string().contains("timed out"), "{error}");
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
     }
 
     #[test]

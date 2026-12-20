@@ -57,7 +57,8 @@ boxcraft-cli remote boxcraft-lab status 00000000-0000-0000-0000-000000000000
 
 Host, inventory and definition status use the same protocol on supported builds
 regardless of operating system. When the engine has no managed-session backend,
-the status response reports `state: null`, not a guess that the guest is off.
+the status response reports `state: null`, not a guess that the guest is off. Disk-start availability also checks the
+server account’s KVM probe; per-machine and QEMU preflight still apply.
 Apple silicon can report its engine’s disk-lease-based running state, but it
 does not start its native-window guests from SSH. Windows currently reports
 definitions only, without Hyper-V managed start or power control. On Linux x86-64, the administrator can opt in with server
@@ -65,7 +66,7 @@ definitions only, without Hyper-V managed start or power control. On Linux x86-6
 disk and device checks still apply. Use `remote boxcraft-lab start ID` for
 an existing server-side disk or `remote boxcraft-lab power ID shutdown` for a
 graceful shutdown request. Off and reset require explicit confirmation. A
-connection loss during a power request has an uncertain outcome; check status
+connection loss or 45-second client deadline during a power request has an uncertain outcome; check status
 before trying again.
 
 The current CLI has no remote console, file transfer, installation, guest
