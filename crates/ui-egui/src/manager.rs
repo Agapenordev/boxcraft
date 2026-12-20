@@ -261,9 +261,7 @@ impl Desktop {
         response: &egui::Response,
     ) -> Option<MachineMenuRequest> {
         let state = self.context_state(id);
-        if state.context_items().next().is_none() {
-            return None;
-        }
+        state.context_items().next()?;
         let mut picked = None;
         Menu::context(format!("{name} actions"), response).id_salt(id.as_u128()).show(ui, |ui, _| {
             for (label, command) in state.context_items() {
