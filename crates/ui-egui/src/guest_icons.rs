@@ -7,13 +7,17 @@ use egui::{Color32, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    Debian,
+    Artwork(&'static str, &'static [u8]),
     Glyph(&'static str),
     Initial(&'static str),
     Unknown,
 }
 
-use Mark::{Debian, Glyph, Initial, Unknown};
+use Mark::{Artwork, Glyph, Initial, Unknown};
+
+const DEBIAN: Mark = Artwork("D", include_bytes!("../../../assets/guest-icons/debian-open-logo.svg"));
+const FREEDOS: Mark = Artwork("F", include_bytes!("../../../assets/guest-icons/freedos-fish.svg"));
+const NIXOS: Mark = Artwork("N", include_bytes!("../../../assets/guest-icons/nixos-snowflake.svg"));
 
 const ORANGE: (u8, u8, u8) = (214, 94, 39);
 const RED: (u8, u8, u8) = (216, 76, 101);
@@ -29,7 +33,8 @@ type Color = (u8, u8, u8);
 const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["windows", "microsoft windows", "tiny11", "tiny 11", "win"], Glyph("app_window"), BLUE),
     (&["ubuntu", "kubuntu", "xubuntu", "lubuntu", "edubuntu", "ubuntu-mate"], Initial("U"), ORANGE),
-    (&["debian"], Debian, RED),
+    (&["debian"], DEBIAN, RED),
+    (&["nixos", "nix os"], NIXOS, BLUE),
     (&["fedora", "silverblue", "kinoite"], Initial("F"), BLUE),
     (&["opensuse", "suse", "leap", "tumbleweed"], Initial("S"), GREEN),
     (&["red hat", "redhat", "rhel"], Initial("R"), RED),
@@ -50,7 +55,8 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["centos"], Initial("C"), VIOLET),
     (&["almalinux"], Initial("A"), ORANGE),
     (&["macos", "mac os", "os x", "darwin", "apple"], Glyph("monitor"), SLATE),
-    (&["freedos", "free dos", "ms-dos", "msdos", "dos"], Glyph("drive"), VIOLET),
+    (&["freedos", "free dos"], FREEDOS, VIOLET),
+    (&["ms-dos", "msdos", "dos"], Glyph("drive"), VIOLET),
     (&["os/2", "os2", "ecomstation", "arcaos", "ibm os/2"], Initial("O"), BLUE),
     (&["netware", "novell netware"], Glyph("network"), RED),
     (&["qnx"], Initial("Q"), TEAL),
@@ -79,7 +85,7 @@ pub(super) fn icon(name: &str) -> IconSpec<'static> {
 
 fn spec((mark, (r, g, b)): (Mark, Color), name: &str) -> IconSpec<'static> {
     let icon = match mark {
-        Debian => IconSpec::initial("D"),
+        Artwork(label, _) => IconSpec::initial(label),
         Glyph(id) => IconId::new(id).into(),
         Initial(label) => IconSpec::initial(label),
         Unknown if name.trim().is_empty() => return IconId::new("monitor").into(),
@@ -91,8 +97,8 @@ fn spec((mark, (r, g, b)): (Mark, Color), name: &str) -> IconSpec<'static> {
 pub(super) fn show(ui: &mut Ui, distro: &str, name: &str) {
     let family = badge(distro);
     let family = if family.0 == Unknown { badge(name) } else { family };
-    if family.0 == Debian {
-        Picture::svg("", include_bytes!("../../../assets/guest-icons/debian-open-logo.svg")).show(ui);
+    if let Artwork(_, svg) = family.0 {
+        Picture::svg("", svg).show(ui);
     } else {
         Icon::new(spec(family, name)).show(ui);
     }
@@ -111,7 +117,9 @@ mod tests {
             &["openSUSE Tumbleweed", "opensuse", "SUSE", "Leap 16.0"],
             &["Oracle Solaris", "Solaris", "oraclesolaris"],
             &["OS/2 Warp 4", "IBM OS/2", "os2", "eComStation", "ArcaOS"],
-            &["FreeDOS 1.4", "MS-DOS", "dos"],
+            &["FreeDOS 1.4", "freedos", "free dos"],
+            &["NixOS 26.05", "nixos", "nix os"],
+            &["MS-DOS", "dos"],
         ] {
             let expected = badge(group[0]);
             assert_ne!(expected.0, Unknown);
@@ -146,6 +154,9 @@ mod tests {
         ] {
             assert_ne!(badge(name).0, Unknown, "{name}");
         }
+        assert_eq!(badge("FreeDOS 1.4").0, FREEDOS);
+        assert_eq!(badge("NixOS 26.05").0, NIXOS);
+        assert_ne!(badge("MS-DOS").0, FREEDOS);
         assert_eq!(badge("Windowsill").0, Unknown);
         assert_eq!(badge("Custom Unix").0, Unknown);
         assert_ne!(icon("Custom Unix").source, icon("").source);
