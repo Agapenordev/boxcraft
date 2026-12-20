@@ -179,6 +179,10 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["circlelinux", "circle linux"], artwork!("boxes-preview/circlelinux.svg"), BLUE),
     (&["manjaro"], artwork!("boxes-preview/manjaro.svg"), GREEN),
     (&["kde linux", "kde-linux", "kdelinux"], artwork!("vendor-preview/kde-linux.png"), BLUE),
+    (&["eurolinux", "euro linux"], artwork!("vendor-preview/eurolinux.png"), BLUE),
+    (&["hyperbola"], artwork!("vendor-preview/hyperbola.png"), SLATE),
+    (&["slackware"], artwork!("vendor-preview/slackware.png"), BLUE),
+    (&["univention corporate server", "univention ucs", "ucs"], artwork!("vendor-preview/ucs.png"), BLUE),
     (&["linux", "gnu/linux"], TUX, TEAL),
     (&["cloud"], Glyph("cloud"), BLUE),
 ];
@@ -251,7 +255,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 32);
+        assert_eq!(seen.len(), 36);
         assert_eq!(catalog_badge("fedora", "Fedora Silverblue 45").0, badge("silverblue").0);
         assert_eq!(catalog_badge("suse", "openSUSE Tumbleweed").0, badge("opensuse").0);
         assert_ne!(badge("SUSE Linux Enterprise").0, badge("opensuse").0);
@@ -260,6 +264,22 @@ mod tests {
             assert!(matches!(badge(os).0, Artwork(_)), "{os}");
         }
         assert_eq!(catalog_badge("ubuntu", "Kubuntu 26.10").0, badge("kubuntu").0);
+    }
+
+    #[test]
+    fn remaining_osinfo_catalog_families_use_their_own_artwork() {
+        for (distro, title, file) in [
+            ("eurolinux", "EuroLinux 9", "vendor-preview/eurolinux.png"),
+            ("hyperbola", "Hyperbola GNU/Linux-libre 0.3", "vendor-preview/hyperbola.png"),
+            ("slackware", "Slackware 15.0", "vendor-preview/slackware.png"),
+            ("ucs", "Univention Corporate Server 5.0", "vendor-preview/ucs.png"),
+        ] {
+            let mark = catalog_badge(distro, title).0;
+            let Artwork(logo) = mark else { panic!("missing artwork for {distro}") };
+            assert_eq!(logo.file, file);
+            assert_eq!(badge(title).0, mark);
+            assert_eq!(catalog_badge(distro, "Unrecognized release name").0, mark);
+        }
     }
 
     #[test]
