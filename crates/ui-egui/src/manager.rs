@@ -42,6 +42,16 @@ struct ToolbarState {
 }
 
 impl ToolbarState {
+    fn boot_action(self) -> Option<(&'static str, Command, bool)> {
+        if self.disk {
+            Some(("Start VM", Command::StartDisk, self.start && PERSISTENT_HOST))
+        } else if self.media {
+            Some(("Start from ISO", Command::Start, self.start))
+        } else {
+            None
+        }
+    }
+
     fn machine_items(self) -> [(&'static str, &'static str, Command, bool); 13] {
         use Command::*;
         let Self { available, idle, disk, media, console, start, manage, snapshots, connect, .. } = self;
@@ -50,7 +60,7 @@ impl ToolbarState {
             ("boxcraft.settings", "Settings…", Settings, idle),
             ("boxcraft.media", "Choose ISO…", Media, idle),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
-            ("boxcraft.start-live", "Start live ISO", Start, start && media),
+            ("boxcraft.start-live", "Start from ISO", Start, start && media),
             ("boxcraft.start-disk", "Start from disk", StartDisk, start && disk && PERSISTENT_HOST),
             (
                 "boxcraft.install",
@@ -202,15 +212,13 @@ impl Desktop {
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         use Command::*;
         let state = self.toolbar_state(!self.busy());
-        let ToolbarState { available, idle, background, disk, media, console, start, connect, .. } = state;
+        let ToolbarState { available, idle, background, console, connect, .. } = state;
         let (primary_label, primary_action, primary_enabled) = if console {
             ("Show console", Console, true)
         } else if background {
             ("Reconnect", Connect, connect)
-        } else if disk {
-            ("Start from disk", StartDisk, start && PERSISTENT_HOST)
         } else {
-            ("Start live ISO", Start, start && media)
+            state.boot_action().unwrap_or(("Start from ISO", Start, false))
         };
         let pick = std::cell::Cell::new(None);
         let show_window_menu = {
@@ -374,6 +382,39 @@ impl Desktop {
                 }
             });
             return;
+        }
+        // Put the start action beside the selected machine, not only in the global toolbar.
+        if running.is_none() && !background && self.selection == Some(id) {
+            let state = self.toolbar_state(!self.busy());
+            let choice = ui
+                .horizontal_wrapped(|ui| {
+                    let boot = if let Some((label, command, enabled)) = state.boot_action() {
+                        Button::new(label)
+                            .icon(IconId::new("play_filled"))
+                            .variant(Variant::PRIMARY)
+                            .enabled(enabled && firmware.is_ok())
+                            .show(ui)
+                            .clicked()
+                            .then_some(command)
+                    } else if state.idle && action(ui, "Choose ISO…", "folder_open", Variant::PRIMARY) {
+                        Some(Command::Media)
+                    } else {
+                        None
+                    };
+                    let settings = Button::new("Settings")
+                        .icon(IconId::new("settings"))
+                        .variant(Variant::SECONDARY)
+                        .enabled(state.idle)
+                        .show(ui)
+                        .clicked()
+                        .then_some(Command::Settings);
+                    boot.or(settings)
+                })
+                .inner;
+            if let Some(command) = choice {
+                self.execute(command);
+                return;
+            }
         }
         let width = ui.available_width();
         let column = if width >= 570. { (width * 0.6).floor() } else { width };
@@ -543,7 +584,7 @@ impl Desktop {
                 if attached && action(ui, "Clone…", "cube", Variant::SECONDARY) {
                     self.execute(Command::Clone);
                 }
-                if attached && has_iso && action(ui, "Start live ISO", "play_filled", Variant::SECONDARY) {
+                if attached && has_iso && action(ui, "Start from ISO", "play_filled", Variant::SECONDARY) {
                     self.execute(Command::Start);
                 }
             });
@@ -709,4 +750,17 @@ fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
     assert!(blocked.bar.items().iter().any(|item| item.command.id == "boxcraft.download" && !item.enabled));
     let available = native_layout(ToolbarState { available: true, console: true, ..Default::default() });
     assert!(available.bar.items().iter().any(|item| item.command.id == "boxcraft.console" && item.enabled));
+}
+
+#[test]
+fn machine_start_action_prefers_disk_and_respects_availability() {
+    assert!(ToolbarState::default().boot_action().is_none());
+    let live = ToolbarState { media: true, start: true, ..Default::default() };
+    assert!(matches!(live.boot_action(), Some(("Start from ISO", Command::Start, true))));
+    let busy = ToolbarState { start: false, ..live };
+    assert!(matches!(busy.boot_action(), Some(("Start from ISO", Command::Start, false))));
+    let installed = ToolbarState { disk: true, ..live };
+    assert!(
+        matches!(installed.boot_action(), Some(("Start VM", Command::StartDisk, enabled)) if enabled == PERSISTENT_HOST)
+    );
 }
