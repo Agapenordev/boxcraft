@@ -28,7 +28,7 @@ use craft_ui::display::{Badge, Icon, Shade, Text};
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::shell::{SuiteFollow, app::ShellApp};
 use craft_ui::text::TextField;
-use editor::{Editor, Event};
+use editor::{AfterSave, Editor, Event};
 use egui::{Context, Panel, ScrollArea, Ui};
 
 const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
@@ -368,20 +368,21 @@ impl Desktop {
                 caption(ui, "Showing the first 128 systems. Use the CLI to list all systems.");
             }
         } else if let Some(editor) = &mut self.editor {
-            let can_install =
-                PERSISTENT_HOST && self.session.is_none() && matches!(self.host.status, Status::Available { .. });
-            let event = ui.push_id(editor.id, |ui| editor.show(ui, can_install)).inner;
+            let event = ui.push_id(editor.id, |ui| editor.show(ui, &self.host.status, self.session.is_some())).inner;
             match event {
                 Some(Event::Catalog) => self.catalog = Some(Default::default()),
                 Some(Event::ChooseIso) => self.choose_iso(None),
-                Some(event @ (Event::Save | Event::Install)) => match self.save() {
+                Some(Event::Save(follow_up)) => match self.save() {
                     Err(err) => self.message = err,
-                    Ok(()) if matches!(event, Event::Install) => {
-                        if let Some(id) = self.selection {
-                            self.review(id);
+                    Ok(()) => match follow_up {
+                        Some(AfterSave::Start) => self.start_selected_live(),
+                        Some(AfterSave::ReviewInstall) => {
+                            if let Some(id) = self.selection {
+                                self.review(id);
+                            }
                         }
-                    }
-                    Ok(()) => {}
+                        None => {}
+                    },
                 },
                 Some(Event::Cancel) => self.select(self.selection),
                 None => {}

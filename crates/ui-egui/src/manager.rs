@@ -99,6 +99,10 @@ impl ToolbarState {
 }
 
 impl Desktop {
+    pub(super) fn start_selected_live(&mut self) {
+        self.execute(Command::Start);
+    }
+
     fn execute(&mut self, cmd: Command) {
         let selected = self.selection;
         self.about = false;
