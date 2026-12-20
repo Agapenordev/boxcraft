@@ -199,11 +199,15 @@ impl Editor {
         {
             return Err(format!("This host allows up to {max_vcpus} virtual CPUs."));
         }
-        Ok(if super::PERSISTENT_HOST && matches!(status, Status::Available { .. }) {
-            BootOffer::LiveAndInstall
-        } else {
-            BootOffer::Live
-        })
+        Ok(
+            if (super::PERSISTENT_HOST && matches!(status, Status::Available { .. }))
+                || (super::APPLE_MANAGED_HOST && matches!(status, Status::NativeReady))
+            {
+                BootOffer::LiveAndInstall
+            } else {
+                BootOffer::Live
+            },
+        )
     }
 
     pub fn show(&mut self, ui: &mut Ui, status: &Status, session_open: bool) -> Option<Event> {
@@ -220,7 +224,10 @@ impl Editor {
             caption(
                 ui,
                 match &boot {
-                    Ok(BootOffer::Live | BootOffer::LiveAndInstall) => {
+                    Ok(BootOffer::LiveAndInstall) => {
+                        "Install to a writable disk, or preview the ISO without saving guest changes."
+                    }
+                    Ok(BootOffer::Live) => {
                         "This preview boots the ISO without a writable disk or network. Changes are discarded at power off."
                     }
                     Ok(BootOffer::None) => "Choose or download an ISO to start the machine from here.",
@@ -233,14 +240,19 @@ impl Editor {
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
-            let launch_label = if super::PERSISTENT_HOST { "Create and Start" } else { "Create and Preview" };
-            if start && action(ui, launch_label, "play_filled", Variant::PRIMARY) {
-                event = Some(Event::Save(Some(AfterSave::Start)));
-            }
-            if matches!(boot, Ok(BootOffer::LiveAndInstall))
-                && action(ui, "Create and Install…", "drive", Variant::SECONDARY)
-            {
+            let install = matches!(boot, Ok(BootOffer::LiveAndInstall));
+            if install && action(ui, "Create and Install…", "drive", Variant::PRIMARY) {
                 event = Some(Event::Save(Some(AfterSave::ReviewInstall)));
+            }
+            if start
+                && action(
+                    ui,
+                    "Create and Preview",
+                    "play_filled",
+                    if install { Variant::SECONDARY } else { Variant::PRIMARY },
+                )
+            {
+                event = Some(Event::Save(Some(AfterSave::Start)));
             }
             if action(
                 ui,
@@ -288,7 +300,7 @@ impl Editor {
         super::section(ui, "Hardware");
         if self.expanded {
             self.hardware(ui);
-            if super::PERSISTENT_HOST {
+            if super::MANAGED_DISK_HOST {
                 self.disk_capacity(ui);
                 self.network_choices(ui);
             }
@@ -299,8 +311,12 @@ impl Editor {
                 if self.cpus == "1" { "virtual CPU" } else { "virtual CPUs" },
                 self.memory,
             );
-            if super::PERSISTENT_HOST {
-                resources.push_str(&format!("   ·   {} GiB planned disk   ·   {}", self.disk, self.network.label()));
+            if super::MANAGED_DISK_HOST {
+                resources.push_str(&format!(
+                    "   ·   {} GiB for installation   ·   {}",
+                    self.disk,
+                    self.network.label()
+                ));
             }
             Text::new(resources).show(ui);
             caption(ui, &format!("{}  ·  Firmware  {}", self.architecture.label(), self.firmware.label()));
@@ -332,7 +348,7 @@ impl Editor {
                     ui,
                     if self.fixed_disk {
                         "Capacity is fixed for the attached virtual disk."
-                    } else if super::PERSISTENT_HOST {
+                    } else if super::MANAGED_DISK_HOST {
                         "Saving this capacity does not create a disk. Create one from the machine overview."
                     } else {
                         "This is a planned capacity. This host currently supports live ISOs, not writable virtual disks."
@@ -340,7 +356,7 @@ impl Editor {
                 );
             }
             SettingsPage::Network => {
-                if super::PERSISTENT_HOST {
+                if super::MANAGED_DISK_HOST {
                     self.network_choices(ui);
                     caption(ui, "This setting takes effect on the next disk boot. Live ISO sessions are offline.");
                 } else {
@@ -398,7 +414,7 @@ impl Editor {
                 if Button::new(mode.label())
                     .variant(if self.network == mode { Variant::PRIMARY } else { Variant::SECONDARY })
                     .selected(self.network == mode)
-                    .enabled(!super::PERSISTENT_HOST || matches!(mode, Network::Disconnected | Network::Nat))
+                    .enabled(!super::MANAGED_DISK_HOST || matches!(mode, Network::Disconnected | Network::Nat))
                     .show(ui)
                     .clicked()
                 {
@@ -548,7 +564,8 @@ mod tests {
         let firmware = if cfg!(target_os = "linux") { Firmware::Bios } else { Firmware::Uefi };
         media.config.firmware = firmware;
         editor.suggest("fedora.iso".into(), media);
-        assert_eq!(editor.boot_offer(&Status::NativeReady, false), Ok(BootOffer::Live));
+        let expected = if super::super::APPLE_MANAGED_HOST { BootOffer::LiveAndInstall } else { BootOffer::Live };
+        assert_eq!(editor.boot_offer(&Status::NativeReady, false), Ok(expected));
         assert!(editor.id.is_none(), "selecting media never creates or starts a VM");
         assert!(editor.boot_offer(&Status::NativeReady, true).unwrap_err().contains("current session"));
         assert!(editor.boot_offer(&Status::Unsupported, false).unwrap_err().contains("unavailable"));

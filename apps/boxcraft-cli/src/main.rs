@@ -148,6 +148,8 @@ enum Command {
     },
     /// Make an independent, powered-off copy of a disk guest without snapshot history.
     Clone { id: MachineId, name: String },
+    /// Export a stopped Linux managed disk as VDI, VHD or VMDK, selected by the filename extension.
+    ExportDisk { id: MachineId, destination: PathBuf },
     /// Press one guest key, such as enter, up, esc or f12. Ctrl-alt-del requires --confirm.
     SendKey {
         id: MachineId,
@@ -337,6 +339,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             };
             open()?.control(id, control)?;
             json!({"id":id,"requested":format!("{control:?}")})
+        }
+        Command::ExportDisk { id, destination } => {
+            json!(open()?.export_disk(id, &destination)?)
         }
         Command::Clone { id, name } => {
             let mut manager = open()?;
