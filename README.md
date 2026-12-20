@@ -16,7 +16,7 @@ Our goal is a familiar machine manager, a short path from ISO to desktop and the
 
 ## From an ISO to a working machine
 
-Choose **Download ISO** to browse [ten images](docs/CATALOG.md) across Ubuntu, Debian, Alpine and FreeDOS. BoxCraft checks the download against a pinned SHA-256 digest. Already have an installer? Choose **New → Choose ISO**. Review the suggested OS, architecture and resources, or open **Customize hardware**. Then choose how you want to start.
+Choose **Download ISO** to browse [verified installers and vendor links](docs/CATALOG.md), including the operating systems recommended by GNOME Boxes. BoxCraft checks the download against a pinned SHA-256 digest. Already have an installer? Choose **New → Choose ISO**. Review the suggested OS, architecture and resources, or open **Customize hardware**. Then choose how you want to start.
 
 - **Install OS → Guided setup** creates a new disk and installs the verified Ubuntu Server 24.04.5 amd64 image offline. Enter a username, hostname and password. When setup powers off, choose **Start from disk** and sign in.
 - **Install OS → Manual install** boots the installer with a writable disk. The guest installer controls partitioning. Choose this for other media, including older systems.
