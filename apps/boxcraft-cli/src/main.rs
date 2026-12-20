@@ -191,8 +191,14 @@ enum Command {
         #[command(flatten)]
         options: Options,
     },
-    /// Forget a definition by UUID. Never deletes media.
-    Remove { id: MachineId },
+    /// Forget a definition by UUID, optionally moving its own managed disk to BoxCraft Trash.
+    Remove {
+        id: MachineId,
+        #[arg(long, requires = "confirm")]
+        trash_disk: bool,
+        #[arg(long, requires = "trash_disk")]
+        confirm: bool,
+    },
     /// Use an SSH-configured BoxCraft host instead of this computer.
     Remote {
         destination: remote::Destination,
@@ -396,10 +402,14 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             manager.update(id, options.apply(config, name))?;
             json!(manager.get(id)?)
         }
-        Command::Remove { id } => {
+        Command::Remove { id, trash_disk: true, confirm: true } => {
+            json!({"removed": id, "disk": open()?.remove_with_disk(id)?})
+        }
+        Command::Remove { id, trash_disk: false, .. } => {
             open()?.remove(id)?;
             json!({"removed": id})
         }
+        Command::Remove { .. } => return Err("--trash-disk requires --confirm".into()),
         Command::Remote { destination, request, ssh_config } => {
             if cli.library.is_some() {
                 return Err("For remote access, the library is selected on the server.".into());

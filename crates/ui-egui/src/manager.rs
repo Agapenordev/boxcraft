@@ -108,6 +108,7 @@ impl Desktop {
         self.about = false;
         self.preview = None;
         self.confirm_remove = false;
+        self.confirm_disk_trash = None;
         self.message.clear();
         match cmd {
             Command::New => self.editor = Some(Editor::new(None, Definition::default())),
@@ -432,31 +433,84 @@ impl Desktop {
         let firmware = compatibility(&cfg);
         let fw = firmware.as_ref().map_or(cfg.firmware.label(), |f| f.label());
         if self.confirm_remove {
-            Text::new("Remove this definition? Files on disk will be kept.").show(ui);
-            if attached && let Ok(dir) = self.manager.disk_dir(id) {
+            use boxcraft_engine::DiskRemoval;
+            let can_trash = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+                && attached
+                && !background
+                && running.is_none()
+                && self.job.is_none();
+            let confirm_trash = self.confirm_disk_trash == Some(id);
+            let mut result = None;
+            if confirm_trash {
+                Text::new("Remove this machine and move its disk to BoxCraft Trash?").show(ui);
                 caption(
                     ui,
-                    &format!(
-                        "The disk and snapshots will remain in {}. Save this path before removing the definition.",
-                        dir.display()
-                    ),
+                    "The managed disk, snapshots, and EFI state move together. External ISOs are kept. Space is not freed until you delete the folder from BoxCraft's Trash.",
                 );
-            }
-            ui.horizontal(|ui| {
-                if action(ui, "Remove definition", "trash", Variant::DANGER) {
-                    match self.manager.remove(id) {
-                        Ok(()) => {
-                            self.media.remove(&id);
-                            self.views.remove(&id);
-                            self.select(self.manager.machines().first().map(|m| m.id));
-                        }
-                        Err(e) => self.message = e.to_string(),
+                ui.horizontal_wrapped(|ui| {
+                    if Button::new("Move disk to Trash")
+                        .icon(IconId::new("trash"))
+                        .variant(Variant::DANGER)
+                        .enabled(can_trash)
+                        .show(ui)
+                        .clicked()
+                    {
+                        result = Some(self.manager.remove_with_disk(id).map(|outcome| match outcome {
+                            DiskRemoval::MovedToTrash { path } => {
+                                format!("Machine removed. Disk kept in BoxCraft Trash at {}.", path.display())
+                            }
+                            DiskRemoval::Kept { path, reason } => {
+                                format!("Machine removed, but the disk stayed at {}. {reason}", path.display())
+                            }
+                        }));
                     }
+                    if Button::new("Back").show(ui).clicked() {
+                        self.confirm_disk_trash = None;
+                    }
+                });
+            } else {
+                Text::new("Remove this machine definition?").show(ui);
+                if attached && let Ok(dir) = self.manager.disk_dir(id) {
+                    caption(
+                        ui,
+                        &format!(
+                            "If you remove only the definition, its disk and snapshots stay at {}.",
+                            dir.display()
+                        ),
+                    );
+                } else {
+                    caption(ui, "Files on disk and external ISOs will be kept.");
                 }
-                if Button::new("Cancel").show(ui).clicked() {
-                    self.confirm_remove = false;
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "Remove definition only", "trash", Variant::DANGER) {
+                        result = Some(
+                            self.manager
+                                .remove(id)
+                                .map(|()| "Machine definition removed. Files were kept.".into())
+                                .map_err(|err| err.to_string()),
+                        );
+                    }
+                    if can_trash && Button::new("Remove and trash disk…").variant(Variant::SECONDARY).show(ui).clicked()
+                    {
+                        self.confirm_disk_trash = Some(id);
+                    }
+                    if Button::new("Cancel").show(ui).clicked() {
+                        self.confirm_remove = false;
+                        self.confirm_disk_trash = None;
+                    }
+                });
+            }
+            if let Some(result) = result {
+                match result {
+                    Ok(message) => {
+                        self.media.remove(&id);
+                        self.views.remove(&id);
+                        self.select(self.manager.machines().first().map(|m| m.id));
+                        self.message = message;
+                    }
+                    Err(message) => self.message = message,
                 }
-            });
+            }
             return;
         }
         // Put the start action beside the selected machine, not only in the global toolbar.

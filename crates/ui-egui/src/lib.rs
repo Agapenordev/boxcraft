@@ -55,6 +55,7 @@ pub struct Desktop {
     editor: Option<Editor>,
     filter: String,
     confirm_remove: bool,
+    confirm_disk_trash: Option<MachineId>,
     message: String,
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
@@ -98,6 +99,7 @@ impl Desktop {
             editor: None,
             filter: String::new(),
             confirm_remove: false,
+            confirm_disk_trash: None,
             message: String::new(),
             media: HashMap::new(),
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
@@ -133,6 +135,7 @@ impl Desktop {
         self.catalog = None;
         self.about = false;
         self.confirm_remove = false;
+        self.confirm_disk_trash = None;
         self.message.clear();
     }
 
