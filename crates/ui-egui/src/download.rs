@@ -408,7 +408,7 @@ fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
     } else {
         ("Download", "arrow_line_down")
     };
-    let mut button = Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).enabled(!checking);
+    let mut button = iso_button(label, icon).enabled(!checking);
     if button.measure_in(ui, Proposal::Ideal).x > ui.available_width() {
         craft_ui::buttons::IconButton::new(IconId::new(icon))
             .label(label)
@@ -420,6 +420,10 @@ fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
     } else {
         button.show(ui).clicked()
     }
+}
+
+fn iso_button(label: &'static str, icon: &'static str) -> Button<'static> {
+    Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).room_for("Download")
 }
 
 fn catalog_layout(available: f32) -> (f32, usize) {
@@ -474,6 +478,17 @@ fn image_section(id: &str) -> &'static str {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn launch_reserves_the_download_button_width() {
+        let ctx = Context::default();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let download = iso_button("Download", "arrow_line_down").measure_in(ui, Proposal::Ideal);
+            let launch = iso_button("Launch", "play_filled").measure_in(ui, Proposal::Ideal);
+            assert_eq!(launch.x, download.x);
+        });
+        frame.textures_delta.clear();
+    }
 
     #[test]
     fn catalog_stays_single_column_until_two_columns_fit() {
