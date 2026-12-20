@@ -21,7 +21,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | HOST07 | V W2 26a | 64-bit builds, interactive and unattended install, component choice, repair, upgrade, rollback and uninstall. Preserve user VMs after removal. | M2 | Planned |
 | HOST08 | V W2 W10 | Signed update and guest-tools channels, proxies, offline packages, release notes and privacy choices. An offline startup still succeeds. | M3 | Planned |
 | HOST09 | V W2 | Local help, web links, keyboard help, locales, accessibility and high DPI. Complete setup with keyboard and screen reader. | M2 | Planned |
-| LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. Reject a second stale writer and preserve the original file. In an empty library, start with New machine or Download ISO. | M0 | Working |
+| LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. On Linux x86-64, separately confirm moving a stopped managed disk to BoxCraft Trash. Reject a second stale writer and preserve the original file. In an empty library, start with New machine or Download ISO. | M0 | Working |
 | LIB02 | V W2 W4 | Search names and guest labels, select and view details. Sorting, favorites, recents and inventory scanning remain. | M1 | Partial |
 | LIB03 | V W2 W4 26a | Groups, nested folders, folder notes, metadata, creation and last-start times. Move a VM between groups without moving its disk. | M2 | Planned |
 | LIB04 | V W2 W4 | The manager previews one attached console and shows background disk guests. Detach and reconnect to the selected guest. Add tabs, detachable windows, reordered thumbnails, shortcuts and batch operations. | M2 | Partial |
@@ -115,7 +115,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | REM02 | W9 26a | Connect to ESXi and vCenter, including Arm preview targets. Navigate hosts, clusters, pools, datastores, vApps and VMs and handle certificate changes. | M4 | Planned |
 | REM03 | W9 | Create, configure, upload, download, power, view console and monitor remote jobs. Cancel transfer and keep source intact. | M4 | Planned |
 | REM04 | W9 | Roles, privileges, users, sessions, privacy and stored exceptions. Clone a role and confirm denied actions stay denied after reconnect. | M4 | Planned |
-| REM05 | V W9 | Shared VM service and remote inventory. [SSH provider](REMOTE.md) reports host, inventory and status; supported Linux x86-64 disk start and power are opt-in. Verify one trusted connection and reject an untrusted host key. Sharing, cloud profiles and transfer remain planned. | M4 | Partial |
+| REM05 | V W9 | Shared VM service and remote inventory. [SSH provider](REMOTE.md) reports host, inventory and status in the CLI and read-only desktop view; supported Linux x86-64 disk start and power are opt-in. Verify one trusted connection and reject an untrusted host key. Sharing, cloud profiles and transfer remain planned. | M4 | Partial |
 | REM06 | V | Live migration and teleportation. Preflight storage, CPU and device compatibility and abort without losing the source. | M4 | Planned |
 
 ## Automation and operations

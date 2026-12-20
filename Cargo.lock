@@ -712,6 +712,7 @@ name = "boxcraft-ui-egui"
 version = "0.1.0"
 dependencies = [
  "boxcraft-engine",
+ "boxcraft-provider",
  "craft-behavior",
  "craft-dialogs",
  "craft-menu",

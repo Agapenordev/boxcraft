@@ -10,6 +10,7 @@ mod guest_icons;
 mod install;
 mod manager;
 mod network;
+mod remote;
 mod viewer;
 use boxcraft_engine::{Device, Passthrough};
 use console::Running;
@@ -48,11 +49,13 @@ pub struct Desktop {
     native_menu: Option<craft_menu::NativeMenu>,
     manager: Manager,
     host: Host,
+    remote: remote::Page,
     appearance: SuiteFollow,
     selection: Option<MachineId>,
     editor: Option<Editor>,
     filter: String,
     confirm_remove: bool,
+    confirm_disk_trash: Option<MachineId>,
     message: String,
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
@@ -90,11 +93,13 @@ impl Desktop {
             native_menu: Self::install_native_menu(&ctx),
             manager,
             host: Host::probe(),
+            remote: Default::default(),
             appearance,
             selection,
             editor: None,
             filter: String::new(),
             confirm_remove: false,
+            confirm_disk_trash: None,
             message: String::new(),
             media: HashMap::new(),
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
@@ -130,6 +135,7 @@ impl Desktop {
         self.catalog = None;
         self.about = false;
         self.confirm_remove = false;
+        self.confirm_disk_trash = None;
         self.message.clear();
     }
 
@@ -230,7 +236,7 @@ impl Desktop {
         }
     }
 
-    fn host_info(&self, ui: &mut Ui) {
+    fn host_info(&mut self, ui: &mut Ui) {
         section(ui, "This computer");
         let platform = match self.host.os {
             "windows" => "Windows",
@@ -259,6 +265,14 @@ impl Desktop {
         });
         if let Some(detail) = detail {
             caption(ui, detail);
+        }
+        if Button::new("Remote Host…")
+            .variant(Variant::SECONDARY)
+            .enabled(!self.busy() && !self.confirm_remove && !self.dialogs.is_open() && self.dialogs.queued() == 0)
+            .show(ui)
+            .clicked()
+        {
+            self.remote.open();
         }
     }
 
@@ -388,6 +402,7 @@ impl ShellApp for Desktop {
     }
 
     fn logic(&mut self, ctx: &Context) {
+        self.remote.poll();
         for (pick, answer) in self.dialogs.take_answers() {
             match answer {
                 Answer::Paths(paths) => {
@@ -439,6 +454,10 @@ impl ShellApp for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        if self.remote.is_open() {
+            egui::CentralPanel::default().show(ui, |ui| self.remote.show(ui));
+            return;
+        }
         if !self.busy()
             && !self.confirm_remove
             && self.preview.is_none()

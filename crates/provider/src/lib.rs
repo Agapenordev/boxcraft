@@ -1,5 +1,5 @@
 //! Bounded, one-request protocol behind OS-owned SSH authentication.
-use boxcraft_engine::{Control, Host, MachineId, Manager, Passthrough, Status};
+use boxcraft_engine::{Control, Host, Machine, MachineId, Manager, Passthrough, Status};
 use clap::{Subcommand, ValueEnum};
 use craft_jsonrpc::{LineError, read_line};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,57 @@ pub fn request(destination: &Destination, ssh_config: Option<&Path>, operation: 
         SUBSYSTEM,
     ]);
     transact_client(&mut command, operation, TIMEOUT)
+}
+
+/// Inspect a provider without changing its inventory. Each request has its own deadline.
+pub fn overview(destination: &Destination) -> Result<(HostReport, Vec<Machine>), Error> {
+    let host = serde_json::from_value(request(destination, None, Operation::Host {})?)?;
+    let machines = serde_json::from_value(request(destination, None, Operation::List {})?)?;
+    Ok((host, machines))
+}
+
+pub fn machine_state(destination: &Destination, id: MachineId) -> Result<Option<String>, Error> {
+    #[derive(Deserialize)]
+    struct MachineState {
+        id: MachineId,
+        state: Option<String>,
+    }
+    let reply: MachineState = serde_json::from_value(request(destination, None, Operation::Status { id })?)?;
+    if reply.id != id {
+        return Err("Provider returned state for another machine".into());
+    }
+    Ok(reply.state)
+}
+
+#[derive(Deserialize)]
+pub struct HostReport {
+    pub host: ServerHost,
+    pub operations: Capabilities,
+}
+
+#[derive(Deserialize)]
+pub struct ServerHost {
+    pub os: String,
+    pub arch: String,
+    pub backend: String,
+    pub status: BackendStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum BackendStatus {
+    Available,
+    NativeReady,
+    Unavailable { reason: String },
+    Planned,
+    Unsupported,
+}
+
+#[derive(Deserialize)]
+pub struct Capabilities {
+    pub managed_state: bool,
+    pub start_from_disk: bool,
+    pub power: bool,
 }
 
 fn transact_client(command: &mut Command, operation: Operation, timeout: Duration) -> Result<Value, Error> {

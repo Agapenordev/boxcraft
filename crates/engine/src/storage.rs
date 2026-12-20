@@ -3,6 +3,15 @@ use super::{Disk, DiskLease, Error, MachineId, Manager, SnapshotAction, compatib
 use boxcraft_io::storage;
 use std::path::{Path, PathBuf};
 
+/// The definition was removed. Disk bytes are either in the library's Trash
+/// or still at their original path if the final filesystem move failed.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DiskRemoval {
+    MovedToTrash { path: PathBuf },
+    Kept { path: PathBuf, reason: String },
+}
+
 impl Manager {
     pub fn disk_dir(&self, id: MachineId) -> Result<PathBuf, String> {
         self.get(id).map_err(|e| e.to_string())?;
@@ -79,6 +88,32 @@ impl Manager {
         storage::import_disk(&self.path, &self.library, &next, id, raw).map_err(|err| err.to_string())?;
         self.library = next;
         Ok(id)
+    }
+
+    /// Remove a stopped definition and move its own managed disk directory to
+    /// the library's Trash. External media are not part of that directory.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn remove_with_disk(&mut self, id: MachineId) -> Result<DiskRemoval, String> {
+        let lease = self.lease(id)?;
+        if self.machine_state(id)? != "off" {
+            return Err("Shut down the machine before moving its disk to Trash".into());
+        }
+        lease.trash_destination().map_err(|e| e.to_string())?;
+        let mut next = self.library.clone();
+        next.machines.retain(|m| m.id != id);
+        // Publish the removal first. A stale library or failed save cannot
+        // move a disk out from under a still-registered VM.
+        self.commit(next).map_err(|e| e.to_string())?;
+        let path = lease.dir.clone();
+        match lease.move_to_trash() {
+            Ok(path) => Ok(DiskRemoval::MovedToTrash { path }),
+            Err(err) => Ok(DiskRemoval::Kept { path, reason: err.to_string() }),
+        }
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    pub fn remove_with_disk(&mut self, _: MachineId) -> Result<DiskRemoval, String> {
+        Err("Moving managed disks to BoxCraft Trash requires Linux x86-64".into())
     }
 
     pub fn allocate_disk(&mut self, id: MachineId) -> Result<Disk, String> {
