@@ -19,6 +19,12 @@ struct Args {
     /// Open an alternate machine library.
     #[arg(long)]
     library: Option<PathBuf>,
+    /// Run the SSH provider over stdio without opening a window.
+    #[arg(long, conflicts_with_all = ["iso", "inspect"])]
+    serve_provider: bool,
+    /// Allow supported disk start and power operations in provider mode.
+    #[arg(long, requires = "serve_provider")]
+    allow_provider_power: bool,
     /// Start guided setup from this local ISO. Never starts a VM automatically.
     #[arg(long)]
     iso: Option<PathBuf>,
@@ -39,6 +45,9 @@ fn start_maximized(spec: &AppSpec) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.serve_provider {
+        return boxcraft_provider::serve(args.library, args.allow_provider_power);
+    }
     let manager = Manager::open(args.library)?;
     let spec =
         AppSpec::new("ai.storyteller.boxcraft", "BoxCraft", Defaults::new([1000., 700.], [790., 520.])).icon(APP_ICON);

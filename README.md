@@ -99,6 +99,12 @@ For a manual install on Linux, use a new machine and replace the UUID below. The
 "$cli" start UUID
 ```
 
+## Use another computer as a provider
+
+Build the standalone server with `cargo build --locked -p boxcraft-server`. The
+[SSH provider guide](docs/REMOTE.md) explains connecting the CLI to another
+computer, supported controls, Windows setup and host-key verification.
+
 ## Connect an MCP client
 
 Build the CLI above, then configure a local stdio server with the absolute path to `boxcraft-cli` and the argument `mcp`. For a dedicated lab use `--library /absolute/path/to/lab.json mcp`. See the [client configuration and tool list](docs/MCP.md).
