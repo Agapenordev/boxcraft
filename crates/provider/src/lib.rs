@@ -1,5 +1,5 @@
 //! Bounded, one-request protocol behind OS-owned SSH authentication.
-use boxcraft_engine::{Control, Host, Machine, MachineId, Manager, Passthrough, Status};
+use boxcraft_engine::{Control, Disk, Host, Machine, MachineId, Manager, Passthrough, Status};
 use clap::{Subcommand, ValueEnum};
 use craft_jsonrpc::{LineError, read_line};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,12 @@ type Error = Box<dyn std::error::Error>;
 
 #[derive(Clone)]
 pub struct Destination(String);
+
+impl Destination {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl FromStr for Destination {
     type Err = &'static str;
@@ -158,17 +164,49 @@ pub fn overview(destination: &Destination) -> Result<(HostReport, Vec<Machine>),
     Ok((host, machines))
 }
 
-pub fn machine_state(destination: &Destination, id: MachineId) -> Result<Option<String>, Error> {
-    #[derive(Deserialize)]
-    struct MachineState {
-        id: MachineId,
-        state: Option<String>,
-    }
-    let reply: MachineState = serde_json::from_value(request(destination, None, Operation::Status { id })?)?;
+#[derive(Deserialize)]
+pub struct MachineStatus {
+    pub id: MachineId,
+    pub state: Option<String>,
+    pub disk: Option<Disk>,
+}
+
+pub fn machine_status(destination: &Destination, id: MachineId) -> Result<MachineStatus, Error> {
+    let reply: MachineStatus = serde_json::from_value(request(destination, None, Operation::Status { id })?)?;
     if reply.id != id {
         return Err("Provider returned state for another machine".into());
     }
-    Ok(reply.state)
+    Ok(reply)
+}
+
+/// Bounded control surface for the desktop. Force-off and reset remain CLI-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteControl {
+    Start,
+    Pause,
+    Resume,
+    Shutdown,
+}
+
+impl RemoteControl {
+    fn operation(self, id: MachineId) -> Operation {
+        let action = match self {
+            Self::Start => return Operation::Start { id },
+            Self::Pause => Power::Pause,
+            Self::Resume => Power::Resume,
+            Self::Shutdown => Power::Shutdown,
+        };
+        Operation::Power { id, action, confirm: false }
+    }
+
+    /// Make exactly one request. A lost reply does not imply that the command failed.
+    pub fn send(self, destination: &Destination, id: MachineId) -> Result<(), Error> {
+        let reply = request(destination, None, self.operation(id))?;
+        if reply.get("id") != Some(&json!(id)) {
+            return Err("Provider acknowledged a different machine".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -399,6 +437,25 @@ mod tests {
             assert!(error.to_string().contains("timed out"), "{error}");
             assert!(start.elapsed() < Duration::from_secs(2));
         }
+    }
+
+    #[test]
+    fn desktop_control_maps_only_typed_safe_operations_to_the_same_id() {
+        let id = MachineId::new_v4();
+        for (control, action) in
+            [(RemoteControl::Pause, "pause"), (RemoteControl::Resume, "resume"), (RemoteControl::Shutdown, "shutdown")]
+        {
+            assert_eq!(
+                serde_json::to_value(control.operation(id)).unwrap(),
+                json!({
+                    "operation": "power", "id": id, "action": action, "confirm": false,
+                })
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(RemoteControl::Start.operation(id)).unwrap(),
+            json!({"operation":"start", "id":id})
+        );
     }
 
     #[test]
