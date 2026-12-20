@@ -149,7 +149,10 @@ fn launch(
     if !matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]) {
         return Err("Choose a local drive for Hyper-V media".into());
     }
-    super::platform::command("live")?
+    let mut command = super::platform::command("live")?;
+    #[cfg(target_os = "macos")]
+    command.arg(&config.name);
+    command
         .env("BOXCRAFT_FIRMWARE", firmware.label())
         .env("BOXCRAFT_ISO", path)
         .env("BOXCRAFT_CPUS", config.cpus.to_string())

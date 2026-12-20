@@ -1,5 +1,6 @@
 //! The native Craft manager. Media selections live only in this window.
 mod activity;
+mod appliance;
 mod commands;
 mod console;
 mod download;
@@ -17,7 +18,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use boxcraft_engine::{Appliance, Definition, Host, MachineId, Manager, Status, inspect, plan_install};
+use boxcraft_engine::{Definition, Host, MachineId, Manager, Status, inspect, plan_install};
 use craft_behavior::IconId;
 use craft_dialogs::{Answer, Dialogs, FileDialog, Wake};
 use craft_theme::variant::Tone;
@@ -28,7 +29,7 @@ use craft_ui::display::{Badge, Icon, Shade, Text};
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::shell::{SuiteFollow, app::ShellApp};
 use craft_ui::text::TextField;
-use editor::{Editor, Event};
+use editor::{AfterSave, Editor, Event};
 use egui::{Context, Panel, ScrollArea, Ui};
 
 const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
@@ -52,7 +53,7 @@ pub struct Desktop {
     message: String,
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
-    preview: Option<(PathBuf, Appliance)>,
+    preview: Option<appliance::Preview>,
     session: Option<Running>,
     views: HashMap<MachineId, viewer::View>,
     catalog: Option<download::Catalog>,
@@ -271,7 +272,7 @@ impl Desktop {
         match inspect(&path) {
             Ok(appliance) => {
                 self.message.clear();
-                self.preview = Some((path, appliance));
+                self.preview = Some(appliance::Preview::new(path, appliance));
             }
             Err(err) => self.message = err.to_string(),
         }
@@ -344,47 +345,26 @@ impl Desktop {
             if action(ui, "Back", "arrow_left_fixed", Variant::SECONDARY) {
                 self.about = false;
             }
-        } else if let Some((path, preview)) = &self.preview {
-            heading(ui, "Appliance preview");
-            caption(ui, &path.display().to_string());
-            ui.add_space(14.);
-            section(ui, "Declared resources");
-            Text::new(format!(
-                "Systems  {}    ·    Disks  {}    ·    Networks  {}",
-                preview.systems.len(),
-                preview.disks,
-                preview.networks
-            ))
-            .show(ui);
-            ui.add_space(12.);
-            caption(ui, "Metadata only. Files and signatures have not been verified.");
-            if action(ui, "Close preview", "x_circle", Variant::SECONDARY) {
+        } else if let Some(preview) = &mut self.preview {
+            if preview.show(ui, self.manager.path(), self.session.is_none()) {
                 self.preview = None;
-                return;
-            }
-            ui.add_space(16.);
-            section(ui, "Virtual systems");
-            for name in preview.systems.iter().take(128) {
-                Text::new(name.chars().take(160).collect::<String>()).show(ui);
-            }
-            if preview.systems.len() > 128 {
-                caption(ui, "Showing the first 128 systems. Use the CLI to list all systems.");
             }
         } else if let Some(editor) = &mut self.editor {
-            let can_install =
-                PERSISTENT_HOST && self.session.is_none() && matches!(self.host.status, Status::Available { .. });
-            let event = ui.push_id(editor.id, |ui| editor.show(ui, can_install)).inner;
+            let event = ui.push_id(editor.id, |ui| editor.show(ui, &self.host.status, self.session.is_some())).inner;
             match event {
                 Some(Event::Catalog) => self.catalog = Some(Default::default()),
                 Some(Event::ChooseIso) => self.choose_iso(None),
-                Some(event @ (Event::Save | Event::Install)) => match self.save() {
+                Some(Event::Save(follow_up)) => match self.save() {
                     Err(err) => self.message = err,
-                    Ok(()) if matches!(event, Event::Install) => {
-                        if let Some(id) = self.selection {
-                            self.review(id);
+                    Ok(()) => match follow_up {
+                        Some(AfterSave::Start) => self.start_selected_live(),
+                        Some(AfterSave::ReviewInstall) => {
+                            if let Some(id) = self.selection {
+                                self.review(id);
+                            }
                         }
-                    }
-                    Ok(()) => {}
+                        None => {}
+                    },
                 },
                 Some(Event::Cancel) => self.select(self.selection),
                 None => {}
@@ -424,6 +404,7 @@ impl ShellApp for Desktop {
         #[cfg(target_os = "macos")]
         self.poll_native_menu(ctx);
         self.poll_storage(ctx);
+        self.poll_appliance_import(ctx);
         if let Some(active) = &mut self.session {
             active.update(ctx);
             match active.session.try_wait() {

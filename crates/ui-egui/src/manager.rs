@@ -99,6 +99,10 @@ impl ToolbarState {
 }
 
 impl Desktop {
+    pub(super) fn start_selected_live(&mut self) {
+        self.execute(Command::Start);
+    }
+
     fn execute(&mut self, cmd: Command) {
         let selected = self.selection;
         self.about = false;
@@ -432,7 +436,11 @@ impl Desktop {
         let fw = firmware.as_ref().map_or(cfg.firmware.label(), |f| f.label());
         if self.confirm_remove {
             use boxcraft_engine::DiskRemoval;
-            let can_trash = PERSISTENT_HOST && attached && !background && running.is_none() && self.job.is_none();
+            let can_trash = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+                && attached
+                && !background
+                && running.is_none()
+                && self.job.is_none();
             let confirm_trash = self.confirm_disk_trash == Some(id);
             let mut result = None;
             if confirm_trash {
@@ -591,12 +599,12 @@ impl Desktop {
                         group(ui, "Network", "network", &[("Disk boot", &network)]);
                     }
                 } else {
-                    group(
-                        ui,
-                        "Storage",
-                        "drive",
-                        &[("Optical drive", &file), ("Planned disk", &format!("{} GiB", cfg.disk_gib))],
-                    );
+                    let disk = if PERSISTENT_HOST {
+                        ("Planned disk", format!("{} GiB (not allocated)", cfg.disk_gib))
+                    } else {
+                        ("Virtual disk", "Not attached in live preview".to_owned())
+                    };
+                    group(ui, "Storage", "drive", &[("Optical drive", &file), (disk.0, &disk.1)]);
                     group(
                         ui,
                         "Network",

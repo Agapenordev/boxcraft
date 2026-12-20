@@ -7,12 +7,20 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+func consoleTitle(_ machineName: String?) -> String {
+    guard let name = machineName?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !name.isEmpty, name.unicodeScalars.count <= 80,
+          !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+    else { return "BoxCraft Live" }
+    return "\(name) – BoxCraft"
+}
+
 final class Console: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     let machine: VZVirtualMachine
     let window: NSWindow
     var failed = false
 
-    init(_ vm: VZVirtualMachine) {
+    init(_ vm: VZVirtualMachine, title: String) {
         machine = vm
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 768),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -23,7 +31,7 @@ final class Console: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         if #available(macOS 14.0, *) {
             view.automaticallyReconfiguresDisplay = true
         }
-        window.title = "BoxCraft Live"
+        window.title = title
         window.contentView = view
         window.delegate = self
         window.isReleasedWhenClosed = false
@@ -51,7 +59,7 @@ final class Console: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     func windowWillClose(_ notification: Notification) { end() }
 }
 
-func run(_ action: String) throws -> Bool {
+func run(_ action: String, machineName: String?) throws -> Bool {
     guard VZVirtualMachine.isSupported else { fail("Virtualization is unavailable on this Mac.") }
     if action == "probe" { return true }
     let env = ProcessInfo.processInfo.environment
@@ -87,7 +95,7 @@ func run(_ action: String) throws -> Bool {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let vm = VZVirtualMachine(configuration: config)
-    let console = Console(vm)
+    let console = Console(vm, title: consoleTitle(machineName))
     DispatchQueue.main.async {
         app.activate(ignoringOtherApps: true)
         vm.start { result in
@@ -99,6 +107,9 @@ func run(_ action: String) throws -> Bool {
 }
 
 do {
-    guard CommandLine.arguments.count == 2 else { fail("Expected probe, check or live.") }
-    exit(try run(CommandLine.arguments[1]) ? 0 : 1)
+    let arguments = CommandLine.arguments.dropFirst()
+    guard let action = arguments.first,
+          arguments.count == 1 || (action == "live" && arguments.count == 2)
+    else { fail("Expected probe, check or live [machine name].") }
+    exit(try run(action, machineName: arguments.dropFirst().first) ? 0 : 1)
 } catch { fail(error.localizedDescription) }
