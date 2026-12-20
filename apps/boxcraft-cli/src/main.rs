@@ -78,7 +78,7 @@ enum Command {
         #[arg(long, required = true)]
         trust_source: bool,
     },
-    /// Copy a standalone dynamic or fixed VirtualBox VDI (Linux x86-64 only). Leaves it powered off.
+    /// Copy a standalone VDI or fixed VHD (Linux x86-64 only). Leaves it powered off.
     ImportDisk {
         path: PathBuf,
         #[arg(long)]
@@ -285,7 +285,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
 
         Command::ImportDisk { path, name, architecture, firmware } => {
             let mut manager = open()?;
-            let id = manager.import_vdi(&path, name, architecture, firmware)?;
+            let id = manager.import_standalone_disk(&path, name, architecture, firmware)?;
             json!({ "id": id, "machine": manager.get(id)? })
         }
 

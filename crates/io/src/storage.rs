@@ -84,7 +84,9 @@ pub struct RawAppliance {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use platform::apple_disk_busy;
-pub use platform::{allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, open_vdi, pending_clone};
+pub use platform::{
+    allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, open_standalone_disk, pending_clone,
+};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "storage/apple.rs"]
@@ -102,7 +104,7 @@ mod platform {
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
         unsupported()
     }
-    pub fn open_vdi(_: &Path) -> Result<super::RawAppliance, Error> {
+    pub fn open_standalone_disk(_: &Path) -> Result<super::RawAppliance, Error> {
         unsupported()
     }
     pub fn open_raw_appliance(_: &Path) -> Result<super::RawAppliance, Error> {
@@ -324,20 +326,23 @@ mod platform {
         Ok(())
     }
 
-    pub fn open_vdi(path: &Path) -> Result<RawAppliance, Error> {
+    pub fn open_standalone_disk(path: &Path) -> Result<RawAppliance, Error> {
         let file = source_file(path)?;
         let source_stamp = stamp(&file)?;
-        let decoder = crate::appliance::vdi::Decoder::open(file.try_clone()?, source_stamp.length)?;
+        let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+        let (bytes, decoder): (u64, Box<dyn Read + Send>) = if extension.eq_ignore_ascii_case("vdi") {
+            let decoder = crate::appliance::vdi::Decoder::open(file.try_clone()?, source_stamp.length)?;
+            (decoder.virtual_size(), Box::new(decoder))
+        } else if extension.eq_ignore_ascii_case("vhd") {
+            let (size, stream) = crate::appliance::vhd::open(file.try_clone()?, source_stamp.length)?;
+            (size, Box::new(stream))
+        } else {
+            return Err(Error::Appliance("Choose a standalone .vdi or fixed .vhd disk"));
+        };
         if source_stamp != stamp(&file)? {
             return Err(Error::Disk("Source disk changed during import; no machine was registered".into()));
         }
-        Ok(RawAppliance {
-            name: "Imported VirtualBox disk".into(),
-            bytes: decoder.virtual_size(),
-            file,
-            decoder: Some(Box::new(decoder)),
-            source_stamp,
-        })
+        Ok(RawAppliance { name: "Imported virtual disk".into(), bytes, file, decoder: Some(decoder), source_stamp })
     }
 
     pub fn open_raw_appliance(path: &Path) -> Result<RawAppliance, Error> {
