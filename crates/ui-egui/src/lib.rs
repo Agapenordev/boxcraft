@@ -33,6 +33,10 @@ use editor::{AfterSave, Editor, Event};
 use egui::{Context, Panel, ScrollArea, Ui};
 
 const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+// Linux has the existing QEMU-only device, snapshot and forwarding features.
+// Apple silicon can run a managed disk via the native console.
+const APPLE_MANAGED_HOST: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+const MANAGED_DISK_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST;
 
 enum Pick {
     Installer(Option<MachineId>),

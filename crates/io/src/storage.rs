@@ -17,7 +17,10 @@ pub struct DiskLease {
     pub image: PathBuf,
     pub efi: Option<(PathBuf, PathBuf)>,
     pub disk: Disk,
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     _lock: crate::Locked,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    apple_lock: std::fs::File,
     snapshots: Vec<String>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     stamp: platform::FileStamp,
@@ -60,9 +63,15 @@ pub struct RawAppliance {
     file: std::fs::File,
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use platform::apple_disk_busy;
 pub use platform::{allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, pending_clone};
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "storage/apple.rs"]
+mod platform;
+
+#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
 mod platform {
     use super::{DiskLease, Error, Library, Machine, MachineId, Path, PathBuf, SnapshotAction, validate_name};
     fn unsupported<T>() -> Result<T, Error> {

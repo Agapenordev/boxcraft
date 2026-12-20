@@ -70,6 +70,7 @@ impl Manager {
 
     /// Remove a stopped definition and move its own managed disk directory to
     /// the library's Trash. External media are not part of that directory.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub fn remove_with_disk(&mut self, id: MachineId) -> Result<DiskRemoval, String> {
         let lease = self.lease(id)?;
         if self.machine_state(id)? != "off" {
@@ -86,6 +87,11 @@ impl Manager {
             Ok(path) => Ok(DiskRemoval::MovedToTrash { path }),
             Err(err) => Ok(DiskRemoval::Kept { path, reason: err.to_string() }),
         }
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    pub fn remove_with_disk(&mut self, _: MachineId) -> Result<DiskRemoval, String> {
+        Err("Moving managed disks to BoxCraft Trash requires Linux x86-64".into())
     }
 
     pub fn allocate_disk(&mut self, id: MachineId) -> Result<Disk, String> {

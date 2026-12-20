@@ -120,7 +120,7 @@ impl Review {
                     if Button::new(name)
                         .variant(if selected { Variant::PRIMARY } else { Variant::SECONDARY })
                         .selected(selected)
-                        .enabled(mode != Mode::Guided || eligibility.is_ok())
+                        .enabled(mode != Mode::Guided || (super::PERSISTENT_HOST && eligibility.is_ok()))
                         .show(ui)
                         .clicked()
                     {
@@ -128,7 +128,9 @@ impl Review {
                     }
                 }
             });
-            if let Err(why) = eligibility {
+            if !super::PERSISTENT_HOST {
+                caption(ui, "Follow the ISO installer in the console.");
+            } else if let Err(why) = eligibility {
                 caption(ui, why);
             }
         }
@@ -146,12 +148,16 @@ impl Review {
             Text::new("The installer can overwrite this machine’s existing disk. Back up important files first.")
                 .show(ui);
         } else if self.mode == Mode::Manual {
-            caption(
-                ui,
-                "Follow the installer in the console. Guided setup is available for Ubuntu Server 24.04.5 amd64.",
-            );
+            caption(ui, "Follow the installer in the console. It can write to the virtual disk.");
         } else {
             caption(ui, "Create an empty disk now and attach an installer later. The machine will stay powered off.");
+        }
+        if super::APPLE_MANAGED_HOST
+            && self.iso.is_some()
+            && self.mode != Mode::Blank
+            && cfg.network == Network::Disconnected
+        {
+            caption(ui, "Network is disconnected. For a network installer, select NAT in machine settings.");
         }
         ui.separator();
         section(ui, if existing { "Existing disk" } else { "New virtual disk" });

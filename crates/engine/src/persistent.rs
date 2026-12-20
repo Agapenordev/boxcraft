@@ -142,11 +142,24 @@ mod unsupported {
         pub fn capture(&self, _: MachineId) -> Result<super::Frame, String> {
             unavailable()
         }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         pub fn is_running(&self, _: MachineId) -> bool {
             false
         }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         pub fn machine_state(&self, _: MachineId) -> Result<String, String> {
             unavailable()
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        pub fn is_running(&self, id: MachineId) -> bool {
+            self.machine_state(id).is_ok_and(|state| state == "running")
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        pub fn machine_state(&self, id: MachineId) -> Result<String, String> {
+            let machine = self.get(id).map_err(|e| e.to_string())?;
+            let running = machine.disk.is_some()
+                && boxcraft_io::storage::apple_disk_busy(&self.path, id).map_err(|e| e.to_string())?;
+            Ok(if running { "running" } else { "off" }.into())
         }
         pub fn install_finished(&self, _: MachineId) -> bool {
             false
@@ -163,8 +176,20 @@ mod unsupported {
         pub fn reconnect(&self, _: MachineId) -> Result<LiveSession, String> {
             unavailable()
         }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         pub fn start(&self, _: MachineId, _: Option<&Path>, _: &Passthrough) -> Result<LiveSession, String> {
             unavailable()
+        }
+
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        pub fn start(&self, id: MachineId, iso: Option<&Path>, devices: &Passthrough) -> Result<LiveSession, String> {
+            if !devices.is_empty() {
+                return Err("Device passthrough is unavailable for Apple VM disks".into());
+            }
+            let lease = self.lease(id)?;
+            let (efi, lock) = lease.apple_boot_files().map_err(|e| e.to_string())?;
+            let machine = self.get(id).map_err(|e| e.to_string())?;
+            boxcraft_host::boot_apple_disk(&machine.config, iso, &efi, lock)
         }
         pub fn install(
             &mut self,
