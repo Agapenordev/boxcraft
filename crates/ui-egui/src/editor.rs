@@ -2,6 +2,7 @@ use super::{action, caption, heading};
 use boxcraft_engine::{Architecture, Definition, Firmware, MachineId, Network, SetupPlan};
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
+use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::pickers::ComboBox;
@@ -31,12 +32,22 @@ const GUEST_OS: &[&str] = &[
     "Other",
 ];
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SettingsPage {
+    #[default]
+    General,
+    Hardware,
+    Storage,
+    Network,
+}
+
 pub struct Editor {
     pub id: Option<MachineId>,
     pub iso: Option<PathBuf>,
     pub fixed_disk: bool,
     hint: String,
     expanded: bool,
+    settings_page: SettingsPage,
     suggested: Definition,
     name: String,
     guest: String,
@@ -66,6 +77,7 @@ impl Editor {
             fixed_disk: false,
             hint: String::new(),
             expanded: true,
+            settings_page: SettingsPage::default(),
             suggested: config.clone(),
             name: config.name,
             guest: config.guest,
@@ -145,49 +157,11 @@ impl Editor {
     pub fn show(&mut self, ui: &mut Ui, can_install: bool) -> Option<Event> {
         let mut event = None;
         let new = self.id.is_none();
-        heading(ui, if new { "New virtual machine" } else { "Edit virtual machine" });
         if new {
-            caption(ui, "Choose an installer for suggested settings, or fill in the details yourself.");
-            ui.add_space(12.);
-            ui.horizontal(|ui| {
-                if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
-                    event = Some(Event::ChooseIso);
-                }
-                if action(ui, "Download ISO", "arrow_line_down", Variant::GHOST) {
-                    event = Some(Event::Catalog);
-                }
-                if let Some(iso) = &self.iso {
-                    Text::new(iso.file_name().unwrap_or_default().to_string_lossy().into_owned()).show(ui);
-                }
-            });
-            if !self.hint.is_empty() {
-                caption(ui, &self.hint);
-            }
-        }
-        ui.add_space(18.);
-        super::section(ui, "Machine");
-        field(ui, "Name", &mut self.name, "My virtual machine");
-        self.guest_picker(ui);
-        ui.add_space(14.);
-        super::section(ui, "Hardware");
-        if self.expanded {
-            self.hardware(ui);
+            self.setup(ui, &mut event);
         } else {
-            Text::new(format!(
-                "{} {}   ·   {} MiB memory   ·   {} GiB disk   ·   {}",
-                self.cpus,
-                if self.cpus == "1" { "virtual CPU" } else { "virtual CPUs" },
-                self.memory,
-                self.disk,
-                self.network.label()
-            ))
-            .show(ui);
-            caption(ui, &format!("{}  ·  Firmware  {}", self.architecture.label(), self.firmware.label()));
-            if action(ui, "Customize hardware", "settings", Variant::SECONDARY) {
-                self.expanded = true;
-            }
+            self.settings(ui);
         }
-
         ui.add_space(18.);
         caption(
             ui,
@@ -214,6 +188,96 @@ impl Editor {
         event
     }
 
+    fn setup(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+        heading(ui, "New virtual machine");
+        caption(ui, "Choose an installer for suggested settings, or fill in the details yourself.");
+        ui.add_space(12.);
+        ui.horizontal(|ui| {
+            if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
+                *event = Some(Event::ChooseIso);
+            }
+            if action(ui, "Download ISO", "arrow_line_down", Variant::GHOST) {
+                *event = Some(Event::Catalog);
+            }
+            if let Some(iso) = &self.iso {
+                Text::new(iso.file_name().unwrap_or_default().to_string_lossy().into_owned()).show(ui);
+            }
+        });
+        if !self.hint.is_empty() {
+            caption(ui, &self.hint);
+        }
+        ui.add_space(18.);
+        super::section(ui, "Machine");
+        self.general(ui);
+        ui.add_space(14.);
+        super::section(ui, "Hardware");
+        if self.expanded {
+            self.hardware(ui);
+            self.disk_capacity(ui);
+            self.network_choices(ui);
+        } else {
+            Text::new(format!(
+                "{} {}   ·   {} MiB memory   ·   {} GiB disk   ·   {}",
+                self.cpus,
+                if self.cpus == "1" { "virtual CPU" } else { "virtual CPUs" },
+                self.memory,
+                self.disk,
+                self.network.label()
+            ))
+            .show(ui);
+            caption(ui, &format!("{}  ·  Firmware  {}", self.architecture.label(), self.firmware.label()));
+            if action(ui, "Customize hardware", "settings", Variant::SECONDARY) {
+                self.expanded = true;
+            }
+        }
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        heading(ui, "Machine settings");
+        caption(ui, &self.suggested.name);
+        ui.add_space(12.);
+        let sections = [
+            Entry::new(SettingsPage::General, "General"),
+            Entry::new(SettingsPage::Hardware, "Hardware"),
+            Entry::new(SettingsPage::Storage, "Storage"),
+            Entry::new(SettingsPage::Network, "Network"),
+        ];
+        Segmented::new("Settings section", Bind::bound(&mut self.settings_page), &sections).show(ui);
+        ui.separator();
+        ui.add_space(8.);
+        match self.settings_page {
+            SettingsPage::General => self.general(ui),
+            SettingsPage::Hardware => self.hardware(ui),
+            SettingsPage::Storage => {
+                self.disk_capacity(ui);
+                caption(
+                    ui,
+                    if self.fixed_disk {
+                        "Capacity is fixed for the attached virtual disk."
+                    } else if super::PERSISTENT_HOST {
+                        "Saving this capacity does not create a disk. Create one from the machine overview."
+                    } else {
+                        "This is a planned capacity. This host currently supports live ISOs, not writable virtual disks."
+                    },
+                );
+            }
+            SettingsPage::Network => {
+                if super::PERSISTENT_HOST {
+                    self.network_choices(ui);
+                    caption(ui, "This setting takes effect on the next disk boot. Live ISO sessions are offline.");
+                } else {
+                    readout(ui, "Saved network", self.network.label());
+                    caption(ui, "This host's live ISO sessions run offline. The saved configuration is unchanged.");
+                }
+            }
+        }
+    }
+
+    fn general(&mut self, ui: &mut Ui) {
+        field(ui, "Name", &mut self.name, "My virtual machine");
+        self.guest_picker(ui);
+    }
+
     fn guest_picker(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             field_label(ui, "Guest OS");
@@ -230,23 +294,26 @@ impl Editor {
 
     fn hardware(&mut self, ui: &mut Ui) {
         if self.fixed_disk {
-            Text::new(format!(
-                "{}   ·   {}   ·   {} GiB disk",
-                self.architecture.label(),
-                self.firmware.label(),
-                self.disk
-            ))
-            .show(ui);
-            caption(ui, "Architecture, firmware and capacity are fixed for this disk.");
+            readout(ui, "Architecture", self.architecture.label());
+            readout(ui, "Firmware", self.firmware.label());
+            caption(ui, "Architecture and firmware are fixed for the attached virtual disk.");
         } else {
             choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
             choices(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label);
         }
         field(ui, "Virtual CPUs", &mut self.cpus, "Count");
         field(ui, "Memory (MiB)", &mut self.memory, "MiB");
-        if !self.fixed_disk {
+    }
+
+    fn disk_capacity(&mut self, ui: &mut Ui) {
+        if self.fixed_disk {
+            readout(ui, "Disk capacity", &format!("{} GiB", self.disk));
+        } else {
             field(ui, "Disk (GiB)", &mut self.disk, "GiB");
         }
+    }
+
+    fn network_choices(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             field_label(ui, "Network");
             for mode in Network::ALL {
@@ -291,6 +358,13 @@ fn field_label(ui: &mut Ui, label: &'static str) {
     ui.vertical(|ui| {
         ui.set_width(118.);
         Text::new(label).show(ui);
+    });
+}
+
+fn readout(ui: &mut Ui, label: &'static str, value: &str) {
+    ui.horizontal(|ui| {
+        field_label(ui, label);
+        Text::new(value.to_owned()).show(ui);
     });
 }
 
@@ -352,5 +426,35 @@ mod tests {
         let config = Definition { name: "Lab".into(), guest: "Local VM distro".into(), ..Definition::default() };
         let editor = Editor::new(None, config);
         assert_eq!(editor.definition().unwrap().guest, "Local VM distro");
+    }
+
+    #[test]
+    fn machine_settings_keeps_edits_across_pages_and_preserves_the_disk_profile() {
+        use super::{Architecture, Firmware, MachineId, SettingsPage};
+
+        let original = Definition {
+            name: "Workstation".into(),
+            guest: "Ubuntu".into(),
+            architecture: Architecture::X86_64,
+            firmware: Firmware::Uefi,
+            disk_gib: 80,
+            network: Network::Nat,
+            ..Definition::default()
+        };
+        let id = MachineId::new_v4();
+        let mut editor = Editor::new(Some(id), original.clone());
+        editor.fixed_disk = true;
+        editor.name = "Development".into();
+        editor.settings_page = SettingsPage::Hardware;
+        editor.cpus = "4".into();
+        editor.memory = "8192".into();
+        editor.settings_page = SettingsPage::Storage;
+        editor.settings_page = SettingsPage::Network;
+
+        assert_eq!(editor.id, Some(id));
+        assert_eq!(
+            editor.definition().unwrap(),
+            Definition { name: "Development".into(), cpus: 4, memory_mib: 8192, ..original }
+        );
     }
 }
