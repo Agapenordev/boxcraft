@@ -26,7 +26,7 @@ impl Manager {
         Ok(new_id)
     }
 
-    /// Install a private copy of a trusted raw appliance; never power it on.
+    /// Install a private copy of a trusted supported appliance; never power it on.
     pub fn import_appliance(
         &mut self,
         path: &Path,

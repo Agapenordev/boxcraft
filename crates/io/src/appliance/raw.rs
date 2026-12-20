@@ -6,21 +6,29 @@ use std::io::{Read, Seek, SeekFrom};
 
 pub(crate) const MAX_DISK: u64 = 128 * 1024 * 1024 * 1024;
 const TAR_BLOCK: usize = 512;
-const INVALID: Error = Error::Appliance("Expected one OVF virtual system and one explicitly raw disk");
+const INVALID: Error = Error::Appliance("Expected one OVF virtual system with one raw or stream-optimized VMDK disk");
 const BAD_ARCHIVE: Error = Error::Appliance("Expected a complete descriptor-first OVA with simple regular members");
 const BAD_NAME: Error = Error::Appliance("Appliance member names must be local filenames, without paths or URLs");
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Format {
+    Raw,
+    StreamVmdk,
+}
+
 pub(crate) struct Descriptor {
+    pub format: Format,
     pub name: String,
     pub file: String,
     pub size: Option<u64>,
     pub capacity: Option<u64>,
 }
 
-fn basename(name: &str) -> Result<&str, Error> {
+pub(super) fn basename(name: &str) -> Result<&str, Error> {
     if name.len() <= 100
         && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && !name.ends_with(' ')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
     {
         Ok(name)
     } else {
@@ -43,12 +51,18 @@ pub(crate) fn read_descriptor(input: impl Read) -> Result<Descriptor, Error> {
         .unwrap_or_else(|| system.attr("ovf:id").unwrap_or("Imported appliance").to_owned());
     let mut disks = root.children("ovf:DiskSection").flat_map(|s| s.children("ovf:Disk"));
     let disk = disks.next().ok_or(INVALID)?;
-    if disks.next().is_some()
-        || !disk.attr("ovf:format").is_some_and(|f| f.eq_ignore_ascii_case("raw"))
-        || disk.attr("ovf:parentRef").is_some()
-    {
+    if disks.next().is_some() || disk.attr("ovf:parentRef").is_some() {
         return Err(INVALID);
     }
+    // Interpret the format identifier only; it is never resolved as a URL.
+    let format = match disk.attr("ovf:format") {
+        Some(value) if value.eq_ignore_ascii_case("raw") => Format::Raw,
+        Some(
+            "http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"
+            | "https://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized",
+        ) => Format::StreamVmdk,
+        _ => return Err(INVALID),
+    };
     let id = disk.attr("ovf:fileRef").filter(|id| !id.is_empty()).ok_or(INVALID)?;
     let mut references = root
         .children("ovf:References")
@@ -71,7 +85,7 @@ pub(crate) fn read_descriptor(input: impl Read) -> Result<Descriptor, Error> {
         .attr("ovf:capacity")
         .map(|n| n.parse::<u64>().ok().and_then(|n| n.checked_mul(multiplier)).ok_or(INVALID))
         .transpose()?;
-    Ok(Descriptor { name, file: href.to_owned(), size, capacity })
+    Ok(Descriptor { format, name, file: href.to_owned(), size, capacity })
 }
 
 pub(crate) fn check_disk(desc: &Descriptor, size: u64) -> Result<(), Error> {
@@ -79,9 +93,9 @@ pub(crate) fn check_disk(desc: &Descriptor, size: u64) -> Result<(), Error> {
         || size > MAX_DISK
         || !size.is_multiple_of(512)
         || desc.size.is_some_and(|expected| expected != size)
-        || desc.capacity.is_some_and(|capacity| capacity != size)
+        || (desc.format == Format::Raw && desc.capacity.is_some_and(|capacity| capacity != size))
     {
-        return Err(Error::Appliance("Expected a sector-aligned raw disk up to 128 GiB matching its declared size"));
+        return Err(Error::Appliance("Expected a sector-aligned disk up to 128 GiB matching its declared file size"));
     }
     Ok(())
 }
@@ -109,7 +123,7 @@ pub(crate) fn ova(input: &mut (impl Read + Seek)) -> Result<(Descriptor, u64, u6
                 return Err(BAD_ARCHIVE);
             }
             let descriptor = descriptor.ok_or(BAD_ARCHIVE)?;
-            let (offset, length) = found.ok_or(Error::Appliance("The OVA's raw disk is missing"))?;
+            let (offset, length) = found.ok_or(Error::Appliance("The OVA's disk is missing"))?;
             return Ok((descriptor, offset, length));
         }
         if !matches!(header[156], 0 | b'0') {

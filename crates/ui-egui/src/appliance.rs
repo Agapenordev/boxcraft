@@ -91,7 +91,7 @@ impl Preview {
         } else if !PERSISTENT_HOST {
             caption(ui, "You can inspect this appliance here. Disk import is currently available on Linux x86-64.");
         } else {
-            caption(ui, "Import currently requires one virtual machine and one raw disk.");
+            caption(ui, "Import requires one virtual machine and one disk.");
         }
         ui.add_space(8.);
         !self.importing() && action(ui, "Close preview", "x_circle", Variant::SECONDARY)
@@ -99,10 +99,7 @@ impl Preview {
 
     fn show_form(&mut self, ui: &mut Ui, library: &Path, idle: bool) {
         section(ui, "Import a copy");
-        caption(
-            ui,
-            "Only an uncompressed raw disk is supported. Standard VirtualBox exports use VMDK and cannot be imported yet.",
-        );
+        caption(ui, "Supported disks: uncompressed raw or a single self-contained stream-optimized VMDK.");
         caption(
             ui,
             "Import copies the disk and creates a powered-off machine. Network devices and appliance settings are not applied.",
