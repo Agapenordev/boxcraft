@@ -1,4 +1,4 @@
-//! Browse installer references in a user-selected, unpacked osinfo-db.
+//! Browse installer references from the bundled or a user-selected osinfo-db.
 use boxcraft_model::Architecture;
 use craft_xml::{Doctype, Limits, Options};
 use serde::Serialize;
@@ -7,8 +7,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
-mod remote;
-pub use remote::fetch;
+mod bundled;
+pub use bundled::bundled;
 
 const MAX_FILE: usize = 256 * 1024;
 const MAX_BYTES: usize = 32 * 1024 * 1024;

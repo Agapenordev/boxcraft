@@ -1,47 +1,47 @@
-//! Fetch the pinned upstream metadata archive. Never extract it onto disk.
+//! Read the original upstream archive as a separate, packaged data resource.
 use super::{EXCESS, MAX_BYTES, MAX_ENTRIES, MAX_FILE, Reference, extend, parse};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::File,
     io::{self, Cursor, Read, Write},
-    path::Path,
-    time::Duration,
+    path::{Path, PathBuf},
 };
 
 const SNAPSHOT: &str = "osinfo-db-20260812";
-const URL: &str = "https://gitlab.com/libosinfo/osinfo-db/-/releases/v20260812/downloads/osinfo-db-20260812.tar.xz";
+const ARCHIVE: &str = "osinfo-db-20260812.tar.xz";
 const SHA256: &str = "f13ed6e1e480b5266d39cad7f0010febdf0265dfc45579de2fb34543bc6b35de";
 const SIZE: u64 = 176_388;
 
-pub fn fetch(cache_dir: &Path) -> Result<Vec<Reference>, String> {
-    let path = cache_dir.join(format!("{SNAPSHOT}.tar.xz"));
-    if path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == SIZE)
-        && let Ok(file) = File::open(&path)
-        && let Ok(bytes) = verify(file)
-    {
-        return read_archive(&bytes);
+/// Read the catalog shipped with the build. No network or inventory access.
+pub fn bundled() -> Result<Vec<Reference>, String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let file = open_bundled(&executable).map_err(|e| format!("Could not open the bundled ISO catalog: {e}"))?;
+    read_archive(&verify(file)?)
+}
+
+fn resource_dir(executable: &Path) -> Option<PathBuf> {
+    let parent = executable.parent()?;
+    let contents = parent.parent()?;
+    (parent.ends_with("MacOS") && contents.ends_with("Contents")).then(|| contents.join("Resources").join("osinfo-db"))
+}
+
+fn open_bundled(executable: &Path) -> io::Result<File> {
+    if let Some(dir) = resource_dir(executable) {
+        return File::open(dir.join(ARCHIVE));
     }
-    let config = ureq::Agent::config_builder().https_only(true).timeout_global(Some(Duration::from_secs(25))).build();
-    let response = ureq::Agent::new_with_config(config).get(URL).call().map_err(|e| e.to_string())?;
-    if response.status() != 200 {
-        return Err("The server did not return a complete catalog.".into());
+    if let Some(parent) = executable.parent() {
+        match File::open(parent.join("osinfo-db").join(ARCHIVE)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => return result,
+        }
     }
-    let bytes = verify(response.into_body().into_reader())?;
-    let rows = read_archive(&bytes)?;
-    // A read-only or otherwise unavailable cache should not hide a usable catalog.
-    if fs::create_dir_all(cache_dir).is_ok()
-        && let Ok(mut temp) = tempfile::NamedTempFile::new_in(cache_dir)
-        && temp.write_all(&bytes).is_ok()
-        && temp.as_file().sync_all().is_ok()
-    {
-        let _ = temp.persist(&path);
-    }
-    Ok(rows)
+    // Cargo builds from source can read the same pinned data directly from the checkout.
+    File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("osinfo-db").join(ARCHIVE))
 }
 
 fn verify(source: impl Read) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    crate::catalog::transfer(source, &mut bytes, SIZE, SHA256, "Downloading catalog", &mut |_, _, _| true)
+    crate::catalog::transfer(source, &mut bytes, SIZE, SHA256, "Checking catalog", &mut |_, _, _| true)
         .map_err(|e| e.to_string())?;
     Ok(bytes)
 }
@@ -100,6 +100,21 @@ fn read_archive(bytes: &[u8]) -> Result<Vec<Reference>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_catalog_loads_without_an_inventory_or_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("BoxCraft.app").join("Contents");
+        let executable = app.join("MacOS").join("boxcraft");
+        assert_eq!(open_bundled(&executable).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let resources = app.join("Resources").join("osinfo-db");
+        std::fs::create_dir_all(&resources).unwrap();
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("osinfo-db").join(ARCHIVE);
+        std::fs::copy(shipped, resources.join(ARCHIVE)).unwrap();
+        let rows = read_archive(&verify(open_bundled(&executable).unwrap()).unwrap()).unwrap();
+        assert!(rows.len() > 1_000);
+        assert!(rows.iter().any(|row| row.name.contains("Fedora") && row.url.ends_with(".iso")));
+    }
 
     #[test]
     fn rejects_unpinned_input_before_decompression() {

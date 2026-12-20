@@ -26,7 +26,7 @@ The desktop uses a Media directory beside the selected inventory. It writes a te
 
 ## GNOME Boxes recommendations
 
-The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-logos/recommended-downloads.xml) reference operating-system families, mostly by osinfo-db ID, rather than providing checksummed downloads. BoxCraft covers the ten families through pinned downloads and vendor links. Versions are BoxCraft pins and are not necessarily the older builds mentioned upstream. This is not a mirror of the broader [osinfo-db](https://libosinfo.org/download/) search corpus. BoxCraft does not bundle that database, execute its install scripts, or treat its media URLs as verified downloads.
+The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-logos/recommended-downloads.xml) reference operating-system families, mostly by osinfo-db ID, rather than providing checksummed downloads. BoxCraft covers the ten families through pinned downloads and vendor links. Versions are BoxCraft pins and are not necessarily the older builds mentioned upstream. This is not a mirror of the broader [osinfo-db](https://libosinfo.org/download/) search corpus. BoxCraft does not execute the database’s install scripts or treat its media URLs as checksum-pinned downloads.
 
 | Family | BoxCraft route |
 | --- | --- |
@@ -43,10 +43,12 @@ For vendor links, pick the right guest architecture, verify the download as the 
 
 ## Browse the broader osinfo catalog
 
-Opening **Download ISO** also loads the [osinfo-db 20260812 release](https://gitlab.com/libosinfo/osinfo-db/-/releases/v20260812) in the background. No separate download or folder selection is needed. BoxCraft verifies and caches the small upstream metadata archive, then reads the installer references without extracting files or executing install scripts. Verified, built-in downloads remain available when offline or if the upstream catalog cannot load. The catalog is not fetched at app startup and is not bundled with BoxCraft.
+Opening **Download ISO** also reads the included [osinfo-db 20260812 release](https://gitlab.com/libosinfo/osinfo-db/-/releases/v20260812) in the background. BoxCraft packages the original pinned metadata archive as a separate data resource. No network connection, cache, or folder selection is needed to browse it. BoxCraft reads installer references without extracting files or executing install scripts; actually downloading an ISO still needs a connection.
 
 Search names and use the architecture filter as usual. The **More downloads** section lists x86, x86-64 and Arm64 HTTPS media references. These are links, not checksum-pinned ISOs: some may be stale or unsupported. BoxCraft does not apply GNOME Boxes’ release or end-of-life filters or its app-specific metadata overlays. **Download** opens your browser; verify media with its publisher before using **New → Choose ISO**.
 
-From the CLI, `boxcraft-cli catalog --osinfo` uses the same automatic fetch and cache. To read a separately obtained and verified archive offline, unpack it and pass its root directory with `--osinfo-dir`. Plain `catalog` and `download` still use only the built-in pins.
+From the CLI, `boxcraft-cli catalog --osinfo` reads the same included catalog without opening a VM inventory. To read a separately obtained and verified archive offline, unpack it and pass its root directory with `--osinfo-dir`. Plain `catalog` and `download` still use only the built-in pins.
+
+The macOS bundle includes the data and its license in `Contents/Resources/osinfo-db`. For loose binaries, ship the entire [osinfo-db resource directory](../crates/io/assets/osinfo-db) next to the executables, or run Cargo directly from a source checkout. The archive itself is the original upstream data, under GPL-2.0-or-later; the BoxCraft executables do not embed it.
 
 The [catalog source](../crates/io/src/images.rs) is bundled data. No remote index is fetched at startup. Release URLs can expire, particularly Debian's current directory. For each update compare the vendor checksum, expected byte count, actual media label, CPU and firmware suggestion. For FreeDOS verify the archive before opening it with craft-zip, then recheck the extracted ISO against the independently recorded inner digest. The only accepted member is the named ISO. Reserve space for both files. Download pins verify matching content, without proving publisher identity or installer support. No OS binaries are redistributed.
