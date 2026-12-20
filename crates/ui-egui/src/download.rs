@@ -8,6 +8,8 @@ use craft_ui::contract::{PopupKind, ShowContainer as _, Trigger};
 use craft_ui::display::Divider;
 use craft_ui::menu::{Menu, MenuItem};
 use std::collections::HashMap;
+use std::path::Path;
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -190,8 +192,8 @@ impl Catalog {
         .inner
     }
 
-    fn load_cache(&mut self, destination: &PathBuf, legacy: PathBuf, ctx: Context) {
-        let dirs = [destination.clone(), legacy];
+    fn load_cache(&mut self, destination: &Path, legacy: PathBuf, ctx: Context) {
+        let dirs = [destination.to_path_buf(), legacy];
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (tx, result) = mpsc::channel();
