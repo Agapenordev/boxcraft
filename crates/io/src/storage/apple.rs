@@ -162,6 +162,10 @@ pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease
     unsupported()
 }
 
+pub fn open_virtualbox(_: &Path) -> Result<(RawAppliance, super::VirtualBoxMetadata), Error> {
+    Err(Error::Disk("VirtualBox machine import currently requires a Linux x86-64 host".into()))
+}
+
 pub fn open_standalone_disk(_: &Path) -> Result<RawAppliance, Error> {
     Err(Error::Disk("Standalone disk import currently requires a Linux x86-64 host".into()))
 }

@@ -90,6 +90,19 @@ enum Command {
         #[arg(long)]
         firmware: Firmware,
     },
+    /// Copy a trusted cold VirtualBox machine with one nearby disk (Linux x86-64 only).
+    ImportVirtualbox {
+        path: PathBuf,
+        /// Override the VM name stored in the source settings.
+        #[arg(long)]
+        name: Option<String>,
+        /// Guest bitness, since VirtualBox's x86 platform covers both: x86 or x86_64.
+        #[arg(long)]
+        architecture: Architecture,
+        /// Confirm the source VM is shut down and its settings and disk are trusted.
+        #[arg(long, required = true)]
+        trust_source: bool,
+    },
     /// Boot a disposable ISO (no disks or network). Wait for exit.
     Live {
         id: MachineId,
@@ -287,6 +300,15 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let mut manager = open()?;
             let id = manager.import_standalone_disk(&path, name, architecture, firmware)?;
             json!({ "id": id, "machine": manager.get(id)? })
+        }
+
+        Command::ImportVirtualbox { path, name, architecture, trust_source: true } => {
+            let mut manager = open()?;
+            let id = manager.import_virtualbox(&path, name, architecture)?;
+            json!({ "id": id, "machine": manager.get(id)? })
+        }
+        Command::ImportVirtualbox { trust_source: false, .. } => {
+            return Err("An explicit --trust-source is required".into());
         }
 
         Command::Catalog { osinfo: true, .. } => {
