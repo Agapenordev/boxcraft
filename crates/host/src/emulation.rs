@@ -1,0 +1,121 @@
+//! Opt-in, disposable software emulation using an explicitly chosen QEMU executable.
+
+use crate::LiveSession;
+use boxcraft_model::{Architecture, Definition, Firmware};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Boot a trusted local x86 BIOS ISO using QEMU TCG and its own console window.
+/// This never enables networking, passthrough, writable guest storage or an exposed monitor.
+pub fn boot_emulated(config: &Definition, iso: &Path, qemu: &Path) -> Result<LiveSession, String> {
+    config.validate().map_err(|error| error.to_string())?;
+    let (machine, cpu) = match (config.architecture.resolved(), config.firmware) {
+        (Architecture::X86, Firmware::Auto | Firmware::Bios) => ("pc", "qemu32"),
+        (Architecture::X86_64, Firmware::Auto | Firmware::Bios) => ("q35", "max"),
+        _ => return Err("Software emulation currently supports only x86 or x86-64 BIOS media".into()),
+    };
+    if config.cpus > 16 || config.memory_mib > 16 * 1024 {
+        return Err("Software emulation supports up to 16 vCPUs and 16 GiB of RAM for live previews".into());
+    }
+    // Never accept QEMU's default display here: a headless build may fall back to a VNC listener.
+    let display = match std::env::consts::OS {
+        "macos" => "cocoa",
+        "linux" => "gtk",
+        "windows" => "sdl",
+        _ => return Err("QEMU live previews currently support macOS, Linux and Windows hosts".into()),
+    };
+
+    let iso = iso.canonicalize().map_err(|error| format!("Cannot locate ISO ({error})"))?;
+    if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
+        return Err("Choose a regular .iso file".into());
+    }
+    let iso = iso.to_str().ok_or("Expected a Unicode image path")?;
+    #[cfg(target_os = "windows")]
+    let iso = {
+        let path = iso.strip_prefix(r"\\?\").unwrap_or(iso);
+        if !matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]) {
+            return Err("Choose an ISO on a local Windows drive".into());
+        }
+        path
+    };
+    let qemu = qemu.canonicalize().map_err(|error| format!("Cannot locate the selected QEMU executable ({error})"))?;
+    if !qemu.is_file() {
+        return Err("Choose a trusted qemu-system-x86_64 executable".into());
+    }
+
+    command(&qemu, config, machine, cpu, display, iso)
+        .spawn()
+        .map(|child| LiveSession::local(child, None))
+        .map_err(|error| format!("Cannot open the QEMU {display} console ({error})"))
+}
+
+fn command(qemu: &Path, config: &Definition, machine: &str, cpu: &str, display: &str, iso: &str) -> Command {
+    let mut cmd = Command::new(qemu);
+    // One argument is necessary but not sufficient: QEMU splits this option on unescaped commas.
+    let media = format!("media=cdrom,readonly=on,format=raw,file={}", iso.replace(',', ",,"));
+    cmd.args([
+        "-no-user-config",
+        "-nodefaults",
+        "-name",
+        "BoxCraft Emulated Live",
+        "-machine",
+        machine,
+        "-accel",
+        "tcg",
+        "-cpu",
+        cpu,
+        "-display",
+        display,
+        "-device",
+        "VGA",
+        "-monitor",
+        "none",
+        "-serial",
+        "none",
+        "-nic",
+        "none",
+        "-boot",
+        "order=d",
+        "-drive",
+        &media,
+    ])
+    .arg("-smp")
+    .arg(config.cpus.to_string())
+    .arg("-m")
+    .arg(format!("{}M", config.memory_mib))
+    .stdin(Stdio::null())
+    .stdout(Stdio::null());
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_x86_preview_is_raw_read_only_and_has_no_nic_or_monitor() {
+        let qemu = Path::new("/trusted/path with spaces/qemu-system-x86_64");
+        let cmd = command(qemu, &Definition::default(), "pc", "qemu32", "cocoa", "/media/image,readonly=off.iso");
+        assert_eq!(cmd.get_program(), qemu);
+        let args: Vec<_> = cmd.get_args().collect();
+        let value = |flag: &str| args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1]);
+        assert_eq!(value("-accel").unwrap(), "tcg");
+        assert_eq!(value("-machine").unwrap(), "pc");
+        assert_eq!(value("-cpu").unwrap(), "qemu32");
+        assert_eq!(value("-display").unwrap(), "cocoa");
+        assert_eq!(value("-nic").unwrap(), "none");
+        assert_eq!(value("-monitor").unwrap(), "none");
+        assert_eq!(args.iter().filter(|arg| **arg == "-drive").count(), 1);
+        assert_eq!(value("-drive").unwrap(), "media=cdrom,readonly=on,format=raw,file=/media/image,,readonly=off.iso");
+    }
+
+    #[test]
+    fn arm_and_uefi_are_rejected_before_touching_media_or_running_qemu() {
+        let missing = Path::new("missing");
+        let mut config = Definition { name: "Test".into(), architecture: Architecture::Aarch64, ..Default::default() };
+        assert!(matches!(boot_emulated(&config, missing, missing), Err(error) if error.contains("BIOS media")));
+        config.architecture = Architecture::X86_64;
+        config.firmware = Firmware::Uefi;
+        assert!(matches!(boot_emulated(&config, missing, missing), Err(error) if error.contains("BIOS media")));
+    }
+}

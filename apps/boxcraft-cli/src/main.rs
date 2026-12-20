@@ -71,7 +71,7 @@ enum Command {
     Plan { iso: PathBuf },
     /// Preview an OVF or the first descriptor of an OVA without extraction.
     Inspect { path: PathBuf },
-    /// Boot a disposable ISO with the host provider (no disks or network). Wait for exit.
+    /// Boot a disposable ISO (no disks or network). Wait for exit.
     Live {
         id: MachineId,
         iso: PathBuf,
@@ -79,6 +79,9 @@ enum Command {
         usb: Option<String>,
         #[arg(long)]
         gpu: Option<String>,
+        /// Use a trusted qemu-system-x86_64 executable for x86 BIOS software emulation.
+        #[arg(long, conflicts_with_all = ["usb", "gpu"])]
+        emulate_with: Option<PathBuf>,
     },
     /// Allocate a new sparse disk. Optionally recover a previously interrupted allocation.
     Disk {
@@ -344,11 +347,14 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({"snapshots":manager.snapshots(id)?})
         }
         Command::Devices => json!(boxcraft_engine::devices()),
-        Command::Live { id, iso, usb, gpu } => {
+        Command::Live { id, iso, usb, gpu, emulate_with } => {
             let manager = open()?;
             let cfg = &manager.get(id)?.config;
-            let status =
-                boxcraft_engine::boot_with_devices(cfg, &iso, &boxcraft_engine::Passthrough { usb, gpu })?.wait()?;
+            let session = match emulate_with {
+                Some(qemu) => boxcraft_engine::boot_emulated(cfg, &iso, &qemu)?,
+                None => boxcraft_engine::boot_with_devices(cfg, &iso, &boxcraft_engine::Passthrough { usb, gpu })?,
+            };
+            let status = session.wait()?;
             if !status.success() {
                 return Err(format!("Console exited with {status}").into());
             }
