@@ -15,6 +15,7 @@ boxcraft-model = { path = "crates/model" }
 boxcraft-host = { path = "crates/host" }
 boxcraft-io = { path = "crates/io" }
 boxcraft-engine = { path = "crates/engine" }
+boxcraft-provider = { path = "crates/provider" }
 boxcraft-mcp = { path = "crates/mcp" }
 boxcraft-ui-egui = { path = "crates/ui-egui" }
 

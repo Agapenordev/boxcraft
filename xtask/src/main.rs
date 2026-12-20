@@ -17,7 +17,7 @@ fn check_layers(root: &Path) -> Result {
     let policy = Policy {
         ui_crates: &["egui*", "eframe", "winit", "craft-ui*", "craft-dialogs"],
         ui_min_layer: 4,
-        sideways: &[("boxcraft-cli", "boxcraft-mcp")],
+        sideways: &[("boxcraft-cli", "boxcraft-mcp"), ("boxcraft-cli", "boxcraft-provider")],
         ..Policy::new(&[
             ("boxcraft-model", Class::Layer(0)),
             ("boxcraft-host", Class::Layer(1)),
@@ -25,6 +25,8 @@ fn check_layers(root: &Path) -> Result {
             ("boxcraft-engine", Class::Layer(2)),
             ("boxcraft-mcp", Class::Layer(3)),
             ("boxcraft-cli", Class::Layer(3)),
+            ("boxcraft-provider", Class::Layer(3)),
+            ("boxcraft-server", Class::Layer(4)),
             ("boxcraft-ui-egui", Class::Layer(4)),
             ("boxcraft", Class::Layer(5)),
             ("xtask", Class::BuildTool),

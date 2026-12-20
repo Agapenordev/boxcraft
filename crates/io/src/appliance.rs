@@ -7,6 +7,8 @@ use std::path::Path;
 
 #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod raw;
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod vmdk;
 
 const MAX_DESCRIPTOR: usize = 4 * 1024 * 1024;
 const OVF: Canonical<'static> = Canonical::new(&[

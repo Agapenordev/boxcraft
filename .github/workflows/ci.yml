@@ -23,5 +23,7 @@ jobs:
         run: cargo test --locked -p boxcraft-engine --test it managed_disk_trash_preserves_owned_data_and_refuses_collisions -- --ignored
       - run: cargo xtask layers
       - run: cargo xtask parity
+      - name: Compare VDI, VHD and VMDK disk exports
+        run: python3 scripts/smoke-disk-export.py target/debug/boxcraft-cli
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
