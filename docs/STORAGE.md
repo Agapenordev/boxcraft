@@ -194,3 +194,19 @@ For separate files, run `boxcraft-cli export-appliance MACHINE_ID ./machine-file
 This is a cold migration, not a complete backup. It exports the current disk view, not snapshot history, VM identity, RAM, removable media or host network configuration. The OVF describes an IDE boot disk and no virtual NIC; a guest may require different storage drivers or manual reconfiguration after migration. Only BIOS is supported, so EFI state is never silently discarded. For one-file OVA exports, the compressed archive member must fit the standard ustar size limit. The appliance is unsigned and contains the source disk data: export it only to a trusted destination.
 
 Before importing on an x86 VirtualBox host, review the configuration with [`VBoxManage import ./machine.ova --dry-run`](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/vboxmanage.html). BoxCraft's tests reimport both OVA and loose OVF and compare the disk sectors. They do not boot the guest in VirtualBox.
+
+## VirtualBox compatibility check
+
+**2026-12-20 · VirtualBox 7.2.24 on Windows 11, BoxCraft on Linux x86-64.** One 64 MiB image with a boot signature, three random regions and holes went through every path below. Each result compares all guest-visible sectors with the source. VBoxManage produced and consumed the VirtualBox side.
+
+| Direction | Input | Result |
+| --- | --- | --- |
+| VirtualBox to BoxCraft | Dynamic and fixed VDI, dynamic and fixed VHD, sparse VMDK, stream-optimized VMDK | Imported, identical |
+| VirtualBox to BoxCraft | OVA exported as OVF 1.0 and 2.0 | Imported, identical. VirtualBox ends the archive at its last member, without end-of-archive blocks. |
+| VirtualBox to BoxCraft | Loose OVF 1.0 and 2.0 with a manifest | Imported, identical. The manifest is not verified. |
+| VirtualBox to BoxCraft | Native machine folder with a `.vbox` file and one VDI | Imported, identical, with its CPU count and memory |
+| VirtualBox to BoxCraft | Flat VMDK, split VMDK, legacy OVF 0.9 OVA | Refused with an explanation |
+| BoxCraft to VirtualBox | Exported VDI, VHD and VMDK | Opened and converted by VirtualBox, identical |
+| BoxCraft to VirtualBox | OVA and loose OVF | Imported, identical, with CPU count and memory. No network adapter is created. |
+
+An appliance import takes its name from the descriptor. It does not yet read CPU count, memory or network from OVF hardware items, so those start at BoxCraft defaults. A native VirtualBox machine keeps its CPU count and memory. Repeat this check after changing an importer or exporter and after a VirtualBox release.

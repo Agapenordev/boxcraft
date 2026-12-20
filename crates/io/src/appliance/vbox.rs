@@ -5,7 +5,9 @@ use boxcraft_model::{Firmware, MachineId};
 use craft_xml::{Canonical, Doctype, El, Limits, Options};
 use std::io::Read;
 
-const NS: Canonical<'static> = Canonical::new(&[("vbox", "http://www.innotek.de/VirtualBox-settings")]);
+// VirtualBox 7 writes the virtualbox.org namespace. Older settings files used innotek.de.
+const NS: Canonical<'static> =
+    Canonical::new(&[("vbox", "http://www.virtualbox.org/"), ("vbox", "http://www.innotek.de/VirtualBox-settings")]);
 const INVALID: Error = Error::Appliance("Expected one standalone VirtualBox machine and one locally registered disk");
 
 pub(crate) struct Machine {
@@ -151,6 +153,9 @@ mod tests {
             .replace(r#"<Firmware type="EFI"/>"#, "");
         let m = read(legacy.as_bytes()).unwrap().settings;
         assert_eq!((m.cpus, m.firmware), (1, Firmware::Bios));
+        let current = SAMPLE.replace("http://www.innotek.de/VirtualBox-settings", "http://www.virtualbox.org/");
+        assert_eq!(read(current.as_bytes()).unwrap().settings.name, "Legacy VM");
+        assert!(read(SAMPLE.replace("innotek.de", "example.invalid").as_bytes()).is_err());
     }
 
     #[test]

@@ -113,10 +113,16 @@ pub(crate) fn ova(input: &mut (impl Read + Seek)) -> Result<(Descriptor, u64, u6
     let mut found = None;
     let mut header = [0; TAR_BLOCK];
     for _ in 0..16 {
-        input.read_exact(&mut header)?;
-        if header == [0; TAR_BLOCK] {
+        // VirtualBox ends an OVA at its last member, without end-of-archive blocks.
+        // Each member was already checked against the file length, so nothing is cut short.
+        let at_end = input.stream_position()? == end;
+        if !at_end {
+            input.read_exact(&mut header)?;
+        }
+        if at_end || header == [0; TAR_BLOCK] {
             let pos = input.stream_position()?;
-            let padding = end.checked_sub(pos).filter(|n| (512..=1024 * 1024).contains(n)).ok_or(BAD_ARCHIVE)?;
+            let padding =
+                end.checked_sub(pos).filter(|n| at_end || (512..=1024 * 1024).contains(n)).ok_or(BAD_ARCHIVE)?;
             let mut tail = vec![0; padding as usize];
             input.read_exact(&mut tail)?;
             if tail.iter().any(|&byte| byte != 0) {
@@ -218,6 +224,10 @@ mod tests {
         duplicate.extend(member("MACHINE.RAW", b'0', &disk));
         duplicate.extend([0; 1024]);
         assert!(ova(&mut Cursor::new(duplicate)).is_err());
-        assert!(ova(&mut Cursor::new(&valid[..valid.len() - 1024])).is_err());
+        // VirtualBox omits the end-of-archive blocks. A cut inside a member is still refused.
+        let bare = &valid[..valid.len() - 1024];
+        assert_eq!(ova(&mut Cursor::new(bare)).unwrap().2, 1024);
+        assert!(ova(&mut Cursor::new(&bare[..bare.len() - 512])).is_err());
+        assert!(ova(&mut Cursor::new(&head)).is_err(), "a descriptor alone has no disk");
     }
 }

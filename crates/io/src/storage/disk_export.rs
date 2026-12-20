@@ -164,6 +164,9 @@ pub(super) fn export_appliance(
             .arg(&lease.image)
             .arg(&image),
     )?;
+    // QEMU stops at its last grain. VirtualBox reads an appliance disk sequentially and fails
+    // with VERR_EOF without the end-of-stream marker, an empty 512-byte record.
+    fs::OpenOptions::new().append(true).open(&image)?.write_all(&[0; 512])?;
     let mut file = platform::private_file(&image)?;
     let length = file.metadata()?.len();
     if fs::read_dir(&output)?.count() != 1 {
