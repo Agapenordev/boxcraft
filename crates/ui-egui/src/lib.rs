@@ -460,7 +460,8 @@ impl ShellApp for Desktop {
             return;
         }
         let mut toolbar_frame = egui::Frame::side_top_panel(ui.style());
-        toolbar_frame.inner_margin.top = 0;
+        toolbar_frame.inner_margin.top = 5;
+        toolbar_frame.inner_margin.bottom = 5;
         Panel::top("toolbar").resizable(false).frame(toolbar_frame).show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status").resizable(false).show(ui, |ui| {
             ui.add_space(4.);
