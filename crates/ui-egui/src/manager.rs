@@ -851,3 +851,29 @@ fn machine_start_routes_iso_and_disk_to_the_reviewed_installer() {
     assert!(matches!(installer.boot_action(true), Some(("Boot installer…", Command::Install, true))));
     assert!(matches!(installer.boot_action(false), Some(("Start VM", Command::StartDisk, false))));
 }
+
+#[cfg(test)]
+#[test]
+fn row_context_lists_only_the_available_machine_actions() {
+    let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
+    let idle = commands(ToolbarState { available: true, idle: true, start: true, media: true, ..Default::default() });
+    for command in [Command::Settings, Command::Media, Command::Start, Command::Eject, Command::Remove] {
+        assert!(idle.contains(&command));
+    }
+    assert!(!idle.contains(&Command::New));
+    assert!(!idle.contains(&Command::StartDisk));
+    let with_disk = commands(ToolbarState {
+        available: true,
+        idle: true,
+        start: true,
+        disk: true,
+        media: true,
+        ..Default::default()
+    });
+    assert!(!with_disk.contains(&Command::Start));
+
+    assert!(!idle.contains(&Command::Console));
+    assert_eq!(commands(ToolbarState { available: true, console: true, ..Default::default() }), [Command::Console]);
+    assert_eq!(commands(ToolbarState { available: true, connect: true, ..Default::default() }), [Command::Connect]);
+    assert!(commands(ToolbarState::default()).is_empty());
+}
