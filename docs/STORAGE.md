@@ -116,6 +116,16 @@ scripts/smoke-disk.sh
 ```
 
 
+## Export a VirtualBox disk
+
+On Linux x86-64, shut down a VM with a BoxCraft-managed disk, then export its current disk contents. The output extension selects VDI, VHD, or VMDK:
+
+    boxcraft-cli export-disk MACHINE_ID ./machine.vdi
+
+Install your distribution's qemu-img package (qemu-utils on Ubuntu). The command creates a standalone [VirtualBox-compatible disk](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) and compare it with the original. Export supports disks up to 128 GiB and conservatively checks space for the full virtual capacity plus 1 GiB. The output must be a new filename outside the managed-disk folder. BoxCraft never changes the source or replaces an existing file.
+
+Use the exported disk as the existing hard disk for a compatible VirtualBox VM. This transfers disk sectors, not the machine definition, snapshot history, EFI variables, or any TPM state. The destination still needs the matching guest architecture, firmware, and compatible hardware settings. BoxCraft continues to use its native managed storage; direct attachment of these formats, Mac export, VHDX, legacy Parallels HDD, and VirtualBox guest boot validation are not part of this command.
+
 ## Import a local appliance
 
 On Linux x86-64, BoxCraft can copy one trusted, uncompressed raw disk from a local OVF or a descriptor-first OVA. It creates a private standalone QCOW2, checks its guest-visible bytes against the source, and registers a new powered-off machine with networking disconnected. The original files are never changed.

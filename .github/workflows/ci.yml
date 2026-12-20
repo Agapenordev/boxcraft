@@ -21,5 +21,7 @@ jobs:
         run: python3 scripts/smoke-appliance.py target/debug/boxcraft-cli
       - run: cargo xtask layers
       - run: cargo xtask parity
+      - name: Compare VDI, VHD and VMDK disk exports
+        run: python3 scripts/smoke-disk-export.py target/debug/boxcraft-cli
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
