@@ -2,6 +2,7 @@
 use super::*;
 use boxcraft_engine::catalog::{self, IMAGES};
 use boxcraft_engine::osinfo::{self, Reference};
+use craft_ui::buttons::Link;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -68,7 +69,7 @@ impl Catalog {
             self.fetch_osinfo(cache.clone(), ui.ctx().clone());
         }
         heading(ui, "Download an operating system");
-        caption(ui, "Download a verified installer or browse unverified links from the upstream catalog.");
+        caption(ui, "Find an installer for your virtual machine.");
         ui.add_space(12.);
         if let Some(job) = &self.job {
             let (phase, n, total) = *job.progress.lock().unwrap();
@@ -218,9 +219,7 @@ impl Catalog {
                     Text::new(name).role(TypeRole::Title).show(ui);
                     caption(ui, reason);
                 });
-                if Button::new("Open vendor site").variant(Variant::SECONDARY).show(ui).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
+                Link::new("Get ISO").url(url).show(ui);
             });
         }
         if !self.osinfo.is_empty() {
@@ -234,10 +233,10 @@ impl Catalog {
             let pages = matching.len().div_ceil(PAGE);
             self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
             ui.separator();
-            heading(ui, "Unverified links from osinfo-db");
+            heading(ui, "More downloads");
             caption(
                 ui,
-                "Verify media with its publisher before using Choose ISO. A link may be stale, unsupported, or point to an older build.",
+                "Browser downloads are available from New → Choose ISO.",
             );
             if pages > 1 {
                 ui.horizontal(|ui| {
@@ -259,9 +258,7 @@ impl Catalog {
                         let domain = entry.url.split('/').nth(2).unwrap_or_default();
                         caption(ui, &format!("{}   ·   {domain}", entry.arch.label()));
                     });
-                    if Button::new("Open external link").variant(Variant::SECONDARY).show(ui).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&entry.url));
-                    }
+                    Link::new("Download").url(entry.url.as_str()).show(ui);
                 });
             }
         }
