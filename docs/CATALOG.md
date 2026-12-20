@@ -45,7 +45,7 @@ For vendor links, pick the right guest architecture, verify the download as the 
 
 Opening **Download ISO** also loads the [osinfo-db 20260812 release](https://gitlab.com/libosinfo/osinfo-db/-/releases/v20260812) in the background. No separate download or folder selection is needed. BoxCraft verifies and caches the small upstream metadata archive, then reads the installer references without extracting files or executing install scripts. Verified, built-in downloads remain available when offline or if the upstream catalog cannot load. The catalog is not fetched at app startup and is not bundled with BoxCraft.
 
-Search names and use the architecture filter as usual. The **Unverified links from osinfo-db** section lists x86, x86-64 and Arm64 HTTPS media references. These are links, not checksum-pinned ISOs: some may be stale or unsupported. BoxCraft does not apply GNOME Boxes’ release or end-of-life filters or its app-specific metadata overlays. **Open external link** opens your browser; verify media with its publisher before using **New → Choose ISO**.
+Search names and use the architecture filter as usual. The **More downloads** section lists x86, x86-64 and Arm64 HTTPS media references. These are links, not checksum-pinned ISOs: some may be stale or unsupported. BoxCraft does not apply GNOME Boxes’ release or end-of-life filters or its app-specific metadata overlays. **Download** opens your browser; verify media with its publisher before using **New → Choose ISO**.
 
 From the CLI, `boxcraft-cli catalog --osinfo` uses the same automatic fetch and cache. To read a separately obtained and verified archive offline, unpack it and pass its root directory with `--osinfo-dir`. Plain `catalog` and `download` still use only the built-in pins.
 

@@ -69,7 +69,7 @@ impl Catalog {
             self.fetch_osinfo(cache.clone(), ui.ctx().clone());
         }
         heading(ui, "Download an operating system");
-        caption(ui, "Download a verified installer or browse unverified links from the upstream catalog.");
+        caption(ui, "Find an installer for your virtual machine.");
         ui.add_space(12.);
         if let Some(job) = &self.job {
             let (phase, n, total) = *job.progress.lock().unwrap();
@@ -233,10 +233,10 @@ impl Catalog {
             let pages = matching.len().div_ceil(PAGE);
             self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
             ui.separator();
-            heading(ui, "Unverified links from osinfo-db");
+            heading(ui, "More downloads");
             caption(
                 ui,
-                "Verify media with its publisher before using Choose ISO. A link may be stale, unsupported, or point to an older build.",
+                "Browser downloads are available from New → Choose ISO.",
             );
             if pages > 1 {
                 ui.horizontal(|ui| {
