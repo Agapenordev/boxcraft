@@ -59,12 +59,12 @@ pub struct RawAppliance {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     file: std::fs::File,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    decoder: Option<Box<crate::appliance::vmdk::Decoder>>,
+    decoder: Option<Box<dyn std::io::Read + Send>>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     source_stamp: platform::FileStamp,
 }
 
-pub use platform::{allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, pending_clone};
+pub use platform::{allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, open_vdi, pending_clone};
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod platform {
@@ -76,6 +76,9 @@ mod platform {
         unsupported()
     }
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
+        unsupported()
+    }
+    pub fn open_vdi(_: &Path) -> Result<super::RawAppliance, Error> {
         unsupported()
     }
     pub fn open_raw_appliance(_: &Path) -> Result<super::RawAppliance, Error> {
@@ -289,6 +292,22 @@ mod platform {
         Ok(())
     }
 
+    pub fn open_vdi(path: &Path) -> Result<RawAppliance, Error> {
+        let file = source_file(path)?;
+        let source_stamp = stamp(&file)?;
+        let decoder = crate::appliance::vdi::Decoder::open(file.try_clone()?, source_stamp.length)?;
+        if source_stamp != stamp(&file)? {
+            return Err(Error::Disk("Source disk changed during import; no machine was registered".into()));
+        }
+        Ok(RawAppliance {
+            name: "Imported VirtualBox disk".into(),
+            bytes: decoder.virtual_size(),
+            file,
+            decoder: Some(Box::new(decoder)),
+            source_stamp,
+        })
+    }
+
     pub fn open_raw_appliance(path: &Path) -> Result<RawAppliance, Error> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
         let (mut file, desc, offset, stored, source_stamp) = if extension.eq_ignore_ascii_case("ova") {
@@ -305,7 +324,7 @@ mod platform {
             return Err(Error::Appliance("Choose an OVF or OVA file"));
         };
         raw::check_disk(&desc, stored)?;
-        let (bytes, decoder) = match desc.format {
+        let (bytes, decoder): (u64, Option<Box<dyn Read + Send>>) = match desc.format {
             raw::Format::Raw => {
                 file.seek(IoSeekFrom::Start(offset))?;
                 reject_structured_media(&mut file)?;

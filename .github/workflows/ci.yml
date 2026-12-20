@@ -19,6 +19,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-utils
       - name: Compare imported OVA and OVF disk contents
         run: python3 scripts/smoke-appliance.py target/debug/boxcraft-cli
+      - name: Verify standalone VDI import
+        run: python3 scripts/smoke-vdi-import.py target/debug/boxcraft-cli
       - run: cargo xtask layers
       - run: cargo xtask parity
       - run: cargo test --locked --workspace
