@@ -47,11 +47,15 @@ requests are refused before sharing that account.
 Under **This computer**, choose **Remote Host…**. Enter the host name or alias
 from your normal OpenSSH configuration and select **Connect**. The separate
 view shows the provider’s platform, virtualization availability and its
-machine inventory. Select **Check status** for a machine when the provider
-supports managed state. **Back to This Computer** restores the local view
-without waiting for a pending read or applying its results. The app does not
-save the host name or any SSH credentials. Remote power and console controls
-are not part of this view.
+machine inventory. Select **Check status** for a machine when the provider supports managed
+state. An opted-in Linux x86-64 provider can offer **Start from disk**,
+**Pause**, **Resume**, or **Shut down**, based on its capabilities and the
+selected machine’s last status. Status expires for controls after 15 seconds.
+Check again after a command or connection error: the desktop never assumes a
+new state or retries automatically. **Back to This Computer** restores the
+local view without waiting, but does not cancel a command already sent.
+The app does not save the host name or any SSH credentials. Remote force-off,
+reset, and console controls are not part of this view.
 
 ## Use the provider
 
