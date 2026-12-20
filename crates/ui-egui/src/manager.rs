@@ -541,12 +541,12 @@ impl Desktop {
                         group(ui, "Network", "network", &[("Disk boot", &network)]);
                     }
                 } else {
-                    group(
-                        ui,
-                        "Storage",
-                        "drive",
-                        &[("Optical drive", &file), ("Planned disk", &format!("{} GiB", cfg.disk_gib))],
-                    );
+                    let disk = if PERSISTENT_HOST {
+                        ("Planned disk", format!("{} GiB (not allocated)", cfg.disk_gib))
+                    } else {
+                        ("Virtual disk", "Not attached in live preview".to_owned())
+                    };
+                    group(ui, "Storage", "drive", &[("Optical drive", &file), (disk.0, &disk.1)]);
                     group(
                         ui,
                         "Network",
