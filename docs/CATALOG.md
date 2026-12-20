@@ -1,6 +1,6 @@
 # Installer catalog
 
-**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. Vendor links open in the browser. Switch to all architectures to prepare media for another computer. Search, inspect source and size, then download or verify a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
+**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. Vendor links open in the browser. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
 
 ![The ISO browser filtered to x86 images on a Linux PC. Previously downloaded files have a Verify action.](catalog.png)
 
@@ -19,7 +19,7 @@ The desktop uses a Media directory beside the selected inventory. It writes a te
 
 | Family | Architecture | Release evidence |
 | --- | --- | --- |
-| Ubuntu Desktop and Server LTS | x86-64, Arm64 | [Ubuntu releases](https://releases.ubuntu.com/24.04/SHA256SUMS) and [Arm images](https://cdimage.ubuntu.com/releases/24.04/release/SHA256SUMS) |
+| Ubuntu Desktop and Server 26.10, 26.04.1 LTS, and 24.04 LTS | x86-64, Arm64 | [26.10](https://releases.ubuntu.com/26.10/SHA256SUMS) · [26.04](https://releases.ubuntu.com/26.04/SHA256SUMS) · [Arm images](https://cdimage.ubuntu.com/releases/) |
 | Debian 13.8 netinst | x86-64, Arm64 | [amd64](https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS) and [arm64](https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/SHA256SUMS) |
 | Alpine Standard 3.25.1 | x86, x86-64, Arm64 | [x86](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86/latest-releases.yaml), [x86-64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/latest-releases.yaml) and [Arm64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/latest-releases.yaml) |
 | FreeDOS 1.4 LiveCD | x86 BIOS | [FreeDOS release](https://www.freedos.org/download/) and [published ZIP checksums](https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/verify.txt) |
@@ -30,7 +30,7 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 
 | Family | BoxCraft route |
 | --- | --- |
-| Fedora Workstation 44 and Fedora Silverblue 44 | Download for x86-64 or Arm64; [Fedora release checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/44/) |
+| Fedora Workstation 45 and Fedora Silverblue 45 | Download for x86-64 or Arm64; [Fedora release checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/) |
 | Rocky Linux 10.3 | Download the boot installer for [x86-64](https://dl.rockylinux.org/pub/rocky/10.3/isos/x86_64/) or [Arm64](https://dl.rockylinux.org/pub/rocky/10.3/isos/aarch64/); installation may need networking |
 | openSUSE Leap 16.0 | Download the [versioned Agama installer](https://download.opensuse.org/pub/opensuse/distribution/leap/16.0/installer/iso/) for x86-64 or Arm64 |
 | openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); rolling snapshots can expire |

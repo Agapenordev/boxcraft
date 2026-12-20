@@ -20,6 +20,32 @@ pub struct Reference {
     pub name: String,
     pub arch: Architecture,
     pub url: String,
+    #[serde(skip)]
+    distro: String,
+    #[serde(skip)]
+    flavor: String,
+    #[serde(skip)]
+    release_date: String,
+}
+
+/// Put the newest release of each distro, flavor, and architecture ahead of older media.
+pub fn sort_for_browse(references: &mut [Reference]) {
+    let mut latest = BTreeMap::new();
+    for r in references.iter().filter(|r| !r.release_date.is_empty()) {
+        latest
+            .entry((r.distro.clone(), r.flavor.clone(), r.arch.label()))
+            .and_modify(|date: &mut String| {
+                if r.release_date > *date {
+                    date.clone_from(&r.release_date);
+                }
+            })
+            .or_insert_with(|| r.release_date.clone());
+    }
+    let is_latest =
+        |r: &Reference| latest.get(&(r.distro.clone(), r.flavor.clone(), r.arch.label())) == Some(&r.release_date);
+    references.sort_by_cached_key(|a| {
+        (std::cmp::Reverse(is_latest(a)), std::cmp::Reverse(a.release_date.clone()), a.name.clone(), a.url.clone())
+    });
 }
 
 /// Read only the standard os/<vendor>/*.xml layout. This performs no network I/O
@@ -91,6 +117,14 @@ fn parse(input: &[u8]) -> Result<Vec<Reference>, String> {
     let mut result = Vec::new();
     for os in database.children("os") {
         let Some(name) = os.child_text("name").filter(|s| !s.is_empty() && s.len() <= 256) else { continue };
+        let distro = os.child_text("distro").unwrap_or_else(|| name.clone());
+        let release_date = os
+            .child_text("release-date")
+            .filter(|s| {
+                s.len() == 10
+                    && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+            })
+            .unwrap_or_default();
         for media in os.children("media") {
             let arch = match media.attr("arch") {
                 Some("x86_64" | "amd64") => Architecture::X86_64,
@@ -99,7 +133,24 @@ fn parse(input: &[u8]) -> Result<Vec<Reference>, String> {
                 _ => continue,
             };
             let Some(url) = media.child_text("url").filter(|s| is_https_link(s.trim())) else { continue };
-            result.push(Reference { name: name.to_string(), arch, url: url.trim().to_owned() });
+            let flavor = media.children("variant").find_map(|v| v.attr("id")).unwrap_or_default();
+            let label = os
+                .children("variant")
+                .find(|v| v.attr("id") == Some(flavor))
+                .and_then(|v| v.child_text("name"))
+                .filter(|v| !v.is_empty() && v.len() <= 120);
+            let name = match label {
+                Some(label) if !name.contains(label.as_ref()) => format!("{name} · {label}"),
+                _ => name.to_string(),
+            };
+            result.push(Reference {
+                name,
+                arch,
+                url: url.trim().to_owned(),
+                distro: distro.to_string(),
+                flavor: flavor.to_owned(),
+                release_date: release_date.to_string(),
+            });
         }
     }
     Ok(result)
@@ -142,6 +193,32 @@ mod tests {
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].arch, Architecture::Aarch64);
         assert_eq!(refs[0].url, "https://example.org/installer.iso");
+    }
+
+    #[test]
+    fn newest_release_of_each_flavor_precedes_older_media() {
+        let mut refs = parse(
+            br#"<libosinfo>
+            <os id="https://example.org/old">
+                <name>Example OS 9</name><distro>example</distro><release-date>2025-12-01</release-date>
+                <media arch="aarch64"><variant id="desktop"/><url>https://example.org/desktop-9.iso</url></media>
+            </os>
+            <os id="https://example.org/new">
+                <name>Example OS 10</name><distro>example</distro><release-date>2026-10-01</release-date>
+                <variant id="desktop"><name>Desktop</name></variant>
+                <media arch="aarch64"><variant id="desktop"/><url>https://example.org/desktop-10.iso</url></media>
+            </os>
+            <os id="https://example.org/server">
+                <name>Example Server 8</name><distro>example</distro><release-date>2025-01-01</release-date>
+                <media arch="aarch64"><variant id="server"/><url>https://example.org/server-8.iso</url></media>
+            </os>
+        </libosinfo>"#,
+        )
+        .unwrap();
+        sort_for_browse(&mut refs);
+        assert_eq!(refs[0].name, "Example OS 10 · Desktop");
+        assert!(refs[1].url.ends_with("server-8.iso"));
+        assert!(refs[2].url.ends_with("desktop-9.iso"));
     }
 
     #[test]
