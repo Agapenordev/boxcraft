@@ -259,6 +259,36 @@ fn reject_excessive_or_empty_displays() {
 }
 
 #[test]
+fn guest_resize_requests_a_full_frame_at_the_new_size() {
+    let (viewer, mut peer) = UnixStream::pair().unwrap();
+    let timeout = Some(Duration::from_secs(2));
+    viewer.set_read_timeout(timeout).unwrap();
+    peer.set_read_timeout(timeout).unwrap();
+    let latest = Arc::new(Mutex::new(None));
+    let screen = latest.clone();
+    let reader = thread::spawn(move || receive(viewer, 2, 1, Some(screen)));
+
+    assert_eq!(bytes::<10>(&mut peer).unwrap(), [3, 0, 0, 0, 0, 0, 0, 2, 0, 1]);
+    // One DesktopSize pseudo-rectangle of 3 × 2, with no pixel payload.
+    peer.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 0, 2, 255, 255, 255, 33]).unwrap();
+    assert_eq!(bytes::<10>(&mut peer).unwrap(), [3, 0, 0, 0, 0, 0, 0, 3, 0, 2]);
+    assert!(latest.lock().unwrap().is_none());
+
+    // Only publish after the full 3 × 2 Raw rectangle is received.
+    peer.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 0, 2, 0, 0, 0, 0]).unwrap();
+    peer.write_all(&[17, 34, 51, 0].repeat(6)).unwrap();
+    assert_eq!(bytes::<10>(&mut peer).unwrap(), [3, 1, 0, 0, 0, 0, 0, 3, 0, 2]);
+    {
+        let frame = latest.lock().unwrap();
+        let frame = frame.as_ref().unwrap();
+        assert_eq!((frame.width, frame.height), (3, 2));
+        assert_eq!(frame.pixels, [17, 34, 51, 255].repeat(6));
+    }
+    drop(peer);
+    assert!(reader.join().unwrap().is_err());
+}
+
+#[test]
 #[ignore = "requires KVM, QEMU and a trusted BIOS ISO in BOXCRAFT_TEST_ISO"]
 fn embedded_console_roundtrip() {
     let iso = std::env::var_os("BOXCRAFT_TEST_ISO").expect("set BOXCRAFT_TEST_ISO");

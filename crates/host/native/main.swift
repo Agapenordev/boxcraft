@@ -20,6 +20,9 @@ final class Console: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         super.init()
         let view = VZVirtualMachineView()
         view.virtualMachine = vm
+        if #available(macOS 14.0, *) {
+            view.automaticallyReconfiguresDisplay = true
+        }
         window.title = "BoxCraft Live"
         window.contentView = view
         window.delegate = self
