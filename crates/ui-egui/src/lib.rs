@@ -309,13 +309,18 @@ impl Desktop {
         } else if let Some(catalog) = &mut self.catalog {
             match catalog.show(ui, self.manager.path().with_file_name("Media")) {
                 Some(download::Event::Close) => self.catalog = None,
-                Some(download::Event::Use(path)) => {
+                Some(download::Event::Use { path, pinned }) => {
                     self.catalog = None;
                     if self.editor.is_none() {
                         self.editor = Some(Editor::new(None, Definition::default()));
                     }
                     self.attach(None, path);
-                    self.message = "Image verified. Review the configuration before creating the machine.".into();
+                    self.message = if pinned {
+                        "Image verified. Review the configuration before creating the machine."
+                    } else {
+                        "ISO downloaded. Review the configuration before creating the machine."
+                    }
+                    .into();
                 }
                 None => {}
             }
@@ -466,15 +471,13 @@ impl ShellApp for Desktop {
         toolbar_frame.inner_margin.top = 5;
         toolbar_frame.inner_margin.bottom = 5;
         Panel::top("toolbar").resizable(false).frame(toolbar_frame).show(ui, |ui| self.toolbar(ui));
-        Panel::bottom("status").resizable(false).show(ui, |ui| {
-            ui.add_space(4.);
-            if self.message.is_empty() {
-                caption(ui, &self.manager.path().display().to_string());
-            } else {
+        if !self.message.is_empty() {
+            Panel::bottom("status").resizable(false).show(ui, |ui| {
+                ui.add_space(4.);
                 Text::new(self.message.clone()).show(ui);
-            }
-            ui.add_space(4.);
-        });
+                ui.add_space(4.);
+            });
+        }
         Panel::left("sidebar").exact_size(260.).resizable(false).show(ui, |ui| {
             Panel::bottom("host").resizable(false).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(12).show(ui, |ui| self.host_info(ui));

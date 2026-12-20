@@ -36,3 +36,19 @@ Other guest badges use Craft's glyphs or initials. No third-party endorsement or
 [GNOME Boxes' logo permissions](https://mail.gnome.org/archives/commits-list/2018-February/msg09865.html)
 are specific to that project and are not the basis for any image reuse here.
 No VirtualBox artwork or Microsoft Windows flag is bundled.
+
+## Private guest artwork preview
+
+The images in `assets/guest-icons/boxes-preview` are unmodified copies from the
+[GNOME Boxes logo repository](https://gitlab.gnome.org/GNOME/gnome-boxes-logos/-/tree/0bb12c09524931c12315e0b9b9b5460ff2c7e78e/logos)
+for identifying guest systems in private BoxCraft development builds.
+The original [upstream notices](assets/guest-icons/boxes-preview/UPSTREAM-README.md)
+are retained verbatim. The project-specific grants to Boxes do not transfer to
+BoxCraft, and these images are not cleared for public release, public artifacts,
+or a public repository. Remove or separately clear each mark before public distribution.
+The marks remain the property of their respective owners; no affiliation or endorsement is implied.
+
+The [Tux artwork](https://github.com/garrett/Tux/blob/ecd40de64250ea2b24c849e901c3297ad01e54f6/tux.svg) is
+Larry Ewing’s Linux mascot, originally created in The GIMP, redrawn in Inkscape
+by Garrett LeSage and refined by IFo Hancroft. The vector source is published
+under CC0; see the Linux kernel [Tux usage FAQ](https://www.kernel.org/faq.html#can-i-use-the-word-linux-or-the-tux-logo).

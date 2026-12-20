@@ -2,10 +2,12 @@
 use serde::Serialize;
 mod console;
 mod devices;
+mod emulation;
 mod keys;
 mod live;
 pub use console::{Console, Control, Frame, Notice};
 pub use devices::{Device, Passthrough, devices};
+pub use emulation::boot_emulated;
 pub use keys::GuestKey;
 pub use live::boot_desktop;
 pub use live::{boot_with_devices, compatibility};
