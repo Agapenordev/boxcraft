@@ -297,7 +297,6 @@ impl Desktop {
                 pick.set(Some(primary_action));
             }
         });
-        ui.add_space(5.);
         if let Some(cmd) = pick.get() {
             self.execute(cmd)
         }
