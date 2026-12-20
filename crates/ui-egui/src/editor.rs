@@ -46,6 +46,8 @@ pub struct Editor {
     pub iso: Option<PathBuf>,
     iso_boot_modes: Option<(bool, bool)>,
     pub fixed_disk: bool,
+    /// Folder and host bytes of the attached disk, read when Settings opens.
+    pub disk_usage: Option<(PathBuf, u64)>,
     hint: String,
     expanded: bool,
     settings_page: SettingsPage,
@@ -64,6 +66,7 @@ pub struct Editor {
 
 pub enum Event {
     ChooseIso,
+    RevealDisk,
     Catalog,
     Save(Option<AfterSave>),
     Cancel,
@@ -89,6 +92,7 @@ impl Editor {
             iso: None,
             iso_boot_modes: None,
             fixed_disk: false,
+            disk_usage: None,
             hint: String::new(),
             expanded: true,
             settings_page: SettingsPage::default(),
@@ -216,7 +220,7 @@ impl Editor {
         if new {
             self.setup(ui, &mut event);
         } else {
-            self.settings(ui);
+            self.settings(ui, &mut event);
         }
         ui.add_space(18.);
         let boot = self.boot_offer(status, session_open);
@@ -326,7 +330,7 @@ impl Editor {
         }
     }
 
-    fn settings(&mut self, ui: &mut Ui) {
+    fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         heading(ui, "Machine settings");
         caption(ui, &self.suggested.name);
         ui.add_space(12.);
@@ -342,19 +346,7 @@ impl Editor {
         match self.settings_page {
             SettingsPage::General => self.general(ui),
             SettingsPage::Hardware => self.hardware(ui),
-            SettingsPage::Storage => {
-                self.disk_capacity(ui);
-                caption(
-                    ui,
-                    if self.fixed_disk {
-                        "Capacity is fixed for the attached virtual disk."
-                    } else if super::MANAGED_DISK_HOST {
-                        "Saving this capacity does not create a disk. Create one from the machine overview."
-                    } else {
-                        "This is a planned capacity. This host currently supports live ISOs, not writable virtual disks."
-                    },
-                );
-            }
+            SettingsPage::Storage => self.storage(ui, event),
             SettingsPage::Network => {
                 if super::MANAGED_DISK_HOST {
                     self.network_choices(ui);
@@ -365,6 +357,41 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// One row per device, like a storage tree with a single disk and a single optical drive.
+    fn storage(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+        super::section(ui, "Hard disk");
+        self.disk_capacity(ui);
+        if let Some((_, used)) = &self.disk_usage {
+            readout(ui, "Used", &format!("{} on this computer", super::activity::bytes(*used)));
+            if action(ui, "Show folder", "folder_open", Variant::SECONDARY) {
+                *event = Some(Event::RevealDisk);
+            }
+        }
+        caption(
+            ui,
+            if self.fixed_disk {
+                "The disk grows as the guest writes to it. Its capacity, architecture and firmware are fixed. Snapshots, Clone and Remove are on the machine overview."
+            } else if super::MANAGED_DISK_HOST {
+                "Not created yet. Saving this capacity does not create a disk. Create one from the machine overview."
+            } else {
+                "This is a planned capacity. This host currently supports live ISOs, not writable virtual disks."
+            },
+        );
+        ui.add_space(14.);
+        super::section(ui, "Optical drive");
+        let disc = self.iso.as_ref().and_then(|iso| iso.file_name()).map(|name| name.to_string_lossy().into_owned());
+        readout(ui, "Disc", disc.as_deref().unwrap_or("Empty"));
+        ui.horizontal_wrapped(|ui| {
+            if action(ui, "Choose ISO…", "folder_open", Variant::SECONDARY) {
+                *event = Some(Event::ChooseIso);
+            }
+            if self.iso.is_some() && action(ui, "Remove disc", "x_circle", Variant::GHOST) {
+                self.iso = None;
+            }
+        });
+        caption(ui, "Read-only. The disc applies when you save and stays selected until you close BoxCraft.");
     }
 
     fn general(&mut self, ui: &mut Ui) {

@@ -30,9 +30,22 @@ enum Command {
     Shutdown,
     Reset,
     PowerOff,
+    Reveal,
 }
 
 impl Command {
+    /// Menus draw a separator wherever this changes: create, power, configure, disk, remove.
+    fn group(self) -> u8 {
+        use Command::*;
+        match self {
+            Start | StartDisk | Install | Connect | Console | Pause | Shutdown | Reset | PowerOff => 1,
+            Settings | Media | Eject | Forwarding => 2,
+            Snapshots | Clone | Reveal => 3,
+            Remove => 4,
+            _ => 0,
+        }
+    }
+
     /// Ctrl plus this key, as in the VirtualBox manager.
     fn shortcut(self) -> Option<(egui::Key, &'static str)> {
         match self {
@@ -79,14 +92,11 @@ impl ToolbarState {
         }
     }
 
-    fn machine_items(self) -> [(&'static str, &'static str, Command, bool); 17] {
+    fn machine_items(self) -> [(&'static str, &'static str, Command, bool); 18] {
         use Command::*;
         let Self { available, idle, disk, media, console, start, manage, snapshots, connect, paused, .. } = self;
         [
             ("boxcraft.new", "New…", New, available),
-            ("boxcraft.settings", "Settings…", Settings, idle),
-            ("boxcraft.media", "Choose ISO…", Media, idle),
-            ("boxcraft.eject", "Clear ISO", Eject, idle && media),
             ("boxcraft.start-live", "Start from ISO", Start, start && media && !disk),
             ("boxcraft.start-disk", "Start VM", StartDisk, start && disk && MANAGED_DISK_HOST),
             (
@@ -101,16 +111,20 @@ impl ToolbarState {
                 Install,
                 manage && (!disk || media),
             ),
-            ("boxcraft.snapshots", "Snapshots…", Snapshots, manage && snapshots),
-            ("boxcraft.clone", "Clone…", Clone, manage && disk && PERSISTENT_HOST),
-            ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
             ("boxcraft.connect", "Reconnect", Connect, connect),
+            ("boxcraft.console", "Show console", Console, console),
             ("boxcraft.pause", if paused { "Resume" } else { "Pause" }, Pause, connect),
             // A paused guest cannot answer the ACPI button.
             ("boxcraft.shutdown", "Shut down", Shutdown, connect && !paused),
             ("boxcraft.reset", "Reset…", Reset, connect),
             ("boxcraft.power-off", "Power off…", PowerOff, connect),
-            ("boxcraft.console", "Show console", Console, console),
+            ("boxcraft.settings", "Settings…", Settings, idle),
+            ("boxcraft.media", "Choose ISO…", Media, idle),
+            ("boxcraft.eject", "Clear ISO", Eject, idle && media),
+            ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
+            ("boxcraft.snapshots", "Snapshots…", Snapshots, manage && snapshots),
+            ("boxcraft.clone", "Clone…", Clone, manage && disk && PERSISTENT_HOST),
+            ("boxcraft.reveal", "Show disk folder", Reveal, available && disk),
             ("boxcraft.remove", "Remove…", Remove, idle),
         ]
     }
@@ -156,10 +170,17 @@ impl Desktop {
                 {
                     let mut editor = Editor::new(Some(id), m.config.clone());
                     editor.fixed_disk = m.disk.is_some();
+                    editor.disk_usage = self.manager.disk_usage(id).ok();
+                    editor.iso = self.media.get(&id).cloned();
                     self.editor = Some(editor);
                 }
             }
             Command::Media => self.choose_iso(selected),
+            Command::Reveal => {
+                if let Some(dir) = selected.and_then(|id| self.manager.disk_dir(id).ok()) {
+                    self.reveal(dir);
+                }
+            }
             Command::Pause | Command::Shutdown => {
                 let Some(id) = selected else { return };
                 let action = match cmd {
@@ -302,7 +323,12 @@ impl Desktop {
         state.context_items().next()?;
         let mut picked = None;
         Menu::context(format!("{name} actions"), response).id_salt(id.as_u128()).show(ui, |ui, _| {
+            let mut last = None;
             for (label, command) in state.context_items() {
+                if last.is_some_and(|group| group != command.group()) {
+                    ui.separator();
+                }
+                last = Some(command.group());
                 if MenuItem::new(label).show(ui).ran {
                     picked = Some(MachineMenuRequest { id, command });
                 }
@@ -366,7 +392,12 @@ impl Desktop {
                             item(ui, "Reload library", Reload, available);
                         }),
                         MenuTitle::new("&Machine", |ui| {
+                            let mut last = None;
                             for (_, label, command, enabled) in state.machine_items() {
+                                if last.is_some_and(|group| group != command.group()) {
+                                    ui.separator();
+                                }
+                                last = Some(command.group());
                                 item(ui, label, command, enabled);
                             }
                         }),
@@ -658,7 +689,13 @@ impl Desktop {
                         Some(_) => ("Optical drive", "Empty"),
                         None => ("Selected ISO", file.as_str()),
                     };
-                    group(ui, "Storage", "drive", &[("Virtual disk", &format!("{} GiB", cfg.disk_gib)), optical]);
+                    let disk = match self.manager.disk_usage(id) {
+                        Ok((_, used)) => {
+                            format!("{} GiB   ·   {} on this computer", cfg.disk_gib, activity::bytes(used))
+                        }
+                        Err(_) => format!("{} GiB", cfg.disk_gib),
+                    };
+                    group(ui, "Storage", "drive", &[("Virtual disk", &disk), optical]);
                     if PERSISTENT_HOST && running.is_some_and(|r| !r.session.has_network()) {
                         group(ui, "Network", "network", &[("This session", "Offline   ·   Rules inactive")]);
                     } else {
@@ -666,7 +703,7 @@ impl Desktop {
                     }
                 } else {
                     let disk = if MANAGED_DISK_HOST {
-                        ("Planned disk", format!("{} GiB (not allocated)", cfg.disk_gib))
+                        ("Virtual disk", format!("Not created yet   ·   {} GiB planned", cfg.disk_gib))
                     } else {
                         ("Virtual disk", "Not attached in live preview".to_owned())
                     };
@@ -927,15 +964,21 @@ fn native_layout(state: ToolbarState) -> craft_menu::Layout {
             ],
         )
         .role(MenuRole::File),
-        Menu::new(
-            "Machine",
-            state
-                .machine_items()
-                .into_iter()
-                .filter(|(id, _, _, _)| *id != "boxcraft.new")
-                .map(|(id, label, _, enabled)| Item::new(id, label).enabled(enabled).into())
-                .collect(),
-        ),
+        Menu::new("Machine", {
+            let mut nodes = Vec::new();
+            let mut last = None;
+            for (id, label, command, enabled) in state.machine_items() {
+                if id == "boxcraft.new" {
+                    continue;
+                }
+                if last.is_some_and(|group| group != command.group()) {
+                    nodes.push(Node::Separator);
+                }
+                last = Some(command.group());
+                nodes.push(Item::new(id, label).enabled(enabled).into());
+            }
+            nodes
+        }),
         Menu::new("Help", vec![item("boxcraft.help", "Keyboard Shortcuts")]).role(MenuRole::Help),
     ]);
     mac_layout(&bar, &LayoutOptions::new("BoxCraft"))
@@ -1037,4 +1080,10 @@ fn row_context_lists_only_the_available_machine_actions() {
         assert!(!idle.contains(&command));
     }
     assert!(commands(ToolbarState::default()).is_empty());
+
+    // Each group is one contiguous run, so menus need a single separator between groups.
+    let groups: Vec<u8> = ToolbarState::default().machine_items().iter().map(|item| item.2.group()).collect();
+    assert!(groups.is_sorted(), "{groups:?}");
+    let stored = commands(ToolbarState { available: true, disk: true, connect: true, ..Default::default() });
+    assert!(stored.contains(&Command::Reveal), "a running guest can still show where its disk lives");
 }

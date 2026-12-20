@@ -14,7 +14,7 @@ use thiserror::Error;
 
 pub use boxcraft_host::{
     Activity, Console, Control, Device, Frame, GuestKey, Host, LiveSession, Notice, Passthrough, Status, boot_desktop,
-    boot_emulated, boot_with_devices, check_vm_creation, compatibility, devices,
+    boot_emulated, boot_with_devices, check_vm_creation, compatibility, devices, open_hypervisor_setup,
 };
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;

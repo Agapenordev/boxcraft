@@ -361,7 +361,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Activity { id } => json!({"id":id,"activity":open()?.activity(id)?}),
         Command::Status { id } => {
             let manager = open()?;
-            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"disk":manager.get(id)?.disk})
+            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"disk":manager.get(id)?.disk,"disk_bytes_on_host":manager.disk_usage(id).ok().map(|usage| usage.1)})
         }
         Command::Forward { id, rule, clear } => {
             let mut manager = open()?;

@@ -49,7 +49,7 @@ impl Meter {
     }
 }
 
-fn bytes(value: u64) -> String {
+pub(super) fn bytes(value: u64) -> String {
     if value < 1024 {
         return format!("{value} B");
     }

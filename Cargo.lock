@@ -716,6 +716,7 @@ dependencies = [
  "craft-behavior",
  "craft-dialogs",
  "craft-menu",
+ "craft-platform",
  "craft-png",
  "craft-theme",
  "craft-ui",

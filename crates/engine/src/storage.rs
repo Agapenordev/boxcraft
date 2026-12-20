@@ -18,6 +18,28 @@ impl Manager {
         storage::directory(&self.path, id).map_err(|e| e.to_string())
     }
 
+    /// Where a managed disk lives and the host space its files occupy. Reads metadata only.
+    pub fn disk_usage(&self, id: MachineId) -> Result<(PathBuf, u64), String> {
+        if self.get(id).map_err(|e| e.to_string())?.disk.is_none() {
+            return Err("No disk attached".into());
+        }
+        let dir = self.disk_dir(id)?;
+        let allocated = |meta: std::fs::Metadata| {
+            #[cfg(unix)]
+            return std::os::unix::fs::MetadataExt::blocks(&meta) * 512;
+            #[cfg(not(unix))]
+            meta.len()
+        };
+        // DirEntry metadata does not follow links, so a stray link adds nothing.
+        let bytes = std::fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|entry| entry.ok()?.metadata().ok())
+            .filter(std::fs::Metadata::is_file)
+            .map(allocated)
+            .sum();
+        Ok((dir, bytes))
+    }
+
     /// Copy the current disk contents. Snapshots and runtime identity stay with the source.
     pub fn clone_machine(&mut self, id: MachineId, name: String) -> Result<MachineId, String> {
         let source = self.lease(id)?;

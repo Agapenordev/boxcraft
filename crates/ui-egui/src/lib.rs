@@ -257,9 +257,9 @@ impl Desktop {
         });
         let (available, detail) = match &self.host.status {
             Status::Available { .. } | Status::NativeReady => (true, None),
-            Status::Unavailable { reason } => (false, Some(reason.as_str())),
-            Status::Planned => (false, Some("Support for this platform is planned.")),
-            Status::Unsupported => (false, Some("This platform is not supported.")),
+            Status::Unavailable { reason } => (false, Some(reason.clone())),
+            Status::Planned => (false, Some("Support for this platform is planned.".to_owned())),
+            Status::Unsupported => (false, Some("This platform is not supported.".to_owned())),
         };
         ui.horizontal(|ui| {
             let (icon, tone, label) = if available {
@@ -270,8 +270,23 @@ impl Desktop {
             Icon::new(IconId::new(icon).into()).tone(tone).show(ui);
             Text::new(label).show(ui);
         });
-        if let Some(detail) = detail {
+        if let Some(detail) = &detail {
             caption(ui, detail);
+        }
+        if detail.is_some_and(|reason| reason.contains("Hyper-V is not enabled")) {
+            for step in [
+                "1. Open Windows Features and approve the prompt.",
+                "2. Tick Hyper-V, then choose OK.",
+                "3. Restart Windows and reopen BoxCraft.",
+            ] {
+                Text::new(step).show(ui);
+            }
+            caption(ui, "Hyper-V needs Windows Pro, Enterprise or Education.");
+            if action(ui, "Open Windows Features", "settings", Variant::PRIMARY)
+                && let Err(error) = boxcraft_engine::open_hypervisor_setup()
+            {
+                self.message = error;
+            }
         }
         if Button::new("Remote Host…")
             .variant(Variant::SECONDARY)
@@ -281,6 +296,12 @@ impl Desktop {
         {
             self.remote.open();
         }
+    }
+
+    fn reveal(&mut self, dir: PathBuf) {
+        self.message = format!("Disk folder: {}", dir.display());
+        // The file manager can take seconds to answer. Keep it off the frame loop.
+        std::thread::spawn(move || craft_platform::open::reveal(&dir));
     }
 
     fn choose_iso(&mut self, machine: Option<MachineId>) {
@@ -304,6 +325,11 @@ impl Desktop {
         self.message.clear();
         if let Some(id) = id {
             self.media.insert(id, path);
+        } else if let Some(editor) = &mut self.editor
+            && editor.id.is_some()
+        {
+            // Settings for an existing machine: swap the disc and keep its hardware.
+            editor.iso = Some(path);
         } else if let Some(editor) = &mut self.editor {
             match plan_install(&path) {
                 Ok(plan) => editor.suggest(path, plan),
@@ -321,8 +347,13 @@ impl Desktop {
         } else {
             self.manager.create(config).map_err(|err| err.to_string())?
         };
-        if let Some(path) = &editor.iso {
-            self.media.insert(id, path.clone());
+        match &editor.iso {
+            Some(path) => {
+                self.media.insert(id, path.clone());
+            }
+            None => {
+                self.media.remove(&id);
+            }
         }
         self.filter.clear();
         self.select(Some(id));
@@ -380,6 +411,12 @@ impl Desktop {
             match event {
                 Some(Event::Catalog) => self.catalog = Some(Default::default()),
                 Some(Event::ChooseIso) => self.choose_iso(None),
+                Some(Event::RevealDisk) => {
+                    let id = self.editor.as_ref().and_then(|editor| editor.id);
+                    if let Some(dir) = id.and_then(|id| self.manager.disk_dir(id).ok()) {
+                        self.reveal(dir);
+                    }
+                }
                 Some(Event::Save(follow_up)) => match self.save() {
                     Err(err) => self.message = err,
                     Ok(()) => match follow_up {

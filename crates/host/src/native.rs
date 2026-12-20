@@ -8,15 +8,32 @@ const BACKEND: &str = "Hyper-V";
 const BACKEND: &str = "Virtualization.framework";
 
 #[cfg(target_os = "windows")]
-pub fn command(action: &str) -> Result<Command, String> {
+fn powershell(script: &str) -> Result<Command, String> {
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable")?;
     let mut command = Command::new(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW for the management process
-    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", include_str!("../native/hyper-v.ps1")]);
+    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+    Ok(command)
+}
+
+#[cfg(target_os = "windows")]
+pub fn command(action: &str) -> Result<Command, String> {
+    let mut command = powershell(include_str!("../native/hyper-v.ps1"))?;
     command.env("BOXCRAFT_ACTION", action);
     Ok(command)
+}
+
+/// Windows Features needs elevation. Start it through the shell so Windows asks for consent.
+#[cfg(target_os = "windows")]
+pub fn open_hypervisor_setup() -> Result<(), String> {
+    let status = powershell("Start-Process optionalfeatures")?.status().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Windows Features did not open. Search for Turn Windows features on or off.".into())
+    }
 }
 
 #[cfg(target_os = "macos")]

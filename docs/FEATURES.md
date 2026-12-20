@@ -14,7 +14,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | --- | --- | --- | --- | --- |
 | HOST01 | V W1 | Open and query KVM on Linux x86-64 or arm64. Missing access gives an explanation while the library remains usable. | M0 | Working |
 | HOST02 | Craft | Explicitly create and release an empty KVM VM with no vCPU or disk. Propagate failures to the caller. | M0 | Working |
-| HOST03 | V W5 25 | Hyper-V management, Gen 1 BIOS, Gen 2 EFI and VMConnect adapter added. Validate on Windows. WHP and VBS coexistence pending. | M2 | Partial |
+| HOST03 | V W5 25 | Hyper-V management, Gen 1 BIOS, Gen 2 EFI and VMConnect adapter added. Validate on Windows. WHP and VBS coexistence pending. With the Hyper-V feature off, the host reports why, and the desktop lists the steps and opens Windows Features on request. Probe and empty-VM creation ran on Windows 11 Pro. | M2 | Partial |
 | HOST04 | V | Apple silicon boots an Arm64 EFI guest in a native console, with optional read-only ISO, writable disk and NAT. Guest data survived restart without the ISO in an Alpine test. Full installer and other guest validation remain. | M2 | Partial |
 | HOST05 | Craft | FreeBSD bhyve provider. Report missing host support independently of inventory availability. | M4 | Planned |
 | HOST06 | V W1 25 26a 26b | Versioned CPU, host and guest support tables. Exercise Intel hybrid CPUs, AMD, Arm, Windows 11 through 26H2, Linux including Fedora 45, BSD and nested ESX. | M2 | Planned |
@@ -64,7 +64,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | SNAP05 | V W3 | Clone a powered-off managed disk independently. Compare guest-visible sectors and verify separate UEFI variables, new identities, no inherited port rules and no snapshot history. | M1 | Working |
 | DISK01 | V W3 W7 W12 | Create a new sparse persistent volume (DISK07), boot an installer once and reboot from the disk. Add existing, split and fixed volumes and independent disposable writes. | M1 | Partial |
 | DISK02 | V W7 | Standalone QCOW2 v3 management and verified standalone VDI, VHD, and VMDK export on Linux x86-64. Import fixed and dynamically allocated standalone VDI and VHD on Linux x86-64. Direct attachment, additional VMDK variants, legacy chains, VHDX, raw and host-native image support remain open. | M2 | Partial |
-| DISK03 | V W6 W7 W12 | Lease and validate each managed disk and reject backing files. Add a media registry, attach, detach, move, relink, inspect and clone actions. Detect cyclic or missing parents before attach. | M1 | Partial |
+| DISK03 | V W6 W7 W12 | Lease and validate each managed disk and reject backing files. Settings shows capacity and host usage, the CLI status reports the bytes, and the desktop reveals the disk folder. Add a media registry, attach, detach, move, relink, inspect and clone actions. Detect cyclic or missing parents before attach. | M1 | Partial |
 | DISK04 | V W6 W7 W12 | Expand, compact, trim, zero, defragment, check, repair a copy and reclaim host space. Keep the source after interrupted maintenance. | M3 | Planned |
 | DISK05 | V W7 W12 | Fixed QEMU disk and optical slots on the PC or Q35 machine. Add controller selection, IDE, SATA, SCSI variants, SAS, NVMe, virtio, editable bus addresses, cache and I/O limits. Detect duplicate slots and honor flush. | M2 | Partial |
 | DISK06 | V W7 | Read-only mounts, disk mapping, iSCSI, immutable, multiattach, shareable and write-through modes. Reject conflicting writers. | M3 | Planned |
