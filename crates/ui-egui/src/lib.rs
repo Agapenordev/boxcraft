@@ -299,7 +299,10 @@ impl Desktop {
     }
 
     fn body(&mut self, ui: &mut Ui) {
-        ui.set_max_width(ui.available_width().min(920.));
+        // Each page chooses a reading width; the catalog has a wider grid layout.
+        if self.catalog.is_none() || self.page.is_some() || self.job.is_some() {
+            ui.set_max_width(ui.available_width().min(920.));
+        }
         ui.spacing_mut().item_spacing.y = 7.;
         if self.page.is_some() || self.job.is_some() {
             self.storage_page(ui);

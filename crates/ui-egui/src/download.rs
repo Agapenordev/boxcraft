@@ -1,6 +1,6 @@
 //! Network and hashing work happens outside the frame loop.
 use super::*;
-use boxcraft_engine::catalog::{self, IMAGES};
+use boxcraft_engine::catalog::{self, IMAGES, Image};
 use boxcraft_engine::osinfo::{self, Reference};
 use craft_ui::buttons::Link;
 use std::sync::{
@@ -62,6 +62,19 @@ impl Catalog {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, dir: PathBuf) -> Option<Event> {
+        let bounds = ui.available_rect_before_wrap();
+        let (width, columns) = catalog_layout(bounds.width());
+        let left = bounds.left() + (bounds.width() - width) / 2.;
+        let content =
+            egui::Rect::from_min_max(egui::pos2(left, bounds.top()), egui::pos2(left + width, bounds.bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+            ui.set_width(width);
+            self.show_contents(ui, dir, columns)
+        })
+        .inner
+    }
+
+    fn show_contents(&mut self, ui: &mut Ui, dir: PathBuf, columns: usize) -> Option<Event> {
         if !self.osinfo_started {
             self.load_osinfo(ui.ctx().clone());
         }
@@ -145,81 +158,50 @@ impl Catalog {
         if !self.osinfo_status.is_empty() {
             caption(ui, &self.osinfo_status);
         }
-        let mut found = false;
-        let mut section = "";
         let query = self.query.to_lowercase();
-        for image in IMAGES {
-            if !self.available(image.arch) || !image.name.to_lowercase().contains(&query) {
-                continue;
-            }
-            found = true;
-            let title = image_section(image.id);
-            if title != section {
-                ui.add_space(8.);
-                heading(ui, title);
-                section = title;
-            }
-            ui.separator();
-            let cached = dir.join(image.filename).is_file();
-            let clicked = ui
-                .horizontal(|ui| {
-                    crate::guest_icons::show(ui, image.name, image.name);
-                    ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - 142.).max(125.));
-                        Text::new(image.name).role(TypeRole::Title).show(ui);
-                        let domain = image.url.split('/').nth(2).unwrap_or_default();
-                        caption(
-                            ui,
-                            &format!(
-                                "{}   ·   {:.0} MiB   ·   {domain}",
-                                image.arch.label(),
-                                image.download_size as f64 / 1048576.
-                            ),
-                        );
-                    });
+        let images: Vec<_> = IMAGES
+            .iter()
+            .filter(|image| self.available(image.arch) && image.name.to_lowercase().contains(&query))
+            .collect();
+        let mut found = !images.is_empty();
+        for images in images.chunk_by(|a, b| image_section(a.id) == image_section(b.id)) {
+            ui.add_space(8.);
+            heading(ui, image_section(images[0].id));
+            let mut clicked = None;
+            installer_rows(ui, images, columns, |ui, image| {
+                let cached = dir.join(image.filename).is_file();
+                let domain = image.url.split('/').nth(2).unwrap_or_default();
+                let details = format!(
+                    "{}   ·   {:.0} MiB   ·   {domain}",
+                    image.arch.label(),
+                    image.download_size as f64 / 1048576.
+                );
+                if installer_row(ui, image.name, image.name, &details, |ui| {
                     action(
                         ui,
                         if cached { "Use ISO" } else { "Download" },
                         if cached { "check" } else { "arrow_line_down" },
                         Variant::SECONDARY,
                     )
-                })
-                .inner;
-            if clicked {
-                self.error.clear();
-                let cancel = Arc::new(AtomicBool::new(false));
-                let progress = Arc::new(Mutex::new(("Connecting", 0, image.download_size)));
-                let (tx, result) = mpsc::channel();
-                self.job = Some(Job { name: image.name, progress: progress.clone(), cancel: cancel.clone(), result });
-                let destination = dir.clone();
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let result = catalog::download(image.id, &destination, &mut |phase, done, total| {
-                        *progress.lock().unwrap() = (phase, done, total);
-                        !cancel.load(Ordering::Relaxed)
-                    })
-                    .map_err(|e| e.to_string());
-                    let _ = tx.send(result);
-                    ctx.request_repaint();
-                });
-                ui.ctx().request_repaint();
-                break;
+                }) {
+                    clicked = Some(*image);
+                }
+            });
+            if let Some(image) = clicked {
+                self.start_download(image, dir, ui.ctx().clone());
+                return None;
             }
         }
-        for &(name, reason, url) in catalog::VENDOR_INSTALLERS {
-            if !name.to_lowercase().contains(&query) {
-                continue;
-            }
+        let vendors: Vec<_> =
+            catalog::VENDOR_INSTALLERS.iter().filter(|(name, _, _)| name.to_lowercase().contains(&query)).collect();
+        if !vendors.is_empty() {
             found = true;
-            ui.separator();
-            ui.horizontal(|ui| {
-                crate::guest_icons::show(ui, name, name);
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 142.).max(125.));
-                    Text::new(name).role(TypeRole::Title).show(ui);
-                    caption(ui, reason);
+            ui.add_space(8.);
+            heading(ui, "Vendor downloads");
+            installer_rows(ui, &vendors, columns, |ui, &&(name, reason, url)| {
+                installer_row(ui, name, name, reason, |ui| {
+                    Link::new("Get ISO").url(url).show(ui);
                 });
-                Link::new("Get ISO").url(url).show(ui);
             });
         }
         if !self.osinfo.is_empty() {
@@ -238,31 +220,28 @@ impl Catalog {
             found |= !matching.is_empty();
             let pages = matching.len().div_ceil(PAGE);
             self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
-            ui.separator();
-            heading(ui, "More downloads");
-            caption(ui, "After downloading in your browser, attach the file with New → Choose ISO.");
-            if pages > 1 {
-                ui.horizontal(|ui| {
-                    if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
-                        self.osinfo_page -= 1;
-                    }
-                    caption(ui, &format!("Page {} of {pages}", self.osinfo_page + 1));
-                    if Button::new("Next page").enabled(self.osinfo_page + 1 < pages).show(ui).clicked() {
-                        self.osinfo_page += 1;
-                    }
-                });
-            }
-            for entry in matching.into_iter().skip(self.osinfo_page * PAGE).take(PAGE) {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    crate::guest_icons::show(ui, entry.distro(), &entry.name);
-                    ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - 142.).max(125.));
-                        Text::new(entry.name.clone()).role(TypeRole::Title).show(ui);
-                        let domain = entry.url.split('/').nth(2).unwrap_or_default();
-                        caption(ui, &format!("{}   ·   {domain}", entry.arch.label()));
+            if !matching.is_empty() {
+                ui.add_space(8.);
+                heading(ui, "More downloads");
+                caption(ui, "After downloading in your browser, attach the file with New → Choose ISO.");
+                if pages > 1 {
+                    ui.horizontal(|ui| {
+                        if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
+                            self.osinfo_page -= 1;
+                        }
+                        caption(ui, &format!("Page {} of {pages}", self.osinfo_page + 1));
+                        if Button::new("Next page").enabled(self.osinfo_page + 1 < pages).show(ui).clicked() {
+                            self.osinfo_page += 1;
+                        }
                     });
-                    Link::new("Download").url(entry.url.as_str()).show(ui);
+                }
+                let start = self.osinfo_page * PAGE;
+                installer_rows(ui, &matching[start..(start + PAGE).min(matching.len())], columns, |ui, entry| {
+                    let domain = entry.url.split('/').nth(2).unwrap_or_default();
+                    let details = format!("{}   ·   {domain}", entry.arch.label());
+                    installer_row(ui, entry.distro(), &entry.name, &details, |ui| {
+                        Link::new("Download").url(entry.url.as_str()).show(ui);
+                    });
                 });
             }
         }
@@ -273,6 +252,62 @@ impl Catalog {
         caption(ui, &format!("Storage   ·   {}", dir.display()));
         None
     }
+
+    fn start_download(&mut self, image: &'static Image, destination: PathBuf, ctx: Context) {
+        self.error.clear();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(("Connecting", 0, image.download_size)));
+        let (tx, result) = mpsc::channel();
+        self.job = Some(Job { name: image.name, progress: progress.clone(), cancel: cancel.clone(), result });
+        ctx.request_repaint();
+        std::thread::spawn(move || {
+            let result = catalog::download(image.id, &destination, &mut |phase, done, total| {
+                *progress.lock().unwrap() = (phase, done, total);
+                !cancel.load(Ordering::Relaxed)
+            })
+            .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn catalog_layout(available: f32) -> (f32, usize) {
+    if available >= 1120. { (available.min(1360.), 2) } else { (available.min(920.), 1) }
+}
+
+fn installer_rows<T>(ui: &mut Ui, entries: &[T], columns: usize, mut row: impl FnMut(&mut Ui, &T)) {
+    if columns == 1 {
+        for entry in entries {
+            row(ui, entry);
+        }
+    } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.;
+            for pair in entries.chunks(2) {
+                ui.columns(2, |cells| {
+                    for (cell, entry) in cells.iter_mut().zip(pair) {
+                        cell.spacing_mut().item_spacing.x = 8.;
+                        row(cell, entry);
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn installer_row<R>(ui: &mut Ui, distro: &str, name: &str, details: &str, button: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.separator();
+    ui.horizontal(|ui| {
+        crate::guest_icons::show(ui, distro, name);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 128.).max(125.));
+            Text::new(name.to_owned()).role(TypeRole::Title).show(ui);
+            caption(ui, details);
+        });
+        button(ui)
+    })
+    .inner
 }
 
 fn image_section(id: &str) -> &'static str {
@@ -282,5 +317,18 @@ fn image_section(id: &str) -> &'static str {
         "ubuntu" | "ubuntu-arm" | "ubuntu-server" | "ubuntu-server-arm" | "fedora" | "fedora-arm" | "silverblue"
         | "silverblue-arm" => "Older releases",
         _ => "More current installers",
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_stays_single_column_until_two_columns_fit() {
+        assert_eq!(catalog_layout(550.), (550., 1));
+        assert_eq!(catalog_layout(1050.), (920., 1));
+        assert_eq!(catalog_layout(1120.), (1120., 2));
+        assert_eq!(catalog_layout(2400.), (1360., 2));
     }
 }
