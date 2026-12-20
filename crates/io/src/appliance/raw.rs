@@ -194,7 +194,7 @@ mod tests {
         valid.extend([0; 1024]);
         let (_, offset, len) = ova(&mut Cursor::new(&valid)).unwrap();
         assert_eq!(&valid[offset as usize..(offset + len) as usize], &disk);
-        for flag in [b'1', b'2', b'x', b'S'] {
+        for flag in *b"12xS" {
             let mut invalid = head.clone();
             invalid.extend(member("machine.raw", flag, &disk));
             invalid.extend([0; 1024]);
