@@ -78,7 +78,7 @@ enum Command {
         #[arg(long, required = true)]
         trust_source: bool,
     },
-    /// Copy a standalone VDI or fixed VHD (Linux x86-64 only). Leaves it powered off.
+    /// Copy a standalone VDI or VHD (Linux x86-64 only). Leaves it powered off.
     ImportDisk {
         path: PathBuf,
         #[arg(long)]

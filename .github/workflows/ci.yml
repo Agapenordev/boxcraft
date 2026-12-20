@@ -33,7 +33,7 @@ jobs:
         run: python3 scripts/smoke-appliance.py target/debug/boxcraft-cli
       - name: Verify standalone VDI import
         run: python3 scripts/smoke-vdi-import.py target/debug/boxcraft-cli
-      - name: Compare fixed VHD import and reject unsafe variants
+      - name: Compare standalone VHD imports and reject unsafe variants
         run: python3 scripts/smoke-vhd-import.py target/debug/boxcraft-cli
       - name: Verify managed disk removal and Trash safeguards
         run: cargo test --locked -p boxcraft-engine --test it managed_disk_trash_preserves_owned_data_and_refuses_collisions -- --ignored

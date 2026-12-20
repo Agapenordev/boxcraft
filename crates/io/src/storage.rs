@@ -334,10 +334,9 @@ mod platform {
             let decoder = crate::appliance::vdi::Decoder::open(file.try_clone()?, source_stamp.length)?;
             (decoder.virtual_size(), Box::new(decoder))
         } else if extension.eq_ignore_ascii_case("vhd") {
-            let (size, stream) = crate::appliance::vhd::open(file.try_clone()?, source_stamp.length)?;
-            (size, Box::new(stream))
+            crate::appliance::vhd::open(file.try_clone()?, source_stamp.length)?
         } else {
-            return Err(Error::Appliance("Choose a standalone .vdi or fixed .vhd disk"));
+            return Err(Error::Appliance("Choose a standalone .vdi or .vhd disk"));
         };
         if source_stamp != stamp(&file)? {
             return Err(Error::Disk("Source disk changed during import; no machine was registered".into()));
