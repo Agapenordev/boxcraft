@@ -42,6 +42,17 @@ restriction in the SSH server policy (forced provider command, no shell,
 PTY, forwarding, SFTP or other subsystems), and test that alternative SSH
 requests are refused before sharing that account.
 
+## View a provider in the desktop
+
+Under **This computer**, choose **Remote Host…**. Enter the host name or alias
+from your normal OpenSSH configuration and select **Connect**. The separate
+view shows the provider’s platform, virtualization availability and its
+machine inventory. Select **Check status** for a machine when the provider
+supports managed state. **Back to This Computer** restores the local view
+without waiting for a pending read or applying its results. The app does not
+save the host name or any SSH credentials. Remote power and console controls
+are not part of this view.
+
 ## Use the provider
 
 Configure the account, identity and non-default port as needed in a normal
@@ -70,7 +81,24 @@ connection loss or 45-second client deadline during a power request has an uncer
 before trying again.
 
 The current CLI has no remote console, file transfer, installation, guest
-input, device forwarding, discovery, or remote provider selector in the
-desktop UI. The provider uses a bounded, versioned JSON message, one request
+input, device forwarding or discovery. The provider uses a bounded, versioned JSON message, one request
 per authenticated SSH subsystem session. It does not accept executable names,
 arbitrary commands, or client-supplied file paths.
+
+## Verify independent provider sessions
+
+On a Linux x86-64 system with KVM, QEMU and SeaBIOS, use the disposable,
+offline boot-sector fixture. It creates a separate private library and
+sparse disk, never connects to an existing VM, and tests only the provider
+process lifetime (not SSH authentication):
+
+```sh
+cargo build --locked -p boxcraft-cli -p boxcraft-server
+python3 scripts/smoke-provider.py target/debug/boxcraft-cli target/debug/boxcraft-server
+```
+
+The fixture checks that a disk guest survives the start process exiting, that
+independent requests see the same guest and disk, and that power-off requires
+confirmation. CI always runs the read-only provider checks and explicitly
+reports when no KVM device is exposed. An exposed but unusable KVM device,
+or a failure starting or stopping the guest, fails the check.

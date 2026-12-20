@@ -126,6 +126,14 @@ mod platform {
         pub fn registered(&self) -> Result<(), Error> {
             unsupported()
         }
+
+        pub fn trash_destination(&self) -> Result<PathBuf, Error> {
+            unsupported()
+        }
+
+        pub fn move_to_trash(self) -> Result<PathBuf, Error> {
+            unsupported()
+        }
     }
     pub(super) fn snapshot(_: &DiskLease, name: &str, _: SnapshotAction) -> Result<(), Error> {
         validate_name(name)?;
@@ -499,6 +507,54 @@ mod platform {
                 return Err(Error::Disk("Disk metadata changed during registration.".into()));
             }
             clear_pending(&self.dir)
+        }
+
+        /// Only directories with BoxCraft-owned managed entries can be moved.
+        pub fn trash_destination(&self) -> Result<PathBuf, Error> {
+            use std::os::unix::fs::FileTypeExt;
+            let owner = rustix::process::geteuid().as_raw();
+            let parent = self.dir.parent().expect("managed disk parent");
+            for path in [parent, self.dir.as_path()] {
+                let meta = fs::symlink_metadata(path)?;
+                if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != owner {
+                    return Err(Error::Disk("Expected the original private managed disk directory".into()));
+                }
+            }
+            // Never collect arbitrary files or follow a link. A PID file,
+            // even a stale one, requires separate stopped-state verification.
+            for result in fs::read_dir(&self.dir)? {
+                let entry = result?;
+                let meta = fs::symlink_metadata(entry.path())?;
+                let kind_ok = match entry.file_name().to_str() {
+                    Some(
+                        IMAGE | SPEC | PENDING_CLONE | "runtime.json" | "install.log" | "startup.lock" | "console.lock"
+                        | "command.lock",
+                    ) => meta.is_file(),
+                    Some(VARS) if self.efi.is_some() => meta.is_file(),
+                    Some("display" | "monitor" | "commands") => meta.file_type().is_socket(),
+                    _ => false,
+                };
+                if !kind_ok || meta.uid() != owner || meta.nlink() != 1 {
+                    return Err(Error::Disk(
+                        "Unexpected files or session state. The managed disk was not moved.".into(),
+                    ));
+                }
+            }
+            recheck(self)?;
+            let trash = self.dir.with_extension("trash");
+            match fs::symlink_metadata(&trash) {
+                Ok(_) => Err(Error::Disk(format!("The Trash destination already exists: {}", trash.display()))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(trash),
+                Err(error) => Err(error.into()),
+            }
+        }
+
+        /// Move existing files by an atomic, non-replacing rename. The disk
+        /// lease stays live until the move finishes; neither endpoint is deleted.
+        pub fn move_to_trash(self) -> Result<PathBuf, Error> {
+            let trash = self.trash_destination()?;
+            renameat_with(CWD, &self.dir, CWD, &trash, RenameFlags::NOREPLACE).map_err(std::io::Error::from)?;
+            Ok(trash)
         }
     }
 
