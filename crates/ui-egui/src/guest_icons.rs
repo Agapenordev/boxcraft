@@ -1,13 +1,43 @@
 //! Local guest badges. Names are metadata, never filenames or URLs to load artwork from.
 use craft_behavior::IconId;
-use craft_ui::contract::Show as _;
-use craft_ui::display::{Icon, Picture};
-use craft_ui::primitives::IconSpec;
-use egui::{Color32, Ui};
+use craft_ui::contract::{MemoKey, MemoProps, Show as _};
+use craft_ui::display::Icon;
+use craft_ui::primitives::{Glyph as PaintGlyph, IconSpec, svg_tree};
+use craft_ui::style::UiTokens;
+use egui::{Color32, Painter, Rect, TextureHandle, TextureOptions, Ui, pos2};
+
+#[derive(Debug, PartialEq, Eq)]
+struct Logo {
+    file: &'static str,
+    svg: &'static [u8],
+}
+
+impl MemoProps for Logo {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(&self.file);
+    }
+}
+
+impl PaintGlyph for Logo {
+    fn paint(&self, painter: &Painter, _: &UiTokens, rect: Rect, _: Color32, _: bool) {
+        // Share one small full-colour raster per asset across catalog and machine rows.
+        let ctx = painter.ctx();
+        let id = egui::Id::unique(("boxcraft-guest-art", self.file));
+        let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id)).or_else(|| {
+            let image = svg_tree::rasterise(self.svg, 96, 96)?;
+            let handle = ctx.load_texture(self.file, image, TextureOptions::LINEAR);
+            ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+            Some(handle)
+        });
+        if let Some(texture) = texture {
+            painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    Artwork(&'static str, &'static [u8]),
+    Artwork(&'static Logo),
     Glyph(&'static str),
     Initial(&'static str),
     Unknown,
@@ -15,9 +45,16 @@ enum Mark {
 
 use Mark::{Artwork, Glyph, Initial, Unknown};
 
-const DEBIAN: Mark = Artwork("D", include_bytes!("../../../assets/guest-icons/debian-open-logo.svg"));
-const FREEDOS: Mark = Artwork("F", include_bytes!("../../../assets/guest-icons/freedos-fish.svg"));
-const NIXOS: Mark = Artwork("N", include_bytes!("../../../assets/guest-icons/nixos-snowflake.svg"));
+macro_rules! artwork {
+    ($file:literal) => {
+        Artwork(&Logo { file: $file, svg: include_bytes!(concat!("../../../assets/guest-icons/", $file)) })
+    };
+}
+
+const DEBIAN: Mark = artwork!("debian-open-logo.svg");
+const FREEDOS: Mark = artwork!("freedos-fish.svg");
+const NIXOS: Mark = artwork!("nixos-snowflake.svg");
+const TUX: Mark = artwork!("tux.svg");
 
 const ORANGE: (u8, u8, u8) = (214, 94, 39);
 const RED: (u8, u8, u8) = (216, 76, 101);
@@ -32,15 +69,21 @@ type Color = (u8, u8, u8);
 // The Windows glyph is a regular application window, not Microsoft's Windows flag.
 const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["windows", "microsoft windows", "tiny11", "tiny 11", "win"], Glyph("app_window"), BLUE),
-    (&["ubuntu", "kubuntu", "xubuntu", "lubuntu", "edubuntu", "ubuntu-mate"], Initial("U"), ORANGE),
+    (&["kubuntu", "xubuntu", "lubuntu", "edubuntu", "ubuntu-mate"], Initial("U"), ORANGE),
+    (&["ubuntu"], artwork!("boxes-preview/ubuntu.svg"), ORANGE),
     (&["debian"], DEBIAN, RED),
     (&["nixos", "nix os"], NIXOS, BLUE),
-    (&["fedora", "silverblue", "kinoite"], Initial("F"), BLUE),
-    (&["opensuse", "suse", "leap", "tumbleweed"], Initial("S"), GREEN),
-    (&["red hat", "redhat", "rhel"], Initial("R"), RED),
-    (&["arch linux", "archlinux", "arch"], Initial("A"), BLUE),
+    (&["fedora silverblue", "fedora-silverblue", "silverblue"], artwork!("boxes-preview/silverblue.svg"), BLUE),
+    (&["fedora kinoite", "fedora-kinoite", "kinoite"], Initial("K"), BLUE),
+    (&["fedora"], artwork!("boxes-preview/fedora.svg"), BLUE),
+    (&["suse", "sles", "sled"], Initial("S"), GREEN),
+    (&["opensuse", "leap", "tumbleweed"], artwork!("boxes-preview/opensuse.svg"), GREEN),
+    (&["red hat linux", "redhat-linux"], artwork!("boxes-preview/shadownman-pill.svg"), RED),
+    (&["red hat enterprise linux", "redhat", "rhel"], artwork!("boxes-preview/redhat.svg"), RED),
+    (&["red hat"], Initial("R"), RED),
+    (&["arch linux", "archlinux", "arch"], artwork!("boxes-preview/archlinux.svg"), BLUE),
     (&["alpine"], Glyph("mountains"), TEAL),
-    (&["rocky", "rockylinux"], Glyph("mountains"), GREEN),
+    (&["rocky", "rockylinux"], artwork!("boxes-preview/rockylinux.svg"), GREEN),
     (&["linux mint", "linuxmint", "mint"], Initial("M"), GREEN),
     (&["gentoo"], Initial("G"), VIOLET),
     (&["mandriva", "mandrake"], Glyph("star"), ORANGE),
@@ -52,8 +95,8 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["dragonflybsd", "dragonfly bsd"], Initial("D"), VIOLET),
     (&["oracle solaris", "oraclesolaris", "solaris", "opensolaris", "illumos"], Glyph("sun"), ORANGE),
     (&["oracle linux", "oracle"], Initial("O"), RED),
-    (&["centos"], Initial("C"), VIOLET),
-    (&["almalinux"], Initial("A"), ORANGE),
+    (&["centos", "centos-stream"], artwork!("boxes-preview/centos.svg"), VIOLET),
+    (&["almalinux", "alma linux"], artwork!("boxes-preview/almalinux.svg"), ORANGE),
     (&["macos", "mac os", "os x", "darwin", "apple"], Glyph("monitor"), SLATE),
     (&["freedos", "free dos"], FREEDOS, VIOLET),
     (&["ms-dos", "msdos", "dos"], Glyph("drive"), VIOLET),
@@ -62,9 +105,15 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["qnx"], Initial("Q"), TEAL),
     (&["jrockitve", "jrockit"], Initial("J"), ORANGE),
     (&["l4"], Initial("L"), VIOLET),
-    (&["gnome"], Initial("G"), BLUE),
-    (&["endless"], Initial("E"), VIOLET),
-    (&["linux", "gnu/linux"], Initial("L"), TEAL),
+    (&["gnome os", "gnome-os", "gnome-nightly", "gnome"], artwork!("boxes-preview/gnome-logo.svg"), BLUE),
+    (&["endless", "endlessos"], artwork!("boxes-preview/EndlessOS.svg"), VIOLET),
+    (&["trisquel"], artwork!("boxes-preview/trisquel.svg"), BLUE),
+    (&["guix", "gnu guix"], artwork!("boxes-preview/guix.svg"), ORANGE),
+    (&["elementary"], artwork!("boxes-preview/elementary.svg"), BLUE),
+    (&["pop!_os", "pop os", "pop-os", "popos"], artwork!("boxes-preview/PopOS.svg"), TEAL),
+    (&["circlelinux", "circle linux"], artwork!("boxes-preview/circlelinux.svg"), BLUE),
+    (&["manjaro"], artwork!("boxes-preview/manjaro.svg"), GREEN),
+    (&["linux", "gnu/linux"], TUX, TEAL),
     (&["cloud"], Glyph("cloud"), BLUE),
 ];
 
@@ -85,7 +134,7 @@ pub(super) fn icon(name: &str) -> IconSpec<'static> {
 
 fn spec((mark, (r, g, b)): (Mark, Color), name: &str) -> IconSpec<'static> {
     let icon = match mark {
-        Artwork(label, _) => IconSpec::initial(label),
+        Artwork(logo) => return IconSpec::glyph(logo),
         Glyph(id) => IconId::new(id).into(),
         Initial(label) => IconSpec::initial(label),
         Unknown if name.trim().is_empty() => return IconId::new("monitor").into(),
@@ -95,13 +144,14 @@ fn spec((mark, (r, g, b)): (Mark, Color), name: &str) -> IconSpec<'static> {
 }
 
 pub(super) fn show(ui: &mut Ui, distro: &str, name: &str) {
+    Icon::new(spec(catalog_badge(distro, name), name)).show(ui);
+}
+
+fn catalog_badge(distro: &str, name: &str) -> (Mark, Color) {
     let family = badge(distro);
-    let family = if family.0 == Unknown { badge(name) } else { family };
-    if let Artwork(_, svg) = family.0 {
-        Picture::svg("", svg).show(ui);
-    } else {
-        Icon::new(spec(family, name)).show(ui);
-    }
+    let item = badge(name);
+    // A release with its own artwork (notably Silverblue) takes precedence.
+    if matches!(item.0, Artwork(_)) || family.0 == Unknown { item } else { family }
 }
 
 #[cfg(test)]
@@ -109,12 +159,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packaged_marks_render_and_keep_variant_specific_identification() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, mark, _) in FAMILIES {
+            if let Artwork(logo) = mark {
+                if !seen.insert(logo.file) {
+                    continue;
+                }
+                let image = svg_tree::rasterise(logo.svg, 96, 96)
+                    .unwrap_or_else(|| panic!("could not rasterise {}", logo.file));
+                assert!(image.pixels.iter().any(|pixel| pixel.a() != 0), "empty logo {}", logo.file);
+            }
+        }
+        assert_eq!(seen.len(), 22);
+        assert_eq!(catalog_badge("fedora", "Fedora Silverblue 45").0, badge("silverblue").0);
+        assert_eq!(catalog_badge("suse", "openSUSE Tumbleweed").0, badge("opensuse").0);
+        assert_ne!(badge("SUSE Linux Enterprise").0, badge("opensuse").0);
+        assert_ne!(badge("Windows 11").0, badge("linux").0);
+    }
+
+    #[test]
     fn known_guests_have_family_badges_across_catalog_and_machine_labels() {
         for group in [
-            &["Ubuntu Desktop 26.10", "ubuntu", "Kubuntu"][..],
-            &["Fedora Workstation 45", "fedora", "Silverblue"],
+            &["Ubuntu Desktop 26.10", "ubuntu"][..],
+            &["Fedora Workstation 45", "fedora"],
+            &["Fedora Silverblue 45", "silverblue", "fedora-silverblue"],
             &["Windows 11 ARM64", "Microsoft Windows XP", "win2k", "Tiny11 ARM64"],
-            &["openSUSE Tumbleweed", "opensuse", "SUSE", "Leap 16.0"],
+            &["openSUSE Tumbleweed", "opensuse", "Leap 16.0"],
             &["Oracle Solaris", "Solaris", "oraclesolaris"],
             &["OS/2 Warp 4", "IBM OS/2", "os2", "eComStation", "ArcaOS"],
             &["FreeDOS 1.4", "freedos", "free dos"],
