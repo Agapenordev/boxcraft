@@ -86,3 +86,22 @@ The following additional private preview marks use publisher assets as well:
 - Oracle Linux: the Oracle mark selected by Dylan Taylor, rasterized from the
   [exact SVG Repo source](https://www.svgrepo.com/svg/448245/oracle/) credited to HashiCorp.
   SVG Repo labels it [Logo License](https://www.svgrepo.com/page/licensing/#Logo); Oracle’s trademark rights are not altered.
+
+### Additional private catalog preview marks
+
+- `assets/guest-icons/vendor-preview/eurolinux.png`: exact [site icon](https://docs.euro-linux.com/assets/favicon.png)
+  from the [official EuroLinux distribution documentation](https://docs.euro-linux.com/). EuroLinux mark belongs
+  to its owner; no public redistribution permission assumed.
+- `assets/guest-icons/vendor-preview/hyperbola.png`: exact [144px touch icon](https://www.hyperbola.info/static/logos/hyperbola-icon-144x144.png)
+  declared on the [Hyperbola project homepage](https://www.hyperbola.info/). Copyright Hyperbola Project;
+  the site states its content is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+  Unmodified image; no separate trademark permission is assumed.
+- `assets/guest-icons/vendor-preview/slackware.png`: Slackware “Blue S” © its owner; reduced to 192px
+  from the [project-maintained Slackware Live artwork](https://slackware.nl/slackware-live/liveslak/blueSW-900px.png).
+  The [Slackware Live documentation](https://docs.slackware.com/slackware:liveslak) identifies the Blue S artwork.
+  No public redistribution right to the artwork is assumed.
+- `assets/guest-icons/vendor-preview/ucs.png`: exact [product artwork](https://www.univention.com/wp-content/uploads/2025/02/LOGO_USC_OHNE_RAND_RGB_GRAU-1-300x135.png)
+  from [Univention's UCS 5.2 release](https://www.univention.com/blog-en/2025/02/ucs-5-2-release/).
+  Courtesy of Univention GmbH. Unauthorised use prohibited. Univention’s
+  [press terms](https://www.univention.com/about-us/press-downloads/) require written permission for copying for
+  distribution and other commercial purposes. Included only for private identification, not for distribution.
