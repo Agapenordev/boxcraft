@@ -136,23 +136,30 @@ pub fn volume_id(path: &Path) -> Result<Option<String>, Error> {
         return Err(Error::Appliance("Choose a regular .iso file"));
     }
     let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(16 * 2048))?;
-    let mut block = [0; 2048];
-    for _ in 0..16 {
-        match file.read_exact(&mut block) {
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
+    file.seek(SeekFrom::Start(ISO_DESCRIPTOR_OFFSET))?;
+    let Some(block) = iso_primary_descriptor(file)? else { return Ok(None) };
+    let label = String::from_utf8_lossy(&block[40..72]);
+    let label = label.trim_matches([' ', '\0']);
+    Ok((!label.is_empty() && label.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).then(|| label.to_owned()))
+}
+
+const ISO_BLOCK_BYTES: usize = 2048;
+const ISO_DESCRIPTOR_OFFSET: u64 = 16 * ISO_BLOCK_BYTES as u64;
+const ISO_DESCRIPTOR_COUNT: usize = 16;
+
+/// Scan no more than the existing descriptor limit; the reader starts at sector 16.
+fn iso_primary_descriptor(mut source: impl Read) -> io::Result<Option<[u8; ISO_BLOCK_BYTES]>> {
+    let mut block = [0; ISO_BLOCK_BYTES];
+    for _ in 0..ISO_DESCRIPTOR_COUNT {
+        match source.read_exact(&mut block) {
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
             result => result?,
         }
         if &block[1..7] != b"CD001\x01" || block[0] == 255 {
-            break;
+            return Ok(None);
         }
         if block[0] == 1 {
-            let label = String::from_utf8_lossy(&block[40..72]);
-            let label = label.trim_matches([' ', '\0']);
-            if !label.is_empty() && label.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
-                return Ok(Some(label.to_owned()));
-            }
-            break;
+            return Ok(Some(block));
         }
     }
     Ok(None)

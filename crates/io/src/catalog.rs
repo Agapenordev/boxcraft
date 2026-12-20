@@ -13,6 +13,9 @@ use std::{
 mod images;
 pub use images::IMAGES;
 
+mod direct_iso;
+pub use direct_iso::{download_iso, iso_filename};
+
 /// Vendor-managed media from the GNOME Boxes recommendations that BoxCraft cannot pin.
 pub const VENDOR_INSTALLERS: &[(&str, &str, &str)] = &[
     (
