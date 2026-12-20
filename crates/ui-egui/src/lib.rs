@@ -160,6 +160,7 @@ impl Desktop {
         ui.add_space(8.);
         let query = self.filter.to_lowercase();
         let mut chosen = None;
+        let mut menu_action = None;
         let mut shown = false;
         ScrollArea::vertical().show(ui, |ui| {
             for machine in self.manager.machines() {
@@ -202,6 +203,9 @@ impl Desktop {
                 if clicked {
                     chosen = Some(machine.id);
                 }
+                if let Some(action) = self.machine_context_menu(ui, machine.id, &cfg.name, &row.response) {
+                    menu_action = Some(action);
+                }
             }
             if !shown {
                 caption(
@@ -214,7 +218,9 @@ impl Desktop {
                 );
             }
         });
-        if let Some(id) = chosen {
+        if let Some(request) = menu_action {
+            self.run_machine_context(request);
+        } else if let Some(id) = chosen {
             self.select(Some(id));
         }
     }

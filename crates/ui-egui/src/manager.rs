@@ -2,9 +2,10 @@ use super::*;
 use crate::drives::{Request, snapshots_supported};
 use boxcraft_engine::{boot_desktop, compatibility};
 use craft_behavior::Proposal;
-use craft_ui::menu::{MenuBar, MenuItem, MenuTitle};
+use craft_ui::contract::ShowContainer as _;
+use craft_ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Command {
     New,
     Settings,
@@ -24,6 +25,11 @@ enum Command {
     Eject,
     Media,
     Console,
+}
+
+pub(super) struct MachineMenuRequest {
+    id: MachineId,
+    command: Command,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -61,7 +67,7 @@ impl ToolbarState {
             ("boxcraft.media", "Choose ISO…", Media, idle),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
             ("boxcraft.start-live", "Start from ISO", Start, start && media),
-            ("boxcraft.start-disk", "Start from disk", StartDisk, start && disk && PERSISTENT_HOST),
+            ("boxcraft.start-disk", "Start VM", StartDisk, start && disk && PERSISTENT_HOST),
             (
                 "boxcraft.install",
                 if disk {
@@ -81,6 +87,12 @@ impl ToolbarState {
             ("boxcraft.console", "Show console", Console, console),
             ("boxcraft.remove", "Remove…", Remove, idle),
         ]
+    }
+
+    fn context_items(self) -> impl Iterator<Item = (&'static str, Command)> {
+        self.machine_items()
+            .into_iter()
+            .filter_map(|(_, label, command, enabled)| (enabled && command != Command::New).then_some((label, command)))
     }
 }
 
@@ -182,13 +194,17 @@ impl Desktop {
     }
 
     fn toolbar_state(&self, available: bool) -> ToolbarState {
-        let selected = available && self.selection.is_some() && self.preview.is_none() && !self.about;
-        let active = self.session.as_ref().is_some_and(|r| Some(r.id) == self.selection);
-        let machine = self.selection.and_then(|id| self.manager.get(id).ok());
-        let background = self.selection.is_some_and(|id| self.background.contains(&id));
+        self.toolbar_state_for(self.selection, available)
+    }
+
+    fn toolbar_state_for(&self, selection: Option<MachineId>, available: bool) -> ToolbarState {
+        let selected = available && selection.is_some() && self.preview.is_none() && !self.about;
+        let active = self.session.as_ref().is_some_and(|r| Some(r.id) == selection);
+        let machine = selection.and_then(|id| self.manager.get(id).ok());
+        let background = selection.is_some_and(|id| self.background.contains(&id));
         let disk = machine.is_some_and(|m| m.disk.is_some());
         let idle = selected && !active && !background;
-        let media = self.selection.is_some_and(|id| self.media.contains_key(&id));
+        let media = selection.is_some_and(|id| self.media.contains_key(&id));
         let console = available && self.session.as_ref().is_some_and(|r| r.session.console().is_some());
         let start = idle
             && self.session.is_none()
@@ -207,6 +223,54 @@ impl Desktop {
             connect,
             snapshots: machine.is_some_and(snapshots_supported),
         }
+    }
+
+    fn context_state(&self, id: MachineId) -> ToolbarState {
+        let available = !self.busy()
+            && self.editor.is_none()
+            && self.catalog.is_none()
+            && self.preview.is_none()
+            && !self.about
+            && !self.dialogs.is_open()
+            && self.dialogs.queued() == 0
+            && self.manager.get(id).is_ok();
+        let mut state = self.toolbar_state_for(Some(id), available);
+        state.console &= self.session.as_ref().is_some_and(|r| r.id == id);
+        state
+    }
+
+    pub(super) fn machine_context_menu(
+        &self,
+        ui: &mut Ui,
+        id: MachineId,
+        name: &str,
+        response: &egui::Response,
+    ) -> Option<MachineMenuRequest> {
+        let state = self.context_state(id);
+        if state.context_items().next().is_none() {
+            return None;
+        }
+        let mut picked = None;
+        Menu::context(format!("{name} actions"), response).id_salt(id.as_u128()).show(ui, |ui, _| {
+            for (label, command) in state.context_items() {
+                if MenuItem::new(label).show(ui).ran {
+                    picked = Some(MachineMenuRequest { id, command });
+                }
+            }
+        });
+        picked
+    }
+
+    pub(super) fn run_machine_context(&mut self, request: MachineMenuRequest) {
+        // The menu is bound to the row, not whichever machine happened to be selected.
+        // Recheck the target and what it can do before touching selection or opening a dialog.
+        if !self.context_state(request.id).context_items().any(|(_, cmd)| cmd == request.command) {
+            return;
+        }
+        if self.selection != Some(request.id) {
+            self.select(Some(request.id));
+        }
+        self.execute(request.command);
     }
 
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
@@ -763,4 +827,20 @@ fn machine_start_action_prefers_disk_and_respects_availability() {
     assert!(
         matches!(installed.boot_action(), Some(("Start VM", Command::StartDisk, enabled)) if enabled == PERSISTENT_HOST)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn row_context_lists_only_the_available_machine_actions() {
+    let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
+    let idle = commands(ToolbarState { available: true, idle: true, start: true, media: true, ..Default::default() });
+    for command in [Command::Settings, Command::Media, Command::Start, Command::Eject, Command::Remove] {
+        assert!(idle.contains(&command));
+    }
+    assert!(!idle.contains(&Command::New));
+    assert!(!idle.contains(&Command::StartDisk));
+    assert!(!idle.contains(&Command::Console));
+    assert_eq!(commands(ToolbarState { available: true, console: true, ..Default::default() }), [Command::Console]);
+    assert_eq!(commands(ToolbarState { available: true, connect: true, ..Default::default() }), [Command::Connect]);
+    assert!(commands(ToolbarState::default()).is_empty());
 }
