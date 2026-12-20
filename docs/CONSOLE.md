@@ -44,6 +44,14 @@ Hold **Ctrl+Alt** to release guest input first. The guest has priority while cap
 | F10 | Focus the console menu bar. Use arrows and Enter to select a command. |
 | F11 | Toggle full screen. |
 
+## Using the native Mac console
+
+The guest opens in a separate window titled after the machine. Its toolbar reports the actual VM state. Click the display or choose **Focus Guest** to send input to it, and use **Full Screen** to expand the native console. **Manager** switches to the launching BoxCraft window without stopping or hiding the guest. It is not shown when the console was launched from the CLI.
+
+**Pause** freezes the machine in memory and **Resume** continues it. **Shut Down** asks the guest to shut down and leaves the window open until the guest stops. If it does not respond, **Power Off…** requires a separate confirmation and can lose guest data. Closing the native console or quitting its process through its app menu offers the available shutdown choices; cancel leaves the guest running. The footer reports whether the VM has a writable disk, read-only ISO and NAT, or is an offline live preview.
+
+These controls are available with the Apple backend on macOS 13 and later. The embedded Linux console's key sequences, screenshots, reset, removable-device editing and detach/reconnect are not available in the native Mac console.
+
 ## Transport and scope
 
 On Linux the desktop displays one embedded guest at a time. For a disposable live boot, QEMU starts stopped. BoxCraft negotiates [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html) over child stdio and a private [RFB 3.8](https://www.rfc-editor.org/rfc/rfc6143.html) display connection, then resumes the CPUs. The display socket is inside a mode-0700 temporary directory. Persistent guests use private Unix sockets for the display and QMP, with separate monitor and command connections. The control and display protocols open no TCP listeners. The raw display reader bounds dimensions, validates rectangles and replaces the previous frame.

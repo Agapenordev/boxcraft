@@ -190,7 +190,9 @@ impl Machine {
             || self.config.firmware != disk.firmware
             || !matches!(
                 (disk.architecture, disk.firmware),
-                (Architecture::X86, Firmware::Bios) | (Architecture::X86_64, Firmware::Bios | Firmware::Uefi)
+                (Architecture::X86, Firmware::Bios)
+                    | (Architecture::X86_64, Firmware::Bios | Firmware::Uefi)
+                    | (Architecture::Aarch64, Firmware::Uefi)
             )
         {
             return Err(Invalid::DiskProfile);

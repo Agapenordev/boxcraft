@@ -598,6 +598,7 @@ name = "boxcraft"
 version = "0.1.0"
 dependencies = [
  "boxcraft-engine",
+ "boxcraft-provider",
  "boxcraft-ui-egui",
  "clap",
  "craft-behavior",
@@ -610,6 +611,7 @@ version = "0.1.0"
 dependencies = [
  "boxcraft-engine",
  "boxcraft-mcp",
+ "boxcraft-provider",
  "clap",
  "craft-jsonrpc",
  "craft-png",
@@ -683,6 +685,26 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "boxcraft-provider"
+version = "0.1.0"
+dependencies = [
+ "boxcraft-engine",
+ "clap",
+ "craft-jsonrpc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "boxcraft-server"
+version = "0.1.0"
+dependencies = [
+ "boxcraft-provider",
+ "clap",
 ]
 
 [[package]]

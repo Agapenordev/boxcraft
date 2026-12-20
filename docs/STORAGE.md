@@ -1,8 +1,14 @@
 # Persistent disks, snapshots and clones
 
-A machine definition costs only its inventory entry. A **live ISO** starts a disposable guest without a writable disk. A **disk guest** can install an operating system and keep its changes between boots. The Linux x86-64 provider uses a separate sparse QCOW2 image for each machine.
+A machine definition costs only its inventory entry. A **live ISO** starts a disposable guest without a writable disk. A **disk guest** can install an operating system and keep its changes between boots. Linux x86-64 uses a sparse QCOW2 image per machine. Apple silicon uses a private sparse raw image and keeps its EFI variables separately.
 
-Install QEMU with KVM support and `qemu-img`. UEFI guests also need a matching raw OVMF code and variable template pair. See [host setup](HOSTS.md) and [console controls](CONSOLE.md). Use a private local library on a filesystem with enough room for the eventual disk contents and snapshots.
+On Linux, install QEMU with KVM support and `qemu-img`. UEFI guests also need a matching raw OVMF code and variable template pair. See [host setup](HOSTS.md) and [console controls](CONSOLE.md). Use a private local library on a filesystem with enough room for the eventual disk contents and snapshots.
+
+## Install on Apple silicon
+
+In **New machine**, select an Arm64 UEFI installer ISO, set the disk size, then choose **Create and Install…**. Choose NAT in the machine's Network settings when the installer needs internet access. The installer opens in a native console and can write to the virtual disk. After it shuts down, choose **Start from disk** or clear the ISO and choose **Start VM**.
+
+**Live preview** is separate and does not attach a writable disk or network. Linux-only features such as guided setup, snapshots, cloning, and host port forwarding are not available on Apple silicon.
 
 ## Install manually and boot from disk
 
@@ -110,6 +116,16 @@ scripts/smoke-disk.sh
 ```
 
 
+## Export a VirtualBox disk
+
+On Linux x86-64, shut down a VM with a BoxCraft-managed disk, then export its current disk contents. The output extension selects VDI, VHD, or VMDK:
+
+    boxcraft-cli export-disk MACHINE_ID ./machine.vdi
+
+Install your distribution's qemu-img package (qemu-utils on Ubuntu). The command creates a standalone [VirtualBox-compatible disk](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) and compare it with the original. Export supports disks up to 128 GiB and conservatively checks space for the full virtual capacity plus 1 GiB. The output must be a new filename outside the managed-disk folder. BoxCraft never changes the source or replaces an existing file.
+
+Use the exported disk as the existing hard disk for a compatible VirtualBox VM. This transfers disk sectors, not the machine definition, snapshot history, EFI variables, or any TPM state. The destination still needs the matching guest architecture, firmware, and compatible hardware settings. BoxCraft continues to use its native managed storage; direct attachment of these formats, Mac export, VHDX, legacy Parallels HDD, and VirtualBox guest boot validation are not part of this command.
+
 ## Import a local appliance
 
 On Linux x86-64, BoxCraft can copy one trusted raw or standalone stream-optimized VMDK disk from a local OVF or a descriptor-first OVA. It creates a private standalone QCOW2, checks its guest-visible bytes against the source, and registers a new powered-off machine with networking disconnected. The original files are never changed.
@@ -121,7 +137,7 @@ In the desktop app, choose **Inspect appliance**, open the OVF or OVA, then choo
 
 Choose the source VM's architecture and firmware; an imported machine gets the standard CPU and memory defaults. Its disk is rounded up to a whole GiB with zero-filled padding. UEFI requires a local OVMF pair and starts with fresh variables. OVF descriptors must declare one virtual system and one supported disk, referenced by a plain adjacent filename. For VMDK, the descriptor must use the streamOptimized format URI and the virtual capacity must match the disk. OVA members must be simple regular files; the disk is capped at 128 GiB. Allow free space for both the staged raw bytes and the new disk.
 
-`--trust-source` is required because BoxCraft does not authenticate manifests or signatures during import. Do not import untrusted appliances. Split or parent-backed VMDK, QCOW2-container appliances, links, external URLs, multi-VM appliances and hardware/network import are not supported in this workflow. The preview remains read-only until you explicitly choose Import. macOS and Windows builds can preview OVF/OVA but cannot import managed disks yet.
+`--trust-source` is required because BoxCraft does not authenticate manifests or signatures during import. Do not import untrusted appliances. Split or parent-backed VMDK, QCOW2-container appliances, links, external URLs, multi-VM appliances and hardware/network import are not supported in this workflow. The preview remains read-only until you explicitly choose Import. macOS and Windows builds can preview OVF/OVA; managed appliance import is Linux x86-64 only.
 
 BoxCraft decodes the VMDK in process with the MIT-licensed [rust-img-vmdk](https://docs.rs/crate/rust-img-vmdk/0.6.0) block-device API. The reader receives only the selected member’s byte range, has no filesystem names to follow, and checks both stored and decoded sizes before staging. QEMU receives only the private staged raw bytes.
 
@@ -148,4 +164,4 @@ boxcraft-cli import-disk ./legacy.vdi --name "Old VM" --architecture x86_64 --fi
 
 The input is opened read-only. BoxCraft rejects parent-backed and snapshot VDIs, does not read another disk through a VDI, and builds a private managed copy from decoded sectors. The input VM should be shut down before import.
 
-[VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: macOS and Windows need their own persistent backend support, and migrated x86 or Windows guests may require firmware, drivers or security devices not provided by the target host.
+[VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: Apple silicon already supports persistent native raw disks, but cannot import managed appliances yet. Windows lacks a persistent backend. Migrated guests may require firmware, drivers or security devices not provided by the target host.

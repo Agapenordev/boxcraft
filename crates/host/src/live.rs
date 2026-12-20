@@ -164,6 +164,44 @@ fn launch(
         .map_err(|e| format!("Cannot open the native VM console ({e})"))
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn boot_apple_disk(
+    config: &Definition,
+    iso: Option<&Path>,
+    efi: &Path,
+    lock: std::fs::File,
+) -> Result<LiveSession, String> {
+    use boxcraft_model::Network;
+    use std::process::Stdio;
+    config.validate().map_err(|e| e.to_string())?;
+    let firmware = compatibility(config)?;
+    let nat = match config.network {
+        Network::Disconnected => false,
+        Network::Nat => true,
+        _ => return Err("Apple VM disks support disconnected or NAT networking".into()),
+    };
+    let mut cmd = super::platform::command("disk")?;
+    cmd.arg(&config.name)
+        .env("BOXCRAFT_FIRMWARE", firmware.label())
+        .env("BOXCRAFT_CPUS", config.cpus.to_string())
+        .env("BOXCRAFT_MIB", config.memory_mib.to_string())
+        .env("BOXCRAFT_EFI", efi)
+        .env("BOXCRAFT_NAT", if nat { "1" } else { "0" })
+        .env_remove("BOXCRAFT_ISO")
+        .stdin(Stdio::from(lock))
+        .stdout(Stdio::null());
+    if let Some(iso) = iso {
+        let iso = iso.canonicalize().map_err(|e| format!("Cannot locate ISO ({e})"))?;
+        if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
+            return Err("Choose a regular .iso file".into());
+        }
+        cmd.env("BOXCRAFT_ISO", iso);
+    }
+    cmd.spawn()
+        .map(|child| LiveSession::local(child, None))
+        .map_err(|e| format!("Cannot open the Apple VM disk console ({e})"))
+}
+
 #[cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
 fn launch(_: &Definition, _: &Path, _: Firmware, _: &Passthrough, _: bool) -> Result<LiveSession, String> {
     Err("Unsupported host".into())
