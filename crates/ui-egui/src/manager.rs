@@ -1,6 +1,7 @@
 use super::*;
 use crate::drives::{Request, snapshots_supported};
 use boxcraft_engine::{boot_desktop, compatibility};
+use craft_behavior::Proposal;
 use craft_ui::menu::{MenuBar, MenuItem, MenuTitle};
 
 #[derive(Clone, Copy)]
@@ -260,13 +261,19 @@ impl Desktop {
                 ("Settings", "settings", Settings, idle),
                 ("Choose ISO", "folder_open", Media, idle),
             ] {
-                let compact = width
-                    < match cmd {
-                        Inspect => 900.,
-                        Download => 760.,
-                        Settings | Media => 620.,
-                        _ => 470.,
-                    };
+                let mut button = Button::new(name).icon(IconId::new(icon)).variant(Variant::GHOST).enabled(enabled);
+                let compact = if matches!(cmd, Download) {
+                    // Measure the full label with the live theme, not the total toolbar width.
+                    // Under pressure, show the icon with the same accessible name and tooltip.
+                    button.measure_in(ui, Proposal::Ideal).x > ui.available_size_before_wrap().x
+                } else {
+                    width
+                        < match cmd {
+                            Inspect => 900.,
+                            Settings | Media => 620.,
+                            _ => 470.,
+                        }
+                };
                 let clicked = if compact {
                     craft_ui::buttons::IconButton::new(IconId::new(icon))
                         .label(name)
@@ -276,12 +283,7 @@ impl Desktop {
                         .show(ui)
                         .clicked()
                 } else {
-                    Button::new(name)
-                        .icon(IconId::new(icon))
-                        .variant(Variant::GHOST)
-                        .enabled(enabled)
-                        .show(ui)
-                        .clicked()
+                    button.show(ui).clicked()
                 };
                 if clicked {
                     pick.set(Some(cmd))
