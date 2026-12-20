@@ -175,3 +175,12 @@ For a fixed or dynamically allocated VHD, use a .vhd path in the same command. T
 BoxCraft keeps the complete disk directory as a private sibling ending in `.trash`. This is not the operating system's Trash: the files remain recoverable and the move does not immediately free space. Inspect the reported path before manually discarding the folder. If moving the disk fails after the definition is removed, BoxCraft reports where the files were kept.
 
 The CLI uses the same checks: `boxcraft-cli remove ID` removes the definition only; `boxcraft-cli remove ID --trash-disk --confirm` requests both steps. Running or uncertain sessions, links, unknown files and pre-existing Trash paths are refused.
+
+
+## Export a powered-off appliance
+
+On Linux x86-64, `boxcraft-cli export-appliance MACHINE_ID ./machine.ova` produces one descriptor-first [OVF 1.x appliance](https://www.dmtf.org/sites/default/files/standards/documents/DSP0243_1.1.0.pdf) with a stream-optimized VMDK. Use a stopped x86 or x86-64 BIOS VM with one BoxCraft-managed disk. The exporter checks every visible disk sector, retains the machine name, guest label, architecture hint, CPU and memory, and will not overwrite an existing file.
+
+This is a cold migration, not a complete backup. It exports the current disk view, not snapshot history, VM identity, RAM, removable media or host network configuration. The OVF describes an IDE boot disk and no virtual NIC; a guest may require different storage drivers or manual reconfiguration after migration. Only BIOS is supported, so EFI state is never silently discarded. The compressed archive member must fit the standard ustar size limit. The appliance is unsigned and contains the source disk data: export it only to a trusted destination.
+
+Before importing on an x86 VirtualBox host, review the configuration with [`VBoxManage import ./machine.ova --dry-run`](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/vboxmanage.html). Separate OVF-file export and a VirtualBox guest boot are not covered by this path's BoxCraft round-trip test.

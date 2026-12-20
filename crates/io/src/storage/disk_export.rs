@@ -2,9 +2,9 @@
 use super::{DiskExport, DiskLease, Error, platform};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::fs::{self, File, Permissions};
-use std::io;
+use std::io::{self, Seek};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -60,9 +60,6 @@ fn absent(path: &Path) -> Result<bool, Error> {
 
 pub(super) fn export(lease: &DiskLease, destination: &Path) -> Result<DiskExport, Error> {
     let format = Format::from_destination(destination)?;
-    if lease.disk.gib > MAX_EXPORT_GIB {
-        return Err(Error::Disk(format!("Disk export supports disks up to {MAX_EXPORT_GIB} GiB")));
-    }
     let file_name = destination.file_name().ok_or_else(|| Error::Disk("Choose an export filename".into()))?;
     // QEMU writes the VMDK basename into an embedded text descriptor. Do
     // not let names add syntax, escapes, or extra lines to that descriptor.
@@ -73,29 +70,7 @@ pub(super) fn export(lease: &DiskLease, destination: &Path) -> Result<DiskExport
     {
         return Err(Error::Disk("Use letters, digits, spaces, dots, dashes or underscores in a VMDK filename".into()));
     }
-    let parent = destination.parent().filter(|part| !part.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let parent = parent.canonicalize()?;
-    let managed_root = lease.dir.parent().expect("managed disk parent").canonicalize()?;
-    if parent.starts_with(managed_root) {
-        return Err(Error::Disk("Export outside the private managed-disk directory".into()));
-    }
-    let destination = parent.join(file_name);
-    if !absent(&destination)? {
-        return Err(Error::Disk("The requested disk export destination already exists".into()));
-    }
-    // A stale PID is not positive proof of a clean shutdown. The caller
-    // also checks provider state while holding this disk's exclusive lease.
-    if !absent(&lease.dir.join("qemu.pid"))? {
-        return Err(Error::Disk("Confirm the VM has shut down normally before exporting its disk".into()));
-    }
-    platform::recheck(lease)?;
-    let virtual_bytes = u64::from(lease.disk.gib) * GIB;
-    // Conservatively reserve the full logical disk plus conversion overhead.
-    platform::free_space(&parent, virtual_bytes + GIB)?;
-    let stage = tempfile::Builder::new()
-        .prefix(".boxcraft-export-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(&parent)?;
+    let (destination, stage, virtual_bytes) = prepare(lease, destination)?;
     // Keep the exact final basename in the staged container's descriptor.
     let image = stage.path().join(file_name);
     let driver = format.driver();
@@ -122,6 +97,88 @@ pub(super) fn export(lease: &DiskLease, destination: &Path) -> Result<DiskExport
     file.set_permissions(Permissions::from_mode(0o600))?;
     file.sync_all()?;
     renameat_with(CWD, &image, CWD, &destination, RenameFlags::NOREPLACE).map_err(io::Error::from)?;
-    File::open(&parent)?.sync_all()?;
+    File::open(destination.parent().expect("canonical export parent"))?.sync_all()?;
     Ok(DiskExport { image: destination, format: format.label() })
+}
+
+fn prepare(lease: &DiskLease, destination: &Path) -> Result<(PathBuf, tempfile::TempDir, u64), Error> {
+    if lease.disk.gib > MAX_EXPORT_GIB {
+        return Err(Error::Disk(format!("Disk export supports disks up to {MAX_EXPORT_GIB} GiB")));
+    }
+    let file_name = destination.file_name().ok_or_else(|| Error::Disk("Choose an export filename".into()))?;
+    let parent = destination.parent().filter(|part| !part.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = parent.canonicalize()?;
+    let managed_root = lease.dir.parent().expect("managed disk parent").canonicalize()?;
+    if parent.starts_with(managed_root) {
+        return Err(Error::Disk("Export outside the private managed-disk directory".into()));
+    }
+    let destination = parent.join(file_name);
+    if !absent(&destination)? {
+        return Err(Error::Disk("The requested disk export destination already exists".into()));
+    }
+    // A stale PID is not positive proof of a clean shutdown. The caller
+    // also checks provider state while holding this disk's exclusive lease.
+    if !absent(&lease.dir.join("qemu.pid"))? {
+        return Err(Error::Disk("Confirm the VM has shut down normally before exporting its disk".into()));
+    }
+    platform::recheck(lease)?;
+    let virtual_bytes = u64::from(lease.disk.gib) * GIB;
+    // Conservatively reserve the full logical disk plus conversion overhead.
+    platform::free_space(&parent, virtual_bytes + GIB)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".boxcraft-export-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(&parent)?;
+    Ok((destination, stage, virtual_bytes))
+}
+
+pub(super) fn export_appliance(
+    lease: &DiskLease,
+    config: &boxcraft_model::Definition,
+    destination: &Path,
+) -> Result<PathBuf, Error> {
+    use crate::appliance::{export as appliance, vmdk};
+    use boxcraft_model::{Architecture, Firmware};
+
+    if !destination.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ova")) {
+        return Err(Error::Appliance("Choose an OVA destination ending in .ova"));
+    }
+    if lease.disk.firmware != Firmware::Bios
+        || !matches!(lease.disk.architecture, Architecture::X86 | Architecture::X86_64)
+    {
+        return Err(Error::Appliance("OVA export currently requires an x86 or x86-64 BIOS disk"));
+    }
+    let (destination, stage, virtual_bytes) = prepare(lease, destination)?;
+    let image = stage.path().join(appliance::DISK_NAME);
+    platform::run(
+        Command::new("qemu-img")
+            .args(["convert", "-c", "-f", "qcow2", "-O", "vmdk", "-o", "subformat=streamOptimized"])
+            .arg(&lease.image)
+            .arg(&image),
+    )?;
+    let mut file = platform::private_file(&image)?;
+    let length = file.metadata()?.len();
+    if fs::read_dir(stage.path())?.count() != 1 {
+        return Err(Error::Appliance("The staged VMDK has an external extent"));
+    }
+    // Validate the same self-contained format and virtual geometry accepted
+    // by our importer. QEMU then checks every visible sector of our output.
+    let disk = vmdk::Decoder::open(file.try_clone()?, 0, length, Some(virtual_bytes))?;
+    if disk.virtual_size() != virtual_bytes {
+        return Err(Error::Appliance("The staged VMDK does not match the source capacity"));
+    }
+    drop(disk);
+    platform::run(
+        Command::new("qemu-img").args(["compare", "-q", "-f", "qcow2", "-F", "vmdk"]).arg(&lease.image).arg(&image),
+    )?;
+    file.rewind()?;
+    let ovf = appliance::descriptor(config, lease.disk.architecture, virtual_bytes, length)?;
+    platform::free_space(stage.path(), length.saturating_add(1024 * 1024))?;
+    let archive = tempfile::NamedTempFile::new_in(stage.path())?;
+    appliance::write_archive(archive.as_file(), ovf.as_bytes(), file, length)?;
+    archive.as_file().sync_all()?;
+    platform::recheck(lease)?;
+    renameat_with(CWD, archive.path(), CWD, &destination, RenameFlags::NOREPLACE).map_err(io::Error::from)?;
+    File::open(destination.parent().expect("canonical export parent"))?.sync_all()?;
+    Ok(destination)
 }

@@ -154,6 +154,8 @@ enum Command {
     Clone { id: MachineId, name: String },
     /// Export a stopped Linux managed disk as VDI, VHD or VMDK, selected by the filename extension.
     ExportDisk { id: MachineId, destination: PathBuf },
+    /// Export a powered-off BIOS VM as one OVA without snapshots or network configuration.
+    ExportAppliance { id: MachineId, destination: PathBuf },
     /// Press one guest key, such as enter, up, esc or f12. Ctrl-alt-del requires --confirm.
     SendKey {
         id: MachineId,
@@ -360,6 +362,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::ExportDisk { id, destination } => {
             json!(open()?.export_disk(id, &destination)?)
+        }
+        Command::ExportAppliance { id, destination } => {
+            json!({"appliance": open()?.export_appliance(id, &destination)?, "format": "ova"})
         }
         Command::Clone { id, name } => {
             let mut manager = open()?;
