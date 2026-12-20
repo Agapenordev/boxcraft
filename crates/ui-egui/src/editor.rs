@@ -2,11 +2,34 @@ use super::{action, caption, heading};
 use boxcraft_engine::{Architecture, Definition, Firmware, MachineId, Network, SetupPlan};
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
 use craft_ui::display::Text;
+use craft_ui::pickers::ComboBox;
 use craft_ui::text::TextField;
 use egui::Ui;
 use std::path::PathBuf;
+
+// These are names for the VM definition, not promises of host compatibility.
+const GUEST_OS: &[&str] = &[
+    "Windows 11",
+    "Windows 10",
+    "Ubuntu",
+    "Ubuntu Server",
+    "Fedora",
+    "Fedora Silverblue",
+    "Debian",
+    "Linux Mint",
+    "Alpine Linux",
+    "Arch Linux",
+    "NixOS",
+    "Rocky Linux",
+    "openSUSE Leap",
+    "openSUSE Tumbleweed",
+    "Linux",
+    "FreeBSD",
+    "FreeDOS",
+    "Other",
+];
 
 pub struct Editor {
     pub id: Option<MachineId>,
@@ -17,6 +40,8 @@ pub struct Editor {
     suggested: Definition,
     name: String,
     guest: String,
+    guest_options: Vec<Entry<String>>,
+    guest_overridden: bool,
     cpus: String,
     memory: String,
     disk: String,
@@ -44,6 +69,8 @@ impl Editor {
             suggested: config.clone(),
             name: config.name,
             guest: config.guest,
+            guest_options: GUEST_OS.iter().map(|&name| Entry::new(name.to_owned(), name)).collect(),
+            guest_overridden: id.is_some(),
             cpus: config.cpus.to_string(),
             memory: config.memory_mib.to_string(),
             disk: config.disk_gib.to_string(),
@@ -60,7 +87,7 @@ impl Editor {
         if self.name.is_empty() || self.name == old.name {
             self.name.clone_from(&next.name);
         }
-        if self.guest == old.guest {
+        if !self.guest_overridden {
             self.guest.clone_from(&next.guest);
         }
         if self.cpus == old.cpus.to_string() {
@@ -140,7 +167,7 @@ impl Editor {
         ui.add_space(18.);
         super::section(ui, "Machine");
         field(ui, "Name", &mut self.name, "My virtual machine");
-        field(ui, "Guest OS", &mut self.guest, "Operating system");
+        self.guest_picker(ui);
         ui.add_space(14.);
         super::section(ui, "Hardware");
         if self.expanded {
@@ -185,6 +212,20 @@ impl Editor {
             }
         });
         event
+    }
+
+    fn guest_picker(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            field_label(ui, "Guest OS");
+            ui.allocate_ui(egui::vec2(ui.available_width(), 30.), |ui| {
+                let picked = ComboBox::new("Guest OS", Bind::bound(&mut self.guest), &self.guest_options)
+                    .id_salt("Guest OS")
+                    .placeholder("Choose an operating system")
+                    .sizing(Sizing::Fill)
+                    .show(ui);
+                self.guest_overridden |= picked.edit.response.changed() || picked.edit.submitted;
+            });
+        });
     }
 
     fn hardware(&mut self, ui: &mut Ui) {
@@ -266,17 +307,20 @@ fn field(ui: &mut Ui, label: &'static str, value: &mut String, hint: &'static st
 mod tests {
     use super::{Definition, Editor, Network, SetupPlan};
 
-    #[test]
-    fn choosing_a_second_installer_preserves_user_changes() {
-        let mut editor = Editor::new(None, Definition::default());
-        let plan = |guest: &str, cpus| SetupPlan {
+    fn plan(guest: &str, cpus: u16) -> SetupPlan {
+        SetupPlan {
             config: Definition { name: guest.into(), guest: guest.into(), cpus, ..Definition::default() },
             source: "ISO filename",
             volume: None,
             boot: None,
             architecture: None,
             guidance: "",
-        };
+        }
+    }
+
+    #[test]
+    fn choosing_a_second_installer_preserves_user_changes() {
+        let mut editor = Editor::new(None, Definition::default());
         editor.suggest("debian.iso".into(), plan("Debian", 2));
         assert!(!editor.expanded);
         editor.name = "Lab".into();
@@ -289,5 +333,24 @@ mod tests {
         assert_eq!(config.cpus, 4);
         assert_eq!(config.memory_mib, 6144);
         assert_eq!(config.network, Network::HostOnly);
+    }
+
+    #[test]
+    fn a_manual_guest_selection_survives_subsequent_installer_detection() {
+        let mut editor = Editor::new(None, Definition::default());
+        editor.suggest("ubuntu.iso".into(), plan("Ubuntu", 2));
+        editor.guest = "Windows 11".into();
+        editor.guest_overridden = true;
+        // Manual selection should remain held, even after a subsequent detection happens to agree.
+        editor.suggest("windows.iso".into(), plan("Windows 11", 4));
+        editor.suggest("debian.iso".into(), plan("Debian", 4));
+        assert_eq!(editor.definition().unwrap().guest, "Windows 11");
+    }
+
+    #[test]
+    fn dropdown_does_not_rename_existing_custom_guests() {
+        let config = Definition { name: "Lab".into(), guest: "Local VM distro".into(), ..Definition::default() };
+        let editor = Editor::new(None, config);
+        assert_eq!(editor.definition().unwrap().guest, "Local VM distro");
     }
 }
