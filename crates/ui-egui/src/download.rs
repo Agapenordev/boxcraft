@@ -574,7 +574,8 @@ fn image_section(id: &str) -> &'static str {
     match id {
         "ubuntu-2610" | "ubuntu-2610-arm" | "ubuntu-2604" | "ubuntu-2604-arm" | "fedora-45" | "fedora-45-arm"
         | "debian" | "debian-arm" | "freebsd" | "freebsd-arm" | "freebsd-151" | "freebsd-151-arm" | "silverblue-45"
-        | "silverblue-45-arm" | "tumbleweed" | "tumbleweed-arm" | "kde-nightly" | "freedos" => "Popular installers",
+        | "silverblue-45-arm" | "tumbleweed" | "tumbleweed-arm" | "kde-nightly" | "freedos" | "alpine"
+        | "alpine-arm" | "alpine-32" => "Popular installers",
         "ubuntu" | "ubuntu-arm" | "ubuntu-server" | "ubuntu-server-arm" | "fedora" | "fedora-arm" | "silverblue"
         | "silverblue-arm" => "Older releases",
         _ => "More current installers",
