@@ -3,14 +3,27 @@ use craft_behavior::IconId;
 use craft_ui::contract::{MemoKey, MemoProps, Show as _};
 use craft_ui::display::{Icon, Picture, PictureSize};
 use craft_ui::list::ThumbAspect;
-use craft_ui::primitives::{Glyph as PaintGlyph, IconSpec, svg_tree};
+use craft_ui::primitives::{Glyph as PaintGlyph, IconSpec, fit_rect, svg_tree};
 use craft_ui::style::UiTokens;
 use egui::{Color32, Painter, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Logo {
     file: &'static str,
-    svg: &'static [u8],
+    bytes: &'static [u8],
+}
+
+impl Logo {
+    fn raster(&self) -> Option<egui::ColorImage> {
+        if self.file.ends_with(".png") {
+            let image = eframe::icon_data::from_png_bytes(self.bytes).ok()?;
+            return Some(egui::ColorImage::from_rgba_unmultiplied(
+                [image.width as usize, image.height as usize],
+                &image.rgba,
+            ));
+        }
+        svg_tree::rasterise(self.bytes, 96, 96)
+    }
 }
 
 impl MemoProps for Logo {
@@ -25,13 +38,18 @@ impl PaintGlyph for Logo {
         let ctx = painter.ctx();
         let id = egui::Id::unique(("boxcraft-guest-art", self.file));
         let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id)).or_else(|| {
-            let image = svg_tree::rasterise(self.svg, 96, 96)?;
+            let image = self.raster()?;
             let handle = ctx.load_texture(self.file, image, TextureOptions::LINEAR);
             ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
             Some(handle)
         });
         if let Some(texture) = texture {
-            painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+            painter.image(
+                texture.id(),
+                fit_rect(rect, texture.size_vec2()),
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                Color32::WHITE,
+            );
         }
     }
 }
@@ -48,7 +66,7 @@ use Mark::{Artwork, Glyph, Initial, Unknown};
 
 macro_rules! artwork {
     ($file:literal) => {
-        Artwork(&Logo { file: $file, svg: include_bytes!(concat!("../../../assets/guest-icons/", $file)) })
+        Artwork(&Logo { file: $file, bytes: include_bytes!(concat!("../../../assets/guest-icons/", $file)) })
     };
 }
 
@@ -67,9 +85,8 @@ const SLATE: (u8, u8, u8) = (119, 133, 151);
 
 type Color = (u8, u8, u8);
 
-// The Windows glyph is a regular application window, not Microsoft's Windows flag.
 const FAMILIES: &[(&[&str], Mark, Color)] = &[
-    (&["windows", "microsoft windows", "tiny11", "tiny 11", "win"], Glyph("app_window"), BLUE),
+    (&["windows", "microsoft windows", "tiny11", "tiny 11", "win"], artwork!("vendor-preview/windows.png"), BLUE),
     (&["kubuntu", "xubuntu", "lubuntu", "edubuntu", "ubuntu-mate"], Initial("U"), ORANGE),
     (&["ubuntu"], artwork!("boxes-preview/ubuntu.svg"), ORANGE),
     (&["debian"], DEBIAN, RED),
@@ -83,14 +100,14 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["red hat enterprise linux", "redhat", "rhel"], artwork!("boxes-preview/redhat.svg"), RED),
     (&["red hat"], Initial("R"), RED),
     (&["arch linux", "archlinux", "arch"], artwork!("boxes-preview/archlinux.svg"), BLUE),
-    (&["alpine"], Glyph("mountains"), TEAL),
+    (&["alpine", "alpinelinux"], artwork!("alpine.svg"), TEAL),
     (&["rocky", "rockylinux"], artwork!("boxes-preview/rockylinux.svg"), GREEN),
     (&["linux mint", "linuxmint", "mint"], Initial("M"), GREEN),
     (&["gentoo"], Initial("G"), VIOLET),
     (&["mandriva", "mandrake"], Glyph("star"), ORANGE),
     (&["turbolinux"], Initial("T"), BLUE),
     (&["xandros"], Initial("X"), VIOLET),
-    (&["freebsd"], Initial("F"), RED),
+    (&["freebsd"], artwork!("vendor-preview/freebsd.svg"), RED),
     (&["netbsd"], Glyph("flag"), ORANGE),
     (&["openbsd"], Initial("O"), ORANGE),
     (&["dragonflybsd", "dragonfly bsd"], Initial("D"), VIOLET),
@@ -114,6 +131,7 @@ const FAMILIES: &[(&[&str], Mark, Color)] = &[
     (&["pop!_os", "pop os", "pop-os", "popos"], artwork!("boxes-preview/PopOS.svg"), TEAL),
     (&["circlelinux", "circle linux"], artwork!("boxes-preview/circlelinux.svg"), BLUE),
     (&["manjaro"], artwork!("boxes-preview/manjaro.svg"), GREEN),
+    (&["kde linux", "kde-linux", "kdelinux"], artwork!("vendor-preview/kde-linux.png"), BLUE),
     (&["linux", "gnu/linux"], TUX, TEAL),
     (&["cloud"], Glyph("cloud"), BLUE),
 ];
@@ -164,8 +182,8 @@ pub(super) fn show_sized(ui: &mut Ui, distro: &str, name: &str, side: f32) {
 fn catalog_badge(distro: &str, name: &str) -> (Mark, Color) {
     let family = badge(distro);
     let item = badge(name);
-    // A release with its own artwork (notably Silverblue) takes precedence.
-    if matches!(item.0, Artwork(_)) || family.0 == Unknown { item } else { family }
+    // A known named variant takes precedence over its parent distro metadata.
+    if item.0 == Unknown { family } else { item }
 }
 
 #[cfg(test)]
@@ -180,16 +198,19 @@ mod tests {
                 if !seen.insert(logo.file) {
                     continue;
                 }
-                let image = svg_tree::rasterise(logo.svg, 96, 96)
-                    .unwrap_or_else(|| panic!("could not rasterise {}", logo.file));
+                let image = logo.raster().unwrap_or_else(|| panic!("could not rasterise {}", logo.file));
                 assert!(image.pixels.iter().any(|pixel| pixel.a() != 0), "empty logo {}", logo.file);
             }
         }
-        assert_eq!(seen.len(), 22);
+        assert_eq!(seen.len(), 26);
         assert_eq!(catalog_badge("fedora", "Fedora Silverblue 45").0, badge("silverblue").0);
         assert_eq!(catalog_badge("suse", "openSUSE Tumbleweed").0, badge("opensuse").0);
         assert_ne!(badge("SUSE Linux Enterprise").0, badge("opensuse").0);
         assert_ne!(badge("Windows 11").0, badge("linux").0);
+        for os in ["Windows 11", "FreeBSD 15.2", "Alpine Linux", "KDE Linux"] {
+            assert!(matches!(badge(os).0, Artwork(_)), "{os}");
+        }
+        assert_eq!(catalog_badge("ubuntu", "Kubuntu 26.10").0, badge("kubuntu").0);
     }
 
     #[test]

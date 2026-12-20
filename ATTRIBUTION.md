@@ -35,7 +35,7 @@ The installer catalog also uses these unmodified upstream images, distributed un
 Other guest badges use Craft's glyphs or initials. No third-party endorsement or guest support is implied.
 [GNOME Boxes' logo permissions](https://mail.gnome.org/archives/commits-list/2018-February/msg09865.html)
 are specific to that project and are not the basis for any image reuse here.
-No VirtualBox artwork or Microsoft Windows flag is bundled.
+No VirtualBox artwork is bundled.
 
 ## Private guest artwork preview
 
@@ -52,3 +52,21 @@ The [Tux artwork](https://github.com/garrett/Tux/blob/ecd40de64250ea2b24c849e901
 Larry Ewing’s Linux mascot, originally created in The GIMP, redrawn in Inkscape
 by Garrett LeSage and refined by IFo Hancroft. The vector source is published
 under CC0; see the Linux kernel [Tux usage FAQ](https://www.kernel.org/faq.html#can-i-use-the-word-linux-or-the-tux-logo).
+
+Alpine Linux uses the exact [Alpine Linux website favicon](https://www.alpinelinux.org/favicon.svg).
+Its upstream SVG identifies it as derived from SuperTinyIcons, copyright 2017 Terence Eden,
+under the MIT license. The [license notice](assets/guest-icons/alpine-LICENSE.txt) is included.
+
+### Additional private vendor artwork
+
+The files in `assets/guest-icons/vendor-preview` are also private preview assets, not cleared for
+public distribution. They are unmodified publisher files:
+
+- Windows: the blue Windows symbol from [Microsoft’s product catalog](https://www.microsoft.com/en-gb/microsoft-products-and-apps)
+  ([asset](https://cdn-dynmedia-1.microsoft.com/is/image/microsoftcorp/apps-windows-fy-24?scl=1&fmt=png-alpha)).
+  See [Microsoft’s trademark guidance](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks).
+- FreeBSD: the [FreeBSD Project’s orb artwork](https://cgit.freebsd.org/doc/tree/website/static/logo/logo-basic.svg).
+  FreeBSD is a registered trademark of the FreeBSD Foundation; see its [brand terms](https://freebsdfoundation.org/legal/trademark-usage-terms-and-conditions/).
+- KDE Linux: the [KDE Linux project’s own website icon](https://linux.kde.org/apple-touch-icon.png);
+  used only to identify KDE Linux, not unrelated distributions with KDE Plasma.
+  See the [KDE logo and terms](https://kde.org/stuff/clipart/).
