@@ -21,5 +21,18 @@ The bundled [osinfo-db snapshot](crates/io/assets/osinfo-db/UPSTREAM.md) is dist
 The catalog identifies Debian with the [Debian Open Use Logo, without lettering](https://www.debian.org/logos/openlogo-nd.svg),
 copyright © 1999 Software in the Public Interest, Inc., used under [CC BY-SA 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/).
 The bundled SVG omits Illustrator metadata and the external DTD; the artwork is unchanged.
-The other guest badges use Craft's glyphs or initials; no third-party endorsement or guest support is implied.
+The installer catalog also uses these unmodified upstream images, distributed under their own terms:
+
+- [FreeDOS fish](https://www.freedos.org/_images/logos/fdfish-color-plain.svg), artwork from the FreeDOS Project,
+  SVG by Mateusz Viste. The [project's reuse grant](https://mail.gnome.org/archives/commits-list/2018-February/msg09891.html)
+  permits redistribution under Creative Commons Attribution; the mark is used only to identify FreeDOS media.
+  Source SHA-256: `d7abef50d7ecdbe64137d38f66df9e476cc10170a911d6f78a874d32ae650bfb`.
+- [NixOS snowflake](https://brand.nixos.org/logos/nixos-logomark-default-flat-recommended.svg), NixOS project,
+  under [CC BY 4.0 International](https://creativecommons.org/licenses/by/4.0/), as recorded in the
+  [upstream brand repository](https://github.com/NixOS/branding/tree/5680445945a2b7dc2dbdc1e183f5b59af0f3233e#logo-attribution).
+  Source SHA-256: `85521ddf7d1c1f229d3e955c186efcdd9fae0b958c08da74dca213f61b45bae2`.
+
+Other guest badges use Craft's glyphs or initials. No third-party endorsement or guest support is implied.
+[GNOME Boxes' logo permissions](https://mail.gnome.org/archives/commits-list/2018-February/msg09865.html)
+are specific to that project and are not the basis for any image reuse here.
 No VirtualBox artwork or Microsoft Windows flag is bundled.
