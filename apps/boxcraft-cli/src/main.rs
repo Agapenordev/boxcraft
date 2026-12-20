@@ -71,6 +71,21 @@ enum Command {
     Plan { iso: PathBuf },
     /// Preview an OVF or the first descriptor of an OVA without extraction.
     Inspect { path: PathBuf },
+    /// Import one local appliance with a raw disk (Linux x86-64 only). Leaves it powered off.
+    ImportAppliance {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// Architecture of the system disk: x86 or x86_64.
+        #[arg(long)]
+        architecture: Architecture,
+        /// Firmware used by the original VM: bios or uefi.
+        #[arg(long)]
+        firmware: Firmware,
+        /// Proceed without authenticating OVF/OVA signatures or manifests.
+        #[arg(long, required = true)]
+        trust_source: bool,
+    },
     /// Boot a disposable ISO with the host provider (no disks or network). Wait for exit.
     Live {
         id: MachineId,
@@ -235,6 +250,15 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::Plan { iso } => json!(plan_install(&iso)?),
         Command::Inspect { path } => json!(inspect(&path)?),
+        Command::ImportAppliance { path, name, architecture, firmware, trust_source: true } => {
+            let mut manager = open()?;
+            let id = manager.import_appliance(&path, name, architecture, firmware)?;
+            json!({ "id": id, "machine": manager.get(id)? })
+        }
+        Command::ImportAppliance { trust_source: false, .. } => {
+            return Err("An explicit --trust-source is required".into());
+        }
+
         Command::Catalog { osinfo: true, .. } => {
             json!(boxcraft_engine::osinfo::bundled()?)
         }

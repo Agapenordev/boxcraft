@@ -41,7 +41,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | VM03 | V W3 W11 | Windows 11 suggestions and persistent UEFI variables on Linux. Secure Boot, vTPM and guest VBS pending. Reboot through setup without losing keys or firmware variables. | M2 | Partial |
 | VM04 | V W3 W6 25 | Versioned virtual hardware, including version 22 input and older profiles. Preview loss on downgrade and allow a reversible upgrade. | M3 | Planned |
 | VM05 | V W3 W6 | Read-only OVF and descriptor-first OVA preview. Count systems, disks and networks without resolving external files. | M0 | Working |
-| VM06 | V W3 W6 | Import and export OVF and OVA, validate manifests, certificates, licenses, product metadata, vTPM placeholders and multi-VM mappings. Round-trip a two-VM appliance. | M2 | Planned |
+| VM06 | V W3 W6 | Import one trusted raw-disk [OVF or OVA](STORAGE.md#import-a-local-appliance) on Linux x86-64; compare guest-visible sectors and keep the source unchanged. VMDK, export, manifest verification and multi-VM mappings are pending. | M2 | Partial |
 | VM07 | W3 W11 | Appliance properties and vCenter Server Appliance deployment. Validate required network values before initial boot. | M4 | Planned |
 | VM08 | V W3 W6 25 | Read and migrate VBOX, VMX, metadata and disk chains. Keep unknown keys and report unconvertible settings, snapshots and suspended states. | M2 | Planned |
 | VM09 | V W3 W12 | Physical-to-virtual migration, partitions and physical disk installation. Require exclusion, ownership checks, backup and explicit confirmation. | M4 | Planned |

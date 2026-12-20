@@ -5,6 +5,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod raw;
+
 const MAX_DESCRIPTOR: usize = 4 * 1024 * 1024;
 const OVF: Canonical<'static> = Canonical::new(&[
     ("ovf", "http://schemas.dmtf.org/ovf/envelope/1"),
@@ -48,7 +51,7 @@ fn first_descriptor(bytes: &[u8]) -> Result<&[u8], Error> {
     bytes.get(start..).and_then(|body| body.get(..member.size as usize)).ok_or(invalid)
 }
 
-fn descriptor(bytes: &[u8]) -> Result<Appliance, Error> {
+fn envelope(bytes: &[u8]) -> Result<craft_xml::El, Error> {
     let mut options = Options::canonical(&OVF).strict().with_limits(Limits {
         max_input: MAX_DESCRIPTOR,
         max_depth: 64,
@@ -62,6 +65,11 @@ fn descriptor(bytes: &[u8]) -> Result<Appliance, Error> {
     if !root.is("ovf:Envelope") {
         return Err(Error::Appliance("Expected an OVF envelope"));
     }
+    Ok(root)
+}
+
+fn descriptor(bytes: &[u8]) -> Result<Appliance, Error> {
+    let root = envelope(bytes)?;
     let systems: Vec<_> = root
         .find_all("ovf:VirtualSystem")
         .map(|system| {

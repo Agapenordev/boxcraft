@@ -53,7 +53,14 @@ fn validate_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub use platform::{allocate, copy_disk, directory, lease, pending_clone};
+pub struct RawAppliance {
+    pub name: String,
+    pub bytes: u64,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    file: std::fs::File,
+}
+
+pub use platform::{allocate, copy_disk, directory, import_disk, lease, open_raw_appliance, pending_clone};
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod platform {
@@ -65,6 +72,12 @@ mod platform {
         unsupported()
     }
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
+        unsupported()
+    }
+    pub fn open_raw_appliance(_: &Path) -> Result<super::RawAppliance, Error> {
+        unsupported()
+    }
+    pub fn import_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: super::RawAppliance) -> Result<(), Error> {
         unsupported()
     }
     pub fn directory(_: &Path, _: MachineId) -> Result<PathBuf, Error> {
@@ -89,13 +102,15 @@ mod platform {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod platform {
+    use super::RawAppliance;
     use super::{Disk, DiskLease, Error, Library, Machine, MachineId, Path, PathBuf, SnapshotAction, validate_name};
+    use crate::appliance::raw;
     use boxcraft_model::Firmware;
     use rustix::fs::{CWD, RenameFlags, SeekFrom, ioctl_ficlone, renameat_with, seek, statvfs};
     use rustix::io::Errno;
     use serde::{Deserialize, Serialize};
     use std::fs::{self, DirBuilder, File};
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, SeekFrom as IoSeekFrom, Write};
     use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
     use std::process::{Command, Stdio};
 
@@ -249,8 +264,65 @@ mod platform {
         Ok(())
     }
 
+    fn source_file(path: &Path) -> Result<File, Error> {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file = File::from(open(path, flags, Mode::empty()).map_err(std::io::Error::from)?);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(Error::Appliance("Choose a regular appliance file without links"));
+        }
+        Ok(file)
+    }
+
+    fn reject_structured_media(file: &mut File) -> Result<(), Error> {
+        let mut magic = [0; 4];
+        file.read_exact(&mut magic)?;
+        file.seek(IoSeekFrom::Current(-4))?;
+        if &magic == b"QFI\xfb" || &magic == b"KDMV" {
+            return Err(Error::Appliance("The appliance declares raw media, but the disk appears to be a container"));
+        }
+        Ok(())
+    }
+
+    pub fn open_raw_appliance(path: &Path) -> Result<RawAppliance, Error> {
+        let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+        if extension.eq_ignore_ascii_case("ova") {
+            let mut file = source_file(path)?;
+            let (desc, offset, bytes) = raw::ova(&mut file)?;
+            file.seek(IoSeekFrom::Start(offset))?;
+            reject_structured_media(&mut file)?;
+            return Ok(RawAppliance { name: desc.name, bytes, file });
+        }
+        if !extension.eq_ignore_ascii_case("ovf") {
+            return Err(Error::Appliance("Choose an OVF or OVA file"));
+        }
+        let desc = raw::read_descriptor(source_file(path)?)?;
+        let mut file = source_file(&path.with_file_name(&desc.file))?;
+        let bytes = file.metadata()?.len();
+        raw::check_disk(&desc, bytes)?;
+        reject_structured_media(&mut file)?;
+        Ok(RawAppliance { name: desc.name, bytes, file })
+    }
+
+    enum Source<'a> {
+        Empty,
+        Clone(&'a DiskLease),
+        Raw(RawAppliance),
+    }
+
+    pub fn import_disk(
+        path: &Path,
+        previous: &Library,
+        next: &Library,
+        id: MachineId,
+        raw: RawAppliance,
+    ) -> Result<(), Error> {
+        publish(path, previous, next, id, Source::Raw(raw))
+    }
+
     pub fn allocate(path: &Path, previous: &Library, next: &Library, id: MachineId) -> Result<(), Error> {
-        publish(path, previous, next, id, None)
+        publish(path, previous, next, id, Source::Empty)
     }
 
     pub fn copy_disk(
@@ -260,12 +332,12 @@ mod platform {
         id: MachineId,
         source: &DiskLease,
     ) -> Result<(), Error> {
-        publish(path, previous, next, id, Some(source))
+        publish(path, previous, next, id, Source::Clone(source))
     }
 
-    fn make_image(parent: &Path, image: &Path, disk: &Disk, source: Option<&DiskLease>) -> Result<(), Error> {
+    fn make_image(parent: &Path, image: &Path, disk: &Disk, source: &mut Source<'_>) -> Result<(), Error> {
         let mut cmd = Command::new("qemu-img");
-        if let Some(source) = source {
+        if let Source::Clone(source) = source {
             let size: serde_json::Value = serde_json::from_slice(&command(
                 &["measure", "--output=json", "-f", "qcow2", "-O", "qcow2"],
                 &source.image,
@@ -279,6 +351,33 @@ mod platform {
                 .args(["compare", "-q", "-f", "qcow2", "-F", "qcow2"])
                 .arg(&source.image)
                 .arg(image))?;
+        } else if let Source::Raw(source) = source {
+            // Work only on a privately staged exact range. qemu-img is told
+            // raw explicitly: no image probing, external data or backing paths.
+            free_space(parent, source.bytes.saturating_mul(2).saturating_add(GIB))?;
+            let mut raw = tempfile::NamedTempFile::new_in(image.parent().expect("staging parent"))?;
+            let before = stamp(&source.file)?;
+            if std::io::copy(&mut (&mut source.file).take(source.bytes), raw.as_file_mut())? != source.bytes
+                || before != stamp(&source.file)?
+            {
+                return Err(Error::Disk("Appliance changed during import; no machine was registered".into()));
+            }
+            raw.as_file_mut().rewind()?;
+            reject_structured_media(raw.as_file_mut())?;
+            raw.as_file().sync_all()?;
+            run(cmd.args(["convert", "-f", "raw", "-O", "qcow2"]).arg(raw.path()).arg(image))?;
+            let capacity = u64::from(disk.gib) * GIB;
+            if capacity < source.bytes {
+                return Err(Error::Disk("The target capacity is smaller than the source appliance disk".into()));
+            }
+            if capacity > source.bytes {
+                run(Command::new("qemu-img").args(["resize", "-f", "qcow2"]).arg(image).arg(capacity.to_string()))?;
+            }
+            run(Command::new("qemu-img")
+                .args(["compare", "-q", "-f", "raw", "-F", "qcow2"])
+                .arg(raw.path())
+                .arg(image))?;
+            command(&["check", "-q", "-f", "qcow2"], image)?;
         } else {
             free_space(parent, GIB)?;
             run(cmd.args(["create", "-q", "-f", "qcow2"]).arg(image).arg(format!("{}G", disk.gib)))?;
@@ -359,14 +458,14 @@ mod platform {
         previous: &Library,
         next: &Library,
         id: MachineId,
-        source: Option<&DiskLease>,
+        mut source: Source<'_>,
     ) -> Result<(), Error> {
         let machine =
             next.machines.iter().find(|m| m.id == id).ok_or_else(|| Error::Disk("Missing target machine".into()))?;
         let disk = machine.disk.clone().ok_or_else(|| Error::Disk("Missing disk".into()))?;
         let dir = directory(path, id)?;
         let parent = dir.parent().expect("parent");
-        let pair = if let Some(source) = source {
+        let pair = if let Source::Clone(source) = &source {
             source.efi.clone()
         } else if disk.firmware == Firmware::Uefi {
             let (code, vars) = PAIRS
@@ -381,6 +480,7 @@ mod platform {
         } else {
             None
         };
+        let pending_registration = !matches!(source, Source::Empty);
         let mut published = false;
         let result = commit_volume(path, previous, next, || {
             if dir.try_exists()? {
@@ -397,7 +497,7 @@ mod platform {
                 .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .tempdir_in(parent)?;
             let image = stage.path().join(IMAGE);
-            make_image(parent, &image, &disk, source)?;
+            make_image(parent, &image, &disk, &mut source)?;
             if let Some((_, template)) = &pair {
                 let mut vars =
                     File::options().create_new(true).write(true).mode(0o600).open(stage.path().join(VARS))?;
@@ -409,8 +509,10 @@ mod platform {
             let mut file = File::options().create_new(true).write(true).mode(0o600).open(stage.path().join(SPEC))?;
             file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
             file.sync_all()?;
-            if let Some(source) = source {
+            if let Source::Clone(source) = &source {
                 recheck(source)?;
+            }
+            if pending_registration {
                 let mut marker =
                     File::options().create_new(true).write(true).mode(0o600).open(stage.path().join(PENDING_CLONE))?;
                 marker.write_all(&serde_json::to_vec(machine)?)?;
@@ -429,7 +531,7 @@ mod platform {
                     "{error} Disk files kept for {id}. Reload the library. If the disk is missing, use disk {id} --recover."
                 )));
             }
-            if source.is_some() {
+            if pending_registration {
                 // A crash here leaves a harmless marker. Clear it at the next
                 // verified edit before a definition can be removed or changed.
                 let _ = clear_pending(&dir);
