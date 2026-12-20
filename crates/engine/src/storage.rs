@@ -47,7 +47,7 @@ impl Manager {
         self.register_import(raw, name, architecture, firmware)
     }
 
-    /// Copy a standalone VDI or fixed VHD into a new powered-off managed machine.
+    /// Copy a standalone VDI or VHD into a new powered-off managed machine.
     pub fn import_standalone_disk(
         &mut self,
         path: &Path,
