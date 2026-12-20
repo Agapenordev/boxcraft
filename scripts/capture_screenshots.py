@@ -102,26 +102,27 @@ class Desktop:
         self.click(196, 60)  # Download ISO
         self.wait("catalog search field", lambda f: f.getpixel((929, 190))[0] > 54 and not blue(f, 749, 54))
         self.move(984, 525)
+        time.sleep(3)  # The loading line shifts every row until the bundled list is ready.
         if guest == "debian":
             self.save("catalog")
         self.click(710, 192)  # Filter so Verify is always on the first row.
-        for letter in ("server" if guest == "ubuntu-server" else guest):
-            self.key(letter)
-        self.click(891, 250)
+        # Newer Ubuntu Server releases also match "server". Only 24.04.5 has a guided recipe.
+        for letter in ("server 24.04.5" if guest == "ubuntu-server" else guest):
+            self.key({" ": "space", ".": "period"}.get(letter, letter))
+        time.sleep(1)  # The filtered list settles a frame after the last key.
+        self.click(911, 311)  # Launch on the first matching row
         self.move(984, 525)
         self.wait("verified setup", lambda f: blue(f, 304, 554), 300 if guest == "ubuntu-server" else 120)
         if guest == "debian":
             self.save("guided-setup")
         if guest == "ubuntu-server":
             # Stop at review. Use a fresh inventory and never enter credentials.
-            self.click(521, 561)  # Install OS…
+            self.click(376, 560)  # Create and Install…
             self.wait("Ubuntu Server account review", lambda f: blue(f, 305, 182) and blue(f, 352, 560))
             self.move(984, 525)
             self.save("ubuntu-setup")
             return
-        self.click(345, 561)
-        self.wait("Start live ISO", lambda f: blue(f, 739, 54))
-        self.click(790, 59)
+        self.click(564, 560)  # Create and Preview
         self.wait("guest boot menu", lambda f: blue(f, 176, 147))
         time.sleep(0.6)
         self.click(490, 307)

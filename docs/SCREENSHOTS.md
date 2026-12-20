@@ -42,5 +42,3 @@ Sign in, clear the terminal, and show the OS, login, virtualization type, root d
 Check all images for personal information, paths, host notifications and stray dialogs. Copy only reviewed images from the printed directory to docs. Skip churn from timers, cursor position and other incidental changes. For example, after a manager change use `cp "$candidate/manager.png" docs/manager.png` with `candidate` set to the path printed by the command. Review the Markdown and staged diff together.
 
 If a layout or media revision changes the interaction, update [the driver](../scripts/capture_screenshots.py) and rerun. A timed-out visual check saves target/capture-failure.png for local diagnosis. Keep that file, installers and reference product captures out of Git. When hardware is unavailable, document which screenshots still need recapture.
-
-The manager welcome and toolbar changed; recapture `manager.png`, `catalog.png`, and the setup images on the isolated Linux KVM display.
