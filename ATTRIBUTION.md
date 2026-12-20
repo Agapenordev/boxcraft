@@ -9,3 +9,5 @@ Oracle VirtualBox and VMware Workstation Pro are independent reference products.
 ## App icon
 
 The BoxCraft tortoise illustration was supplied by Dylan Taylor for use as the app icon.
+
+The icon uses a 112 px corner radius on a 512 px tile, matching StencilCraft. The macOS bundle uses the same artwork on a centered 412 px tile to match the suite’s Dock icon margins.
