@@ -155,9 +155,6 @@ impl Desktop {
         };
         ui.horizontal(|ui| {
             ui.add_space(8.);
-            Icon::new(IconId::new("cube").into()).show(ui);
-            Text::new("BoxCraft").role(TypeRole::Heading).show(ui);
-            ui.add_space(16.);
             MenuBar::new(
                 "Main menu",
                 vec![
@@ -253,35 +250,23 @@ impl Desktop {
 
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
         ui.add_space(14.);
-        heading(ui, "Virtual machines");
-        caption(ui, "Choose a starting point for your first machine.");
-        ui.add_space(16.);
-        for (name, icon, cmd, hint) in [
-            (
-                "New machine",
-                "plus",
-                Command::New,
-                "Start with a local installer or configure hardware now and choose media later.",
-            ),
-            (
-                "Download ISO",
-                "arrow_line_down",
-                Command::Download,
-                "Browse Ubuntu, Debian, Alpine and FreeDOS. Verify the image before setup.",
-            ),
-            (
-                "Inspect appliance",
-                "file_text",
-                Command::Inspect,
-                "Review the machines, disks and networks in an OVF or OVA export.",
-            ),
-        ] {
-            ui.separator();
-            if action(ui, name, icon, Variant::SECONDARY) {
-                self.execute(cmd)
+        heading(ui, "Create your first virtual machine");
+        caption(ui, "Start with an installer you have, or find an operating system to download.");
+        ui.add_space(18.);
+        ui.horizontal_wrapped(|ui| {
+            if action(ui, "New machine", "plus", Variant::PRIMARY) {
+                self.execute(Command::New);
             }
-            caption(ui, hint);
-            ui.add_space(9.);
+            if action(ui, "Download ISO", "arrow_line_down", Variant::SECONDARY) {
+                self.execute(Command::Download);
+            }
+        });
+        ui.add_space(18.);
+        ui.separator();
+        ui.add_space(8.);
+        caption(ui, "Already have an OVF or OVA appliance?");
+        if action(ui, "Inspect appliance", "file_text", Variant::GHOST) {
+            self.execute(Command::Inspect);
         }
     }
     pub(super) fn details(&mut self, ui: &mut Ui, id: MachineId) {
