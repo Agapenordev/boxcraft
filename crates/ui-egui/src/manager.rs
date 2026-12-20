@@ -539,6 +539,65 @@ impl Desktop {
         }
     }
 }
+#[cfg(target_os = "macos")]
+impl Desktop {
+    pub(super) fn install_native_menu(ctx: &Context) -> Option<craft_menu::NativeMenu> {
+        craft_menu::mac::install(ctx, &native_layout(true, false).bar)
+    }
+
+    pub(super) fn poll_native_menu(&mut self, ctx: &Context) {
+        use Command::*;
+
+        let in_console = self.session.as_ref().is_some_and(|r| r.visible);
+        let blocked = self.busy() || self.dialogs.is_open() || self.dialogs.queued() != 0 || in_console;
+        let can_show_console = !blocked && self.session.as_ref().is_some_and(|r| r.session.console().is_some());
+        let Some(menu) = &mut self.native_menu else { return };
+        menu.set_gate(craft_menu::Gate::default().modal(blocked));
+        menu.poll(ctx);
+        let clicks = menu.take_clicks(ctx);
+        let _ = menu.sync_with(&(blocked, can_show_console), || native_layout(!blocked, can_show_console));
+
+        // At most one app command per pass: opening a dialog or setup must not allow a
+        // second queued click to run against the previous state.
+        if let Some(command) = clicks.into_iter().find_map(|command| match command.id.as_str() {
+            "boxcraft.new" if !blocked => Some(New),
+            "boxcraft.download" if !blocked => Some(Download),
+            "boxcraft.inspect" if !blocked => Some(Inspect),
+            "boxcraft.reload" if !blocked => Some(Reload),
+            "boxcraft.about" | "boxcraft.help" if !blocked => Some(About),
+            "boxcraft.console" if can_show_console => Some(Console),
+            _ => None,
+        }) {
+            self.execute(command);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn native_layout(available: bool, console: bool) -> craft_menu::Layout {
+    use craft_menu::{Item, ItemRole, LayoutOptions, Menu, MenuBar, MenuRole, Node, mac_layout};
+    let item = |id, title| Item::new(id, title).enabled(available).into();
+    let bar = MenuBar::new(vec![
+        Menu::new("BoxCraft", vec![Item::new("boxcraft.about", "About BoxCraft").role(ItemRole::About).into()])
+            .role(MenuRole::App),
+        Menu::new(
+            "File",
+            vec![
+                item("boxcraft.new", "New Machine…"),
+                item("boxcraft.download", "Download ISO…"),
+                item("boxcraft.inspect", "Inspect Appliance…"),
+                Node::Separator,
+                item("boxcraft.reload", "Reload Library"),
+            ],
+        )
+        .role(MenuRole::File),
+        Menu::new("View", vec![Item::new("boxcraft.console", "Show Console").enabled(console).into()])
+            .role(MenuRole::View),
+        Menu::new("Help", vec![item("boxcraft.help", "Keyboard Shortcuts")]).role(MenuRole::Help),
+    ]);
+    mac_layout(&bar, &LayoutOptions::new("BoxCraft"))
+}
+
 fn group(ui: &mut Ui, name: &'static str, icon: &'static str, items: &[(&str, &str)]) {
     ui.separator();
     ui.horizontal(|ui| {
@@ -555,4 +614,26 @@ fn group(ui: &mut Ui, name: &'static str, icon: &'static str, items: &[(&str, &s
         });
     }
     ui.add_space(3.);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
+    use craft_menu::{Builtin, MenuRole};
+
+    let idle = native_layout(true, false);
+    let app = idle.bar.menus.first().expect("app menu");
+    assert_eq!(app.title, "BoxCraft");
+    assert_eq!(app.role, MenuRole::App);
+    assert!(idle.bar.menus.iter().any(|menu| menu.role == MenuRole::Window));
+    let items = idle.bar.items();
+    assert!(items.iter().any(|item| item.label == "About BoxCraft" && item.enabled));
+    assert!(items.iter().any(|item| matches!(Builtin::of(&item.command), Some(Builtin::Quit))));
+    assert!(items.iter().any(|item| item.command.id == "boxcraft.download" && item.enabled));
+    assert!(items.iter().any(|item| item.command.id == "boxcraft.console" && !item.enabled));
+
+    let blocked = native_layout(false, false);
+    assert!(blocked.bar.items().iter().any(|item| item.command.id == "boxcraft.download" && !item.enabled));
+    let available = native_layout(true, true);
+    assert!(available.bar.items().iter().any(|item| item.command.id == "boxcraft.console" && item.enabled));
 }
