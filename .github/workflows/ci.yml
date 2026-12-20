@@ -19,13 +19,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-utils
       - name: Verify independent provider sessions and managed guest lifetime
         run: |
+          smoke=(python3 scripts/smoke-provider.py target/debug/boxcraft-cli target/debug/boxcraft-server --skip-no-kvm)
           if [[ -c /dev/kvm ]]; then
-            sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios acl
-            if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-              sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-            fi
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios
+            # QEMU's package configures the kvm group/device and may reset transient ACLs.
+            sudo udevadm settle --timeout=15
+            stat -c 'KVM device: %A %U:%G' /dev/kvm
+            sudo -u "$(id -un)" -g kvm -- "${smoke[@]}"
+          else
+            "${smoke[@]}"
           fi
-          python3 scripts/smoke-provider.py target/debug/boxcraft-cli target/debug/boxcraft-server --skip-no-kvm
       - name: Compare imported OVA and OVF disk contents
         run: python3 scripts/smoke-appliance.py target/debug/boxcraft-cli
       - run: cargo build --locked --workspace
