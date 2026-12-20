@@ -19,33 +19,215 @@ func consoleTitle(_ machineName: String?) -> String {
 final class Console: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMachineDelegate {
     let machine: VZVirtualMachine
     let window: NSWindow
-    let persistent: Bool
+    let view = VZVirtualMachineView()
+    private let manager: NSRunningApplication?
+    private var observation: NSKeyValueObservation?
+    private let stateLabel = NSTextField(labelWithString: "Starting…")
+    private lazy var managerButton = button("Manager", #selector(showManager))
+    private lazy var pauseButton = button("Pause", #selector(pauseOrResume))
+    private lazy var focusButton = button("Focus Guest", #selector(focusGuest))
+    private lazy var fullScreenButton = button("Full Screen", #selector(toggleFullScreen))
+    private lazy var shutdownButton = button("Shut Down", #selector(shutDown))
+    private lazy var powerButton = button("Power Off…", #selector(confirmPowerOff))
+    private var starting = true
+    private var shutdownRequested = false
+    private var changingState = false
+    private var ended = false
     var failed = false
 
-    init(_ vm: VZVirtualMachine, title: String, persistent: Bool) {
+    init(_ vm: VZVirtualMachine, title: String, persistent: Bool, hasISO: Bool, hasNetwork: Bool) {
         machine = vm
-        self.persistent = persistent
+        let parent = NSRunningApplication(processIdentifier: getppid())
+        manager = parent?.bundleIdentifier == "ai.storyteller.boxcraft"
+            || parent?.executableURL?.lastPathComponent == "boxcraft" ? parent : nil
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 768),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
         super.init()
-        let view = VZVirtualMachineView()
         view.virtualMachine = vm
         if #available(macOS 14.0, *) {
             view.automaticallyReconfiguresDisplay = true
         }
+
+        managerButton.isHidden = manager == nil
+        managerButton.toolTip = "Switch to the virtual machine manager without closing this guest."
+        focusButton.toolTip = "Send keyboard input to the guest while its display has focus."
+        shutdownButton.toolTip = "Ask the guest operating system to shut down."
+        powerButton.toolTip = "Force the machine off only if it cannot shut down normally."
+        stateLabel.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let toolbar = NSStackView(views: [
+            stateLabel, spacer, managerButton, pauseButton, focusButton, fullScreenButton, shutdownButton, powerButton
+        ])
+        toolbar.orientation = .horizontal
+        toolbar.alignment = .centerY
+        toolbar.spacing = 6
+        toolbar.edgeInsets = NSEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+
+        let storage = persistent ? (hasISO ? "Writable disk · Read-only installer ISO" : "Writable disk")
+                                 : "Live preview · Read-only ISO · No writable disk"
+        let footer = NSTextField(labelWithString: storage + " · " + (hasNetwork ? "NAT" : "Network off"))
+        footer.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        footer.textColor = .secondaryLabelColor
+        let content = NSView()
+        let topLine = NSBox()
+        let bottomLine = NSBox()
+        topLine.boxType = .separator
+        bottomLine.boxType = .separator
+        for child in [toolbar, topLine, view, bottomLine, footer] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            toolbar.topAnchor.constraint(equalTo: content.topAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            topLine.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            topLine.heightAnchor.constraint(equalToConstant: 1),
+            topLine.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
+            topLine.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
+            view.topAnchor.constraint(equalTo: topLine.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: bottomLine.topAnchor),
+            bottomLine.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            bottomLine.heightAnchor.constraint(equalToConstant: 1),
+            bottomLine.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            footer.topAnchor.constraint(equalTo: bottomLine.bottomAnchor, constant: 6),
+            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            footer.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
+        ])
         window.title = title
-        window.contentView = view
+        window.contentView = content
+        window.contentMinSize = NSSize(width: max(790, toolbar.fittingSize.width + 60), height: 480)
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         vm.delegate = self
+        observation = vm.observe(\.state, options: [.initial, .new]) { [weak self] _, _ in self?.refresh() }
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        let result = NSButton(title: title, target: self, action: action)
+        result.bezelStyle = .rounded
+        result.controlSize = .small
+        return result
+    }
+
+    private func refresh() {
+        let state = machine.state
+        let status: String
+        switch state {
+        case .running: status = shutdownRequested ? "Shutdown requested" : "Running"
+        case .paused: status = "Paused"
+        case .pausing: status = "Pausing…"
+        case .resuming: status = "Resuming…"
+        case .starting: status = "Starting…"
+        case .stopping: status = "Stopping…"
+        case .stopped: status = starting ? "Starting…" : "Powered off"
+        case .error: status = "Error"
+        default: status = "Busy…"
+        }
+        stateLabel.stringValue = status
+        stateLabel.textColor = state == .running && !shutdownRequested ? .systemGreen : .labelColor
+        pauseButton.title = state == .paused || state == .resuming ? "Resume" : "Pause"
+        pauseButton.isEnabled = !changingState && !shutdownRequested && (machine.canPause || machine.canResume)
+        focusButton.isEnabled = state == .running
+        shutdownButton.isEnabled = !changingState && !shutdownRequested && machine.canRequestStop
+        powerButton.isEnabled = !changingState && machine.canStop
+    }
+
+    func didStart(_ result: Result<Void, Error>) {
+        starting = false
+        refresh()
+        if case .failure(let error) = result { end(error) }
+    }
+
+    @objc private func showManager() {
+        guard let manager, !manager.isTerminated else { return }
+        if #available(macOS 14.0, *) { NSApp.yieldActivation(to: manager) }
+        manager.activate(options: [])
+    }
+
+    @objc private func focusGuest() {
+        window.makeFirstResponder(view)
+    }
+
+    @objc private func toggleFullScreen() {
+        window.toggleFullScreen(nil)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) { fullScreenButton.title = "Exit Full Screen" }
+    func windowDidExitFullScreen(_ notification: Notification) { fullScreenButton.title = "Full Screen" }
+
+    @objc private func pauseOrResume() {
+        guard !changingState, !shutdownRequested, machine.canPause || machine.canResume else { return }
+        let resume = machine.canResume
+        changingState = true
+        refresh()
+        let done: (Result<Void, Error>) -> Void = { [weak self] result in
+            guard let self else { return }
+            self.changingState = false
+            self.refresh()
+            if case .failure(let error) = result { NSAlert(error: error).runModal() }
+        }
+        if resume { machine.resume(completionHandler: done) } else { machine.pause(completionHandler: done) }
+    }
+
+    @objc private func shutDown() {
+        guard !changingState, !shutdownRequested, machine.canRequestStop else { return }
+        do {
+            try machine.requestStop()
+            shutdownRequested = true
+            refresh()
+        } catch { NSAlert(error: error).runModal() }
+    }
+
+    @objc private func confirmPowerOff() { confirmShutdown(closing: false) }
+
+    private func confirmShutdown(closing: Bool) {
+        let graceful = closing && !shutdownRequested && machine.canRequestStop
+        let canPowerOff = machine.canStop
+        guard !changingState, window.attachedSheet == nil, graceful || canPowerOff else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = closing ? "Close this virtual machine?" : "Force this virtual machine off?"
+        alert.informativeText = "Save your work and shut down from inside the guest when possible. Power Off can lose data."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        if graceful { alert.addButton(withTitle: "Shut Down") }
+        if canPowerOff { alert.addButton(withTitle: "Power Off") }
+        alert.beginSheetModal(for: window) { [weak self] choice in
+            if choice == .alertSecondButtonReturn && graceful {
+                self?.shutDown()
+            } else if choice == (graceful ? .alertThirdButtonReturn : .alertSecondButtonReturn) && canPowerOff {
+                self?.powerOff()
+            }
+        }
+    }
+
+    private func powerOff() {
+        guard !changingState, machine.canStop else { return }
+        changingState = true
+        refresh()
+        machine.stop { [weak self] error in
+            guard let self else { return }
+            self.changingState = false
+            self.refresh()
+            if let error { NSAlert(error: error).runModal() } else { self.end() }
+        }
     }
 
     func end(_ error: Error? = nil) {
-        if let error = error {
+        guard !ended else { return }
+        ended = true
+        observation?.invalidate()
+        if let error {
             failed = true
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         }
@@ -60,30 +242,16 @@ final class Console: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtua
     func guestDidStop(_ virtualMachine: VZVirtualMachine) { end() }
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) { end(error) }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if !persistent || machine.state == .stopped { return true }
-        let alert = NSAlert()
-        alert.messageText = "Shut down the virtual machine?"
-        alert.informativeText = "Save your work and shut down from inside the virtual machine when possible. Forcing it off can lose data."
-        alert.addButton(withTitle: "Cancel")
-        let graceful = machine.canRequestStop
-        if graceful { alert.addButton(withTitle: "Shut Down") }
-        if machine.canStop { alert.addButton(withTitle: "Force Off") }
-        switch alert.runModal() {
-        case .alertSecondButtonReturn where graceful:
-            do { try machine.requestStop() } catch { NSAlert(error: error).runModal() }
-        case .alertSecondButtonReturn, .alertThirdButtonReturn:
-            if machine.canStop {
-                machine.stop { error in
-                    if let error { NSAlert(error: error).runModal() } else { self.end() }
-                }
-            }
-        default: break
-        }
+        if machine.state == .stopped && !starting { return true }
+        confirmShutdown(closing: true)
         return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if windowShouldClose(window) { return .terminateNow }
-        return .terminateCancel
+        windowShouldClose(window) ? .terminateNow : .terminateCancel
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        window.makeKeyAndOrderFront(nil)
+        return true
     }
     func windowWillClose(_ notification: Notification) { end() }
 }
@@ -189,13 +357,12 @@ func run(_ action: String, machineName: String?) throws -> Bool {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let vm = VZVirtualMachine(configuration: config)
-    let console = Console(vm, title: consoleTitle(machineName), persistent: persistent)
+    let console = Console(vm, title: consoleTitle(machineName), persistent: persistent,
+                          hasISO: media != nil, hasNetwork: !config.networkDevices.isEmpty)
     app.delegate = console
     DispatchQueue.main.async {
         app.activate(ignoringOtherApps: true)
-        vm.start { result in
-            if case .failure(let error) = result { console.end(error) }
-        }
+        vm.start(completionHandler: console.didStart)
     }
     app.run()
     return !console.failed
