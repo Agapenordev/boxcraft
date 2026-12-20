@@ -125,6 +125,7 @@ fn parse(input: &[u8]) -> Result<Vec<Reference>, String> {
     for os in database.children("os") {
         let Some(name) = os.child_text("name").filter(|s| !s.is_empty() && s.len() <= 256) else { continue };
         let distro = os.child_text("distro").unwrap_or_else(|| name.clone());
+        let version = os.child_text("version").unwrap_or_default();
         let release_date = os
             .child_text("release-date")
             .filter(|s| {
@@ -146,10 +147,7 @@ fn parse(input: &[u8]) -> Result<Vec<Reference>, String> {
                 .find(|v| v.attr("id") == Some(flavor))
                 .and_then(|v| v.child_text("name"))
                 .filter(|v| !v.is_empty() && v.len() <= 120);
-            let name = match label {
-                Some(label) if !name.contains(label.as_ref()) => format!("{name} · {label}"),
-                _ => name.to_string(),
-            };
+            let name = installer_title(&name, &distro, &version, flavor, label.as_deref());
             result.push(Reference {
                 name,
                 arch,
@@ -161,6 +159,55 @@ fn parse(input: &[u8]) -> Result<Vec<Reference>, String> {
         }
     }
     Ok(result)
+}
+
+/// Match osinfo's spelling variants, such as “Alpinelinux” and “Alpine Linux”,
+/// without treating a longer version number as the same prefix.
+fn after_name_prefix<'a>(name: &str, label: &'a str) -> Option<&'a str> {
+    let mut chars = label.char_indices().filter(|(_, c)| c.is_alphanumeric());
+    let mut end = 0;
+    for wanted in name.chars().filter(|c| c.is_alphanumeric()) {
+        let (i, got) = chars.next()?;
+        if !got.eq_ignore_ascii_case(&wanted) {
+            return None;
+        }
+        end = i + got.len_utf8();
+    }
+    let remaining = &label[end..];
+    (end > 0 && !remaining.starts_with(char::is_alphanumeric)).then_some(remaining)
+}
+
+fn installer_title(name: &str, distro: &str, version: &str, flavor: &str, label: Option<&str>) -> String {
+    let mut title = match label.map(str::trim).filter(|label| !label.is_empty()) {
+        None => name.to_owned(),
+        Some(label) if name.contains(label) => name.to_owned(),
+        Some(label) if let Some(detail) = after_name_prefix(name, label) => {
+            if detail.trim().is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} {}", detail.trim_start())
+            }
+        }
+        // Some editions already have a complete title, e.g. “Fedora Server 44”.
+        Some(label)
+            if after_name_prefix(distro, label).is_some()
+                && !version.is_empty()
+                && label
+                    .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-'))
+                    .any(|word| word == version) =>
+        {
+            label.to_owned()
+        }
+        Some(label) => format!("{name} · {label}"),
+    };
+    // Some publishers use the exact same title for the DVD and the network ISO.
+    if flavor.ends_with("-netinst")
+        && !title.to_ascii_lowercase().contains("netinst")
+        && !title.to_ascii_lowercase().contains("network install")
+    {
+        title.push_str(" (network installer)");
+    }
+    title
 }
 
 fn is_https_link(url: &str) -> bool {
@@ -177,6 +224,34 @@ fn is_https_link(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_titles_keep_editions_without_repeating_the_os_name() {
+        assert_eq!(
+            installer_title("Alpine Linux 3.24", "alpinelinux", "3.24", "standard", Some("Alpinelinux 3.24 Standard")),
+            "Alpine Linux 3.24 Standard",
+        );
+        assert_eq!(
+            installer_title(
+                "NixOS 26.05",
+                "nixos",
+                "26.05",
+                "graphical",
+                Some("NixOS 26.05 (graphical installation CD)")
+            ),
+            "NixOS 26.05 (graphical installation CD)",
+        );
+        assert_eq!(
+            installer_title("Fedora Linux 44", "fedora", "44", "server-netinst", Some("Fedora Server 44")),
+            "Fedora Server 44 (network installer)",
+        );
+        assert_eq!(
+            installer_title("Fedora Linux 44", "fedora", "44", "server", Some("Fedora Server 44")),
+            "Fedora Server 44",
+        );
+        assert_eq!(installer_title("OpenBSD 7.9", "openbsd", "7.9", "", None), "OpenBSD 7.9");
+        assert!(after_name_prefix("Alpine Linux 3.2", "Alpinelinux 3.24 Standard").is_none());
+    }
 
     #[test]
     fn exposes_only_supported_https_media_without_resolving_links() {
