@@ -10,6 +10,8 @@ Recognized media gets a compact hardware summary with **Customize hardware**. Ch
 
 **Create machine** saves metadata and keeps the selected path in memory for this window only. **Start live ISO** opens the [guest console](CONSOLE.md) for trusted media. Check the [host, firmware and architecture combinations](HOSTS.md) before booting. A live session has no disk or network. On Linux x86-64, **Install OS** opens a second review step. Choose **Guided setup**, **Manual install** or **Blank disk**. Once a disk exists, **Start from disk** leaves the installer out. See [storage and recovery](STORAGE.md).
 
+For an existing powered-off machine, **Settings** separates General, Hardware, Storage and Network. Name, guest label, CPU and memory can be changed without replacing the VM. An attached disk locks its capacity, architecture and firmware. Persistent disk and network controls apply only to supported hosts; the live ISO path stays offline.
+
 ![BoxCraft proposing editable hardware for a verified Debian installer based on its ISO volume label](guided-setup.png)
 
 ### Install Ubuntu Server unattended
