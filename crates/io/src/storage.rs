@@ -336,8 +336,11 @@ mod platform {
         } else if extension.eq_ignore_ascii_case("vhd") {
             let (size, stream) = crate::appliance::vhd::open(file.try_clone()?, source_stamp.length)?;
             (size, Box::new(stream))
+        } else if extension.eq_ignore_ascii_case("vmdk") {
+            let decoder = crate::appliance::vmdk::Decoder::open_standalone(file.try_clone()?, source_stamp.length)?;
+            (decoder.virtual_size(), Box::new(decoder))
         } else {
-            return Err(Error::Appliance("Choose a standalone .vdi or fixed .vhd disk"));
+            return Err(Error::Appliance("Choose a standalone .vdi, .vhd or sparse .vmdk disk"));
         };
         if source_stamp != stamp(&file)? {
             return Err(Error::Disk("Source disk changed during import; no machine was registered".into()));

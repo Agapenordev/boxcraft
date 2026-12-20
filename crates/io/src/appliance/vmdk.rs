@@ -1,4 +1,4 @@
-//! Adapt only a single, self-contained streamOptimized VMDK to raw guest sectors.
+//! Adapt a single self-contained sparse VMDK to raw guest sectors.
 //! The upstream decoder receives a bounded block device, never a filename.
 use super::raw::{MAX_DISK, basename};
 use crate::Error;
@@ -9,7 +9,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 const SECTOR: u64 = 512;
-const BAD_VMDK: Error = Error::Appliance("Expected a standalone stream-optimized VMDK with bounded geometry");
+const BAD_VMDK: Error = Error::Appliance("Expected a standalone sparse VMDK with bounded geometry");
 
 struct Region {
     file: Mutex<File>,
@@ -53,8 +53,7 @@ pub(crate) struct Decoder {
 
 fn checked_header(bytes: &[u8; SECTOR as usize], size: u64) -> Result<SparseHeader, Error> {
     let header = SparseHeader::parse(bytes).map_err(|_| BAD_VMDK)?;
-    if !header.is_stream_optimized()
-        || header.capacity == 0
+    if header.capacity == 0
         || header.capacity > MAX_DISK / SECTOR
         || !(8..=4096).contains(&header.grain_size)
         || header.num_gtes_per_gt != 512
@@ -68,7 +67,21 @@ fn checked_header(bytes: &[u8; SECTOR as usize], size: u64) -> Result<SparseHead
 }
 
 impl Decoder {
-    pub(crate) fn open(mut file: File, offset: u64, size: u64, capacity: Option<u64>) -> Result<Self, Error> {
+    pub(crate) fn open(file: File, offset: u64, size: u64, capacity: Option<u64>) -> Result<Self, Error> {
+        Self::open_region(file, offset, size, capacity, false)
+    }
+
+    pub(crate) fn open_standalone(file: File, size: u64) -> Result<Self, Error> {
+        Self::open_region(file, 0, size, None, true)
+    }
+
+    fn open_region(
+        mut file: File,
+        offset: u64,
+        size: u64,
+        capacity: Option<u64>,
+        allow_uncompressed: bool,
+    ) -> Result<Self, Error> {
         if !(3 * SECTOR..=MAX_DISK).contains(&size)
             || !size.is_multiple_of(SECTOR)
             || offset.checked_add(size).is_none_or(|end| end > file.metadata().map_or(0, |md| md.len()))
@@ -79,6 +92,9 @@ impl Decoder {
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(&mut primary)?;
         let header = checked_header(&primary, size)?;
+        if !header.is_stream_optimized() && (!allow_uncompressed || header.gd_offset == u64::MAX) {
+            return Err(BAD_VMDK);
+        }
         let bytes = header.capacity * SECTOR;
         if capacity.is_some_and(|declared| declared != bytes) {
             return Err(Error::Appliance("VMDK capacity does not match the OVF descriptor"));
@@ -89,7 +105,8 @@ impl Decoder {
             file.seek(SeekFrom::Start(offset + at))?;
             file.read_exact(&mut footer)?;
             let parsed = checked_header(&footer, size)?;
-            if parsed.gd_offset == u64::MAX
+            if !parsed.is_stream_optimized()
+                || parsed.gd_offset == u64::MAX
                 || parsed.capacity != header.capacity
                 || parsed.grain_size != header.grain_size
             {
@@ -109,7 +126,8 @@ impl Decoder {
         .map_err(io::Error::other)?;
         let desc = reader.descriptor();
         let [extent] = desc.extents.as_slice() else { return Err(BAD_VMDK) };
-        if desc.create_type != "streamOptimized" || reader.virtual_size() != bytes {
+        let expected_type = if header.is_stream_optimized() { "streamOptimized" } else { "monolithicSparse" };
+        if desc.create_type != expected_type || reader.virtual_size() != bytes {
             return Err(BAD_VMDK);
         }
         // The established reader already refuses backing parents and split
@@ -209,6 +227,31 @@ mod tests {
         assert_eq!(data, [0x5a; 512]);
         encoded[footer_at + offsets::CAPACITY..][..8].copy_from_slice(&128_u64.to_le_bytes());
         assert!(open(&encoded, encoded.len(), None).is_err());
+    }
+
+    #[test]
+    fn standalone_reads_monolithic_sparse_but_ovf_requires_stream_layout() {
+        let encoded = stream_fixture("RW 256 SPARSE \"disk.vmdk\"", "parentCID=ffffffff", false);
+        let mut plain = Vec::from(&encoded[..7 * 512]);
+        plain.extend([0x23; 64 * 1024]);
+        plain[offsets::VERSION..][..4].copy_from_slice(&1_u32.to_le_bytes());
+        plain[offsets::FLAGS..][..4].copy_from_slice(&1_u32.to_le_bytes());
+        plain[offsets::COMPRESS_ALGORITHM..][..2].fill(0);
+        let start = plain.windows(b"streamOptimized".len()).position(|w| w == b"streamOptimized").unwrap();
+        plain[start..start + b"monolithicSparse".len()].copy_from_slice(b"monolithicSparse");
+        let end = start + b"monolithicSparse".len();
+        let line = b"\"\nRW 256 SPARSE \"disk.vmdk\"\n";
+        plain[end..512 * 2].fill(0);
+        plain[end..end + line.len()].copy_from_slice(line);
+        assert!(open(&plain, plain.len(), None).is_err());
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&plain).unwrap();
+        let mut loader = Decoder::open_standalone(file, plain.len() as u64).unwrap();
+        let mut bytes = Vec::new();
+        loader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 128 * 1024);
+        assert!(bytes[..64 * 1024].iter().all(|&b| b == 0x23));
+        assert!(bytes[64 * 1024..].iter().all(|&b| b == 0));
     }
 
     #[test]

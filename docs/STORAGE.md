@@ -154,7 +154,8 @@ To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the 
 | Native `.vbox` VM folder | Unsupported | Read native settings, select and validate attached media, and safely map guest architecture, firmware, storage and boot order. |
 | Standalone VirtualBox VDI 1.1 | Linux x86-64 CLI: fixed and dynamically allocated, one disk, no snapshots | Add desktop selection; a loose disk does not provide machine settings. |
 | Standalone fixed VHD | Linux x86-64 CLI: fixed-size VHD 1.0, no parent | Dynamically allocated and differencing VHD and VHDX are not accepted. |
-| Standalone VMDK, legacy Parallels HDD | Unsupported as machine imports | Add a safe reader for each exact variant. |
+| Standalone sparse VMDK | Linux x86-64 CLI: self-contained streamOptimized and monolithicSparse | Flat, split, backing disks and other layouts are unsupported. |
+| Standalone legacy Parallels HDD | Unsupported as machine import | Needs a distinct bounded reader. |
 | Snapshots, backing files, saved memory state, encryption, raw-device mappings | Unsupported | Require separately verified chains or explicit export/flattening. Never open arbitrary paths or attach physical disks from an appliance. Saved state is not a substitute for a cold boot. |
 
 To copy a standalone VDI or fixed VHD into a new powered-off machine, supply its source architecture and firmware:
@@ -163,7 +164,7 @@ To copy a standalone VDI or fixed VHD into a new powered-off machine, supply its
 boxcraft-cli import-disk ./legacy.vdi --name "Old VM" --architecture x86_64 --firmware bios
 ```
 
-For a fixed VHD, use a .vhd path in the same command. The input is opened read-only. BoxCraft rejects parent-backed and snapshot VDIs, does not read another disk through a VDI, and builds a private managed copy from decoded sectors. The input VM should be shut down before import.
+For a fixed VHD, use a .vhd path in the same command. The input is opened read-only. BoxCraft rejects parent-backed and snapshot VDIs, does not read another disk through a VDI, and builds a private managed copy from decoded sectors. The input VM should be shut down before import. The same command can copy a standalone `.vmdk` with an embedded, single sparse extent; BoxCraft does not open files named inside disk descriptors.
 
 [VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot: Apple silicon already supports persistent native raw disks, but cannot import managed appliances yet. Windows lacks a persistent backend. Migrated guests may require firmware, drivers or security devices not provided by the target host.
 
