@@ -742,7 +742,8 @@ impl Desktop {
         use Command::*;
 
         let in_console = self.session.as_ref().is_some_and(|r| r.visible);
-        let blocked = self.busy() || self.dialogs.is_open() || self.dialogs.queued() != 0 || in_console;
+        let blocked =
+            self.remote.is_open() || self.busy() || self.dialogs.is_open() || self.dialogs.queued() != 0 || in_console;
         let state = self.toolbar_state(!blocked);
         let Some(menu) = &mut self.native_menu else { return };
         menu.set_gate(craft_menu::Gate::default().modal(blocked));
