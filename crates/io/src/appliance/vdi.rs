@@ -41,7 +41,7 @@ impl<R: Read + Seek> Decoder<R> {
         let (table, start, block, count, allocated) = (w(340), w(344), w(376), w(384), w(388));
         let capacity = u64::from_le_bytes(h[368..376].try_into().unwrap());
         if n(80) != 0
-            || n(364) != 512
+            || n(360) != 512
             || n(380) != 0
             || !(512..=16 * 1024 * 1024).contains(&block)
             || !block.is_power_of_two()
@@ -119,7 +119,7 @@ mod tests {
             (76, kind),
             (340, 512),
             (344, 1024),
-            (364, 512),
+            (360, 512),
             (368, 1536),
             (376, 512),
             (384, 3),
