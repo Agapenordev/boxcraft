@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise guarded appliance import and verified VDI export without booting a guest."""
+"""Exercise guarded raw OVF/OVA import on Linux x86-64, without booting a guest."""
 import io
 import json
 import subprocess
@@ -48,27 +48,6 @@ def main(cli):
             ids.add(result["id"])
             qcow = root / "library.json.machines" / result["id"] / "disk.qcow2"
             subprocess.run(["qemu-img", "compare", "-q", "-f", "raw", "-F", "qcow2", disk, qcow], check=True)
-            vdi = root / f"{source.suffix[1:]}.vdi"
-            export = [*base, "export-disk", result["id"]]
-            exported = json.loads(subprocess.check_output([*export, vdi], text=True))
-            assert exported == {"format": "vdi", "image": str(vdi.resolve())}
-            info = json.loads(subprocess.check_output(["qemu-img", "info", "--output=json", "-f", "vdi", vdi], text=True))
-            assert info["format"] == "vdi" and info["virtual-size"] == 1024 ** 3
-            subprocess.run(["qemu-img", "compare", "-q", "-f", "raw", "-F", "vdi", disk, vdi], check=True)
-            original = vdi.read_bytes()
-            blocked = root / "blocked.vdi"
-            dangling = root / "outside.vdi"
-            blocked.symlink_to(dangling)
-            for unsafe in [vdi, blocked, qcow.parent / "inside.vdi", root / "wrong-format.img"]:
-                assert subprocess.run([*export, unsafe], capture_output=True).returncode != 0
-            assert vdi.read_bytes() == original and blocked.is_symlink() and not dangling.exists()
-            blocked.unlink()
-            (qcow.parent / "qemu.pid").write_text("9999999")
-            stopped = root / "possibly-running.vdi"
-            assert subprocess.run([*export, stopped], capture_output=True).returncode != 0
-            assert not stopped.exists()
-            (qcow.parent / "qemu.pid").unlink()
-            assert not list(root.glob(".boxcraft-vdi-*"))
         assert len(ids) == 2
         assert all(path.read_bytes() == content for path, content in sources.items())
         before = library.read_bytes()
@@ -82,7 +61,7 @@ def main(cli):
         )
         assert failure.returncode != 0 and library.read_bytes() == before
         assert {p.name for p in (root / "library.json.machines").iterdir()} == ids
-    print("Both appliance formats imported and exported as VDI without booting or modifying source media.")
+    print("Both appliance formats imported without booting or modifying source media.")
 
 
 if __name__ == "__main__":

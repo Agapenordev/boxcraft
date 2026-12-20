@@ -5,7 +5,7 @@ use boxcraft_model::{Disk, Library, Machine, MachineId};
 use std::path::{Path, PathBuf};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod vdi;
+mod disk_export;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotAction {
@@ -40,13 +40,19 @@ impl DiskLease {
 
     /// Export only the currently visible disk sectors, not its snapshot tree.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    pub fn export_vdi(&self, destination: &Path) -> Result<PathBuf, Error> {
-        vdi::export(self, destination)
+    pub fn export_disk(&self, destination: &Path) -> Result<DiskExport, Error> {
+        disk_export::export(self, destination)
     }
 
     pub fn snapshot(self, name: &str, action: SnapshotAction) -> Result<(), Error> {
         platform::snapshot(&self, name, action)
     }
+}
+
+#[derive(serde::Serialize)]
+pub struct DiskExport {
+    pub image: PathBuf,
+    pub format: &'static str,
 }
 
 fn validate_name(name: &str) -> Result<(), Error> {
