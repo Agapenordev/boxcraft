@@ -2,6 +2,7 @@
 use super::*;
 use boxcraft_engine::catalog::{self, IMAGES};
 use boxcraft_engine::osinfo::{self, Reference};
+use craft_ui::buttons::Link;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -218,9 +219,7 @@ impl Catalog {
                     Text::new(name).role(TypeRole::Title).show(ui);
                     caption(ui, reason);
                 });
-                if Button::new("Open vendor site").variant(Variant::SECONDARY).show(ui).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
+                Link::new("Get ISO").url(url).show(ui);
             });
         }
         if !self.osinfo.is_empty() {
@@ -259,9 +258,7 @@ impl Catalog {
                         let domain = entry.url.split('/').nth(2).unwrap_or_default();
                         caption(ui, &format!("{}   ·   {domain}", entry.arch.label()));
                     });
-                    if Button::new("Open external link").variant(Variant::SECONDARY).show(ui).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&entry.url));
-                    }
+                    Link::new("Download").url(entry.url.as_str()).show(ui);
                 });
             }
         }
