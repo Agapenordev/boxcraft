@@ -1,43 +1,56 @@
-//! Fixed VHD per Microsoft's Virtual Hard Disk Image Format Specification.
-//! Read only the original payload; do not interpret dynamic or parent metadata.
+//! Standalone fixed and dynamic VHD per Microsoft's Virtual Hard Disk Image Format Specification.
+//! Read only the original image, never any parent metadata.
 use super::{Error, raw::MAX_DISK};
-use std::io::{Read, Seek, SeekFrom, Take};
+use std::io::{Read, Seek, SeekFrom};
 
 const FOOTER: usize = 512;
-const BAD: Error = Error::Appliance("Malformed or unsupported fixed VHD disk");
+const BAD: Error = Error::Appliance("Malformed or unsupported VHD disk");
 
-pub(crate) fn open<R: Read + Seek>(mut file: R, length: u64) -> Result<(u64, Take<R>), Error> {
+mod dynamic;
+
+fn word(bytes: &[u8], i: usize) -> u32 {
+    u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap())
+}
+
+fn wide(bytes: &[u8], i: usize) -> u64 {
+    u64::from_be_bytes(bytes[i..i + 8].try_into().unwrap())
+}
+
+fn checksum(bytes: &[u8], i: usize) -> u32 {
+    !bytes[..i].iter().chain(&bytes[i + 4..]).map(|&b| u32::from(b)).sum::<u32>()
+}
+
+pub(crate) fn open<'a, R: Read + Seek + Send + 'a>(
+    mut file: R,
+    length: u64,
+) -> Result<(u64, Box<dyn Read + Send + 'a>), Error> {
     let end = length.checked_sub(FOOTER as u64).ok_or(BAD)?;
     let mut footer = [0; FOOTER];
     file.seek(SeekFrom::Start(end))?;
     file.read_exact(&mut footer)?;
-    let word = |i| u32::from_be_bytes(footer[i..i + 4].try_into().unwrap());
-    let wide = |i| u64::from_be_bytes(footer[i..i + 8].try_into().unwrap());
-    if &footer[..8] != b"conectix" {
-        return Err(BAD);
-    }
-    match word(60) {
-        2 => (),
-        3 => return Err(Error::Appliance("Dynamically allocated VHD import is not supported yet")),
-        4 => return Err(Error::Appliance("Differencing VHD disks cannot be imported; flatten the disk first")),
-        _ => return Err(BAD),
-    }
-    let capacity = wide(48);
-    let sum = footer[..64].iter().chain(&footer[68..]).map(|&b| u32::from(b)).sum::<u32>();
-    if word(8) & !3 != 0
-        || word(8) & 2 == 0
-        || word(12) != 0x0001_0000
-        || wide(16) != u64::MAX
-        || capacity != end
+    let capacity = wide(&footer, 48);
+    if &footer[..8] != b"conectix"
+        || word(&footer, 8) & !3 != 0
+        || word(&footer, 8) & 2 == 0
+        || word(&footer, 12) != 0x0001_0000
         || capacity == 0
         || capacity > MAX_DISK
         || !capacity.is_multiple_of(512)
-        || word(64) != !sum
+        || word(&footer, 64) != checksum(&footer, 64)
     {
         return Err(BAD);
     }
-    file.seek(SeekFrom::Start(0))?;
-    Ok((capacity, file.take(capacity)))
+    let offset = wide(&footer, 16);
+    let reader: Box<dyn Read + Send + 'a> = match word(&footer, 60) {
+        2 if offset == u64::MAX && capacity == end => {
+            file.seek(SeekFrom::Start(0))?;
+            Box::new(file.take(capacity))
+        }
+        3 => Box::new(dynamic::Dynamic::open(file, &footer, end, offset, capacity)?),
+        4 => return Err(Error::Appliance("Differencing VHD disks cannot be imported; flatten the disk first")),
+        _ => return Err(BAD),
+    };
+    Ok((capacity, reader))
 }
 
 #[cfg(test)]
@@ -76,7 +89,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_dynamic_linked_truncated_and_corrupt_images() {
+    fn refuses_bad_dynamic_linked_truncated_and_corrupt_images() {
         assert!(parse(&image(3, 1024)).is_err());
         assert!(parse(&image(4, 1024)).is_err());
         assert!(parse(&image(2, 1536)).is_err());
@@ -84,5 +97,64 @@ mod tests {
         let mut broken = image(2, 1024);
         broken[1535] = 1;
         assert!(parse(&broken).is_err());
+    }
+
+    fn dynamic_image() -> Vec<u8> {
+        let mut image = vec![0; 10 * 512];
+        let mut footer: [u8; FOOTER] = image_fixture_footer();
+        footer[16..24].copy_from_slice(&512_u64.to_be_bytes());
+        let sum = checksum(&footer, 64);
+        footer[64..68].copy_from_slice(&sum.to_be_bytes());
+        image[..512].copy_from_slice(&footer);
+        let h = &mut image[512..1536];
+        h[..8].copy_from_slice(b"cxsparse");
+        h[8..16].copy_from_slice(&u64::MAX.to_be_bytes());
+        h[16..24].copy_from_slice(&1536_u64.to_be_bytes());
+        h[24..28].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+        h[28..32].copy_from_slice(&2_u32.to_be_bytes());
+        h[32..36].copy_from_slice(&1024_u32.to_be_bytes());
+        let sum = checksum(h, 36);
+        h[36..40].copy_from_slice(&sum.to_be_bytes());
+        image[1536..1540].copy_from_slice(&4_u32.to_be_bytes());
+        image[1540..1544].copy_from_slice(&u32::MAX.to_be_bytes());
+        image[2048] = 0x80;
+        image[2560..3072].fill(17);
+        image[3072..3584].fill(99); // Poison data for a sector the bitmap marks absent.
+        image.extend(footer);
+        image
+    }
+
+    fn image_fixture_footer() -> [u8; FOOTER] {
+        image(3, 2048)[1024..].try_into().unwrap()
+    }
+
+    #[test]
+    fn dynamic_honors_absent_sector_and_unallocated_block() {
+        let image = dynamic_image();
+        let (capacity, mut disk) = parse(&image).unwrap();
+        assert_eq!(capacity, 2048);
+        let mut contents = vec![0; capacity as usize];
+        for chunk in contents.chunks_mut(73) {
+            disk.read_exact(chunk).unwrap();
+        }
+        assert_eq!(disk.read(&mut [0]).unwrap(), 0);
+        assert_eq!(&contents[..512], vec![17; 512]);
+        assert_eq!(&contents[512..], vec![0; 1536]);
+    }
+
+    #[test]
+    fn dynamic_refuses_aliased_metadata_overlapping_and_parented_storage() {
+        let image = dynamic_image();
+        for (index, value) in [(1536, 3_u32), (1540, 4), (1540, 5), (1536, 10)] {
+            let mut invalid = image.clone();
+            invalid[index..index + 4].copy_from_slice(&value.to_be_bytes());
+            assert!(parse(&invalid).is_err());
+        }
+        let mut bad = image;
+        let h = &mut bad[512..1536];
+        h[64] = 1;
+        let sum = checksum(h, 36);
+        h[36..40].copy_from_slice(&sum.to_be_bytes());
+        assert!(parse(&bad).is_err());
     }
 }
