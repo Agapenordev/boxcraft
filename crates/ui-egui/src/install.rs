@@ -240,7 +240,13 @@ mod tests {
     fn ubuntu() -> Machine {
         Machine {
             id: MachineId::new_v4(),
-            config: Definition { name: "Lab".into(), guest: "Ubuntu Server".into(), cpus: 2, ..Default::default() },
+            config: Definition {
+                name: "Lab".into(),
+                guest: "Ubuntu Server".into(),
+                architecture: Architecture::X86_64,
+                cpus: 2,
+                ..Default::default()
+            },
             disk: None,
             forwards: vec![],
         }
