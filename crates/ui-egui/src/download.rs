@@ -2,7 +2,7 @@
 use super::*;
 use boxcraft_engine::catalog::{self, IMAGES, Image};
 use boxcraft_engine::osinfo::{self, Reference};
-use craft_ui::buttons::Link;
+use craft_behavior::Proposal;
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
@@ -286,7 +286,9 @@ impl Catalog {
                 }
                 Installer::Windows => {
                     installer_row(ui, "Windows", "Windows 11", "Microsoft download page   ·   x86-64", |ui| {
-                        Link::new("Download").url(WINDOWS_URL).show(ui);
+                        if iso_action(ui, false, false) {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(WINDOWS_URL));
+                        }
                     });
                 }
             });
@@ -315,7 +317,7 @@ impl Catalog {
             if !matching.is_empty() {
                 ui.add_space(8.);
                 heading(ui, "More downloads");
-                caption(ui, "Publisher downloads without a pinned checksum.");
+
                 if pages > 1 {
                     ui.horizontal(|ui| {
                         if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
@@ -398,7 +400,18 @@ fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
     } else {
         ("Download", "arrow_line_down")
     };
-    Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).enabled(!checking).show(ui).clicked()
+    let mut button = Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).enabled(!checking);
+    if button.measure_in(ui, Proposal::Ideal).x > ui.available_width() {
+        craft_ui::buttons::IconButton::new(IconId::new(icon))
+            .label(label)
+            .tooltip(label)
+            .variant(Variant::SECONDARY)
+            .enabled(!checking)
+            .show(ui)
+            .clicked()
+    } else {
+        button.show(ui).clicked()
+    }
 }
 
 fn catalog_layout(available: f32) -> (f32, usize) {
@@ -428,13 +441,13 @@ fn installer_rows<T>(ui: &mut Ui, entries: &[T], columns: usize, mut row: impl F
 fn installer_row<R>(ui: &mut Ui, distro: &str, name: &str, details: &str, button: impl FnOnce(&mut Ui) -> R) -> R {
     ui.separator();
     ui.horizontal(|ui| {
-        crate::guest_icons::show(ui, distro, name);
+        crate::guest_icons::show_sized(ui, distro, name, 36.);
         ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 128.).max(125.));
+            ui.set_width((ui.available_width() - 164.).max(100.));
             Text::new(name.to_owned()).role(TypeRole::Title).show(ui);
             caption(ui, details);
         });
-        button(ui)
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button).inner
     })
     .inner
 }
