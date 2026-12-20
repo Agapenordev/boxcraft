@@ -129,8 +129,9 @@ impl Catalog {
         if let Some(job) = &self.osinfo_job {
             match job.try_recv() {
                 Ok(Ok(rows)) => {
-                    self.osinfo_status = format!("{} HTTPS references from osinfo-db.", rows.len());
+                    self.osinfo_status.clear();
                     self.osinfo = rows;
+                    osinfo::sort_for_browse(&mut self.osinfo);
                     self.osinfo_job = None;
                 }
                 Ok(Err(e)) => {
@@ -150,15 +151,24 @@ impl Catalog {
             self.fetch_osinfo(cache, ui.ctx().clone());
         }
         if !self.osinfo_status.is_empty() {
-            caption(ui, &self.osinfo_status);
+            if self.osinfo_job.is_some() || self.osinfo_failed {
+                caption(ui, &self.osinfo_status);
+            }
         }
         let mut found = false;
+        let mut section = "";
         let query = self.query.to_lowercase();
         for image in IMAGES {
             if !self.available(image.arch) || !image.name.to_lowercase().contains(&query) {
                 continue;
             }
             found = true;
+            let title = image_section(image.id);
+            if title != section {
+                ui.add_space(8.);
+                heading(ui, title);
+                section = title;
+            }
             ui.separator();
             let cached = dir.join(image.filename).is_file();
             let clicked = ui
@@ -179,7 +189,7 @@ impl Catalog {
                     });
                     action(
                         ui,
-                        if cached { "Verify" } else { "Download" },
+                        if cached { "Use ISO" } else { "Download" },
                         if cached { "check" } else { "arrow_line_down" },
                         Variant::SECONDARY,
                     )
@@ -227,17 +237,20 @@ impl Catalog {
             let matching: Vec<_> = self
                 .osinfo
                 .iter()
-                .filter(|entry| self.available(entry.arch) && entry.name.to_lowercase().contains(&query))
+                .filter(|entry| {
+                    self.available(entry.arch)
+                        && entry.name.to_lowercase().contains(&query)
+                        && !IMAGES.iter().any(|image| {
+                            image.arch == entry.arch && entry.url.rsplit('/').next() == Some(image.filename)
+                        })
+                })
                 .collect();
             found |= !matching.is_empty();
             let pages = matching.len().div_ceil(PAGE);
             self.osinfo_page = self.osinfo_page.min(pages.saturating_sub(1));
             ui.separator();
             heading(ui, "More downloads");
-            caption(
-                ui,
-                "Browser downloads are available from New → Choose ISO.",
-            );
+            caption(ui, "After downloading in your browser, attach the file with New → Choose ISO.");
             if pages > 1 {
                 ui.horizontal(|ui| {
                     if Button::new("Previous page").enabled(self.osinfo_page > 0).show(ui).clicked() {
@@ -268,5 +281,15 @@ impl Catalog {
         ui.separator();
         caption(ui, &format!("Storage   ·   {}", dir.display()));
         None
+    }
+}
+
+fn image_section(id: &str) -> &'static str {
+    match id {
+        "ubuntu-2610" | "ubuntu-2610-arm" | "ubuntu-2604" | "ubuntu-2604-arm" | "fedora-45" | "fedora-45-arm"
+        | "debian" | "debian-arm" => "Popular installers",
+        "ubuntu" | "ubuntu-arm" | "ubuntu-server" | "ubuntu-server-arm" | "fedora" | "fedora-arm" | "silverblue"
+        | "silverblue-arm" => "Older releases",
+        _ => "More current installers",
     }
 }
