@@ -48,7 +48,13 @@ Hold **Ctrl+Alt** to release guest input first. The guest has priority while cap
 
 On Linux the desktop displays one embedded guest at a time. For a disposable live boot, QEMU starts stopped. BoxCraft negotiates [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html) over child stdio and a private [RFB 3.8](https://www.rfc-editor.org/rfc/rfc6143.html) display connection, then resumes the CPUs. The display socket is inside a mode-0700 temporary directory. Persistent guests use private Unix sockets for the display and QMP, with separate monitor and command connections. The control and display protocols open no TCP listeners. The raw display reader bounds dimensions, validates rectangles and replaces the previous frame.
 
-The live CLI keeps a separate GTK console. Hyper-V and Apple use their own console windows. Embedded input targets a US keyboard. USB tablet input is enabled for modern guests. Legacy pointer behavior depends on guest drivers. Dynamic resolution, additional keyboard layouts, relative pointer games, guest clipboard sharing and saving running memory to disk remain future work.
+The live CLI keeps a separate GTK console. Hyper-V and Apple use their own console windows. Embedded input targets a US keyboard. USB tablet input is enabled for modern guests. Legacy pointer behavior depends on guest drivers. Additional keyboard layouts, relative pointer games, guest clipboard sharing and saving running memory to disk remain future work.
+
+## Guest resolution
+
+- **Linux/QEMU:** The embedded console follows guest-initiated framebuffer size changes. Resizing the BoxCraft window scales the existing image; it does not request a new resolution from the guest.
+- **macOS/Apple Virtualization:** On macOS 14 and later, resizing the console requests a new resolution from the guest. The guest display driver still has to accept it. On macOS 13, there is no resize request.
+- **Windows/Hyper-V:** VMConnect owns display sizing. Resizing depends on the guest and session mode; BoxCraft does not force Enhanced Session Mode or change host settings.
 
 ## What we verified in BoxCraft
 
