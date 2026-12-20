@@ -24,6 +24,7 @@ fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
         ("msdos", "MS-DOS", 1, 16, 1),
         ("win11", "Windows 11", 4, 8192, 80),
         ("windows11", "Windows 11", 4, 8192, 80),
+        ("tiny11", "Windows 11", 4, 8192, 80),
         ("win10", "Windows 10", 2, 4096, 64),
         ("windows10", "Windows 10", 2, 4096, 64),
         ("windowsserver", "Windows Server", 4, 8192, 80),
@@ -44,7 +45,7 @@ fn profile(hint: &str) -> Option<(&'static str, u16, u32, u32)> {
 
 fn architecture(hint: &str) -> Option<&'static str> {
     let hint = hint.to_ascii_lowercase();
-    if hint.contains("arm64") || hint.contains("aarch64") {
+    if hint.contains("arm64") || hint.contains("aarch64") || hint.split('_').any(|part| part == "a64fre") {
         Some("aarch64")
     } else if ["amd64", "x86_64", "x64"].iter().any(|s| hint.contains(s)) {
         Some("x86_64")
@@ -76,15 +77,18 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         preset.unwrap_or(("Other", defaults.cpus, defaults.memory_mib, defaults.disk_gib));
     let guidance = match (guest, architecture) {
         ("FreeDOS" | "MS-DOS", _) => "Legacy PC with BIOS. Use bootable CD media for this session.",
-        (_, Some("aarch64")) => "Arm64 media suggested. Use an Arm64 host with native UEFI support.",
+        ("Windows 11", Some("x86")) => {
+            "This looks like 32-bit x86 media. Windows 11 requires a 64-bit installer, UEFI, Secure Boot and TPM 2.0."
+        }
         ("Windows 11", _) => "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11.",
+        (_, Some("aarch64")) => "Arm64 media suggested. Use an Arm64 host with native UEFI support.",
         ("Other", _) => "Unknown installer. Enter a name and check the guest OS and hardware.",
         _ => "Review these suggestions. Saving creates a definition only.",
     };
     let name = if preset.is_some() { guest.to_owned() } else { String::new() };
     let firmware = match (guest, architecture) {
-        (_, Some("x86")) => Firmware::Bios,
         ("Windows 11", _) | (_, Some("aarch64")) => Firmware::Uefi,
+        (_, Some("x86")) => Firmware::Bios,
         _ => Firmware::Auto,
     };
     let config = Definition {
