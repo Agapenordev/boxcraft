@@ -69,7 +69,7 @@ impl ToolbarState {
             ("boxcraft.media", "Choose ISO…", Media, idle),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
             ("boxcraft.start-live", "Start from ISO", Start, start && media && !disk),
-            ("boxcraft.start-disk", "Start VM", StartDisk, start && disk && PERSISTENT_HOST),
+            ("boxcraft.start-disk", "Start VM", StartDisk, start && disk && MANAGED_DISK_HOST),
             (
                 "boxcraft.install",
                 if disk {
@@ -83,7 +83,7 @@ impl ToolbarState {
                 manage && (!disk || media),
             ),
             ("boxcraft.snapshots", "Snapshots…", Snapshots, manage && snapshots),
-            ("boxcraft.clone", "Clone…", Clone, manage && disk),
+            ("boxcraft.clone", "Clone…", Clone, manage && disk && PERSISTENT_HOST),
             ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
             ("boxcraft.connect", "Reconnect", Connect, connect),
             ("boxcraft.console", "Show console", Console, console),
@@ -187,7 +187,7 @@ impl Desktop {
                         return;
                     };
                     if m.disk.is_some() {
-                        if PERSISTENT_HOST {
+                        if MANAGED_DISK_HOST {
                             self.review(id);
                         } else {
                             self.message = "This host cannot boot a VM with a writable disk yet.".into();
@@ -223,8 +223,8 @@ impl Desktop {
         let start = idle
             && self.session.is_none()
             && matches!(self.host.status, Status::Available { .. } | Status::NativeReady);
-        let manage = idle && self.session.is_none() && PERSISTENT_HOST;
-        let connect = selected && background && self.session.is_none();
+        let manage = idle && self.session.is_none() && MANAGED_DISK_HOST;
+        let connect = PERSISTENT_HOST && selected && background && self.session.is_none();
         ToolbarState {
             available,
             idle,
@@ -235,7 +235,7 @@ impl Desktop {
             start,
             manage,
             connect,
-            snapshots: machine.is_some_and(snapshots_supported),
+            snapshots: PERSISTENT_HOST && machine.is_some_and(snapshots_supported),
         }
     }
 
@@ -296,7 +296,7 @@ impl Desktop {
         } else if background {
             ("Reconnect", Connect, connect)
         } else {
-            state.boot_action(PERSISTENT_HOST).unwrap_or(("Start from ISO", Start, false))
+            state.boot_action(MANAGED_DISK_HOST).unwrap_or(("Start from ISO", Start, false))
         };
         let pick = std::cell::Cell::new(None);
         let show_window_menu = {
@@ -466,7 +466,7 @@ impl Desktop {
             let state = self.toolbar_state(!self.busy());
             let choice = ui
                 .horizontal_wrapped(|ui| {
-                    let boot = if let Some((label, command, enabled)) = state.boot_action(PERSISTENT_HOST) {
+                    let boot = if let Some((label, command, enabled)) = state.boot_action(MANAGED_DISK_HOST) {
                         Button::new(label)
                             .icon(IconId::new("play_filled"))
                             .variant(Variant::PRIMARY)
@@ -479,7 +479,7 @@ impl Desktop {
                     } else {
                         None
                     };
-                    let disk = if PERSISTENT_HOST && state.disk && state.media {
+                    let disk = if MANAGED_DISK_HOST && state.disk && state.media {
                         Button::new("Start from disk")
                             .icon(IconId::new("drive"))
                             .variant(Variant::SECONDARY)
@@ -538,14 +538,14 @@ impl Desktop {
                         Some(_) => ("Optical drive", "Empty"),
                         None => ("Selected ISO", file.as_str()),
                     };
-                    group(ui, "Storage", "drive", &[("Virtual disk", &format!("{} GiB QCOW2", cfg.disk_gib)), optical]);
-                    if running.is_some_and(|r| !r.session.has_network()) {
+                    group(ui, "Storage", "drive", &[("Virtual disk", &format!("{} GiB", cfg.disk_gib)), optical]);
+                    if PERSISTENT_HOST && running.is_some_and(|r| !r.session.has_network()) {
                         group(ui, "Network", "network", &[("This session", "Offline   ·   Rules inactive")]);
                     } else {
                         group(ui, "Network", "network", &[("Disk boot", &network)]);
                     }
                 } else {
-                    let disk = if PERSISTENT_HOST {
+                    let disk = if MANAGED_DISK_HOST {
                         ("Planned disk", format!("{} GiB (not allocated)", cfg.disk_gib))
                     } else {
                         ("Virtual disk", "Not attached in live preview".to_owned())
@@ -576,13 +576,13 @@ impl Desktop {
                         });
                     }
                     ui.add_space(10.);
-                    if attached && running.is_none_or(|r| r.session.persistent()) {
+                    if attached && (APPLE_MANAGED_HOST || running.is_none_or(|r| r.session.persistent())) {
                         if let Some(sample) = &sample {
                             activity::show(ui, sample);
                         } else {
                             section(ui, "Persistent storage");
                             if running.is_none() {
-                                if !PERSISTENT_HOST {
+                                if !MANAGED_DISK_HOST {
                                     caption(ui, "This host cannot boot a VM with a writable disk yet.");
                                 } else if has_iso {
                                     caption(ui, "Boot installer uses the attached ISO and writable disk.");
@@ -618,12 +618,18 @@ impl Desktop {
                     }
                 });
             } else {
-                caption(ui, "The native console opens separately. Close it to end the session.");
+                if APPLE_MANAGED_HOST && attached {
+                    caption(ui, "The native console opens separately. Shut down the guest from its window.");
+                } else {
+                    caption(ui, "The native console opens separately. Close it to end the session.");
+                }
             }
             return;
         }
         if background {
-            if self.session.is_none() {
+            if !PERSISTENT_HOST {
+                caption(ui, "This machine is running in a separate native console.");
+            } else if self.session.is_none() {
                 if action(ui, "Reconnect", "monitor", Variant::PRIMARY) {
                     self.execute(Command::Connect);
                 }
@@ -643,7 +649,7 @@ impl Desktop {
                 if let Some(state) = self.manager.install_state(id) {
                     caption(ui, &state);
                 }
-                if !PERSISTENT_HOST {
+                if !MANAGED_DISK_HOST {
                     caption(ui, "This host cannot boot a VM with a writable disk yet.");
                 } else if has_iso {
                     caption(ui, "Boot installer uses the attached ISO and writable disk.");
@@ -652,8 +658,10 @@ impl Desktop {
                 caption(ui, "Live boot has no writable disk or network. Changes are discarded.");
             }
         }
-        if PERSISTENT_HOST && self.session.is_none() {
-            let pending = !attached && self.manager.disk_dir(id).is_ok_and(|dir| dir.join("spec.json").is_file());
+        if MANAGED_DISK_HOST && self.session.is_none() {
+            let pending = PERSISTENT_HOST
+                && !attached
+                && self.manager.disk_dir(id).is_ok_and(|dir| dir.join("spec.json").is_file());
             if pending {
                 caption(
                     ui,
@@ -674,11 +682,11 @@ impl Desktop {
                 if snapshots && action(ui, "Snapshots", "camera", Variant::SECONDARY) {
                     self.execute(Command::Snapshots);
                 }
-                if attached && action(ui, "Clone…", "cube", Variant::SECONDARY) {
+                if PERSISTENT_HOST && attached && action(ui, "Clone…", "cube", Variant::SECONDARY) {
                     self.execute(Command::Clone);
                 }
             });
-            if attached && !snapshots {
+            if PERSISTENT_HOST && attached && !snapshots {
                 caption(ui, "Disk snapshots currently require BIOS firmware.");
             }
         }
