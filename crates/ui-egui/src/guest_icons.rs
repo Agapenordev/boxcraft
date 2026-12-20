@@ -1,10 +1,11 @@
 //! Local guest badges. Names are metadata, never filenames or URLs to load artwork from.
 use craft_behavior::IconId;
 use craft_ui::contract::{MemoKey, MemoProps, Show as _};
-use craft_ui::display::Icon;
+use craft_ui::display::{Icon, Picture, PictureSize};
+use craft_ui::list::ThumbAspect;
 use craft_ui::primitives::{Glyph as PaintGlyph, IconSpec, svg_tree};
 use craft_ui::style::UiTokens;
-use egui::{Color32, Painter, Rect, TextureHandle, TextureOptions, Ui, pos2};
+use egui::{Color32, Painter, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Logo {
@@ -145,6 +146,19 @@ fn spec((mark, (r, g, b)): (Mark, Color), name: &str) -> IconSpec<'static> {
 
 pub(super) fn show(ui: &mut Ui, distro: &str, name: &str) {
     Icon::new(spec(catalog_badge(distro, name), name)).show(ui);
+}
+
+/// Paint the selected artwork or fallback in a square beside a multi-line catalog row.
+#[allow(dead_code, reason = "used by the installer-card layout follow-up")]
+pub(super) fn show_sized(ui: &mut Ui, distro: &str, name: &str, side: f32) {
+    let icon = spec(catalog_badge(distro, name), name);
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+    let mut slot =
+        ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
+    slot.set_clip_rect(ui.clip_rect().intersect(rect));
+    Picture::painter("", ThumbAspect::SQUARE, |cx, bounds| cx.with_draw(|draw| draw.icon(bounds, &icon)))
+        .extent(PictureSize::Fit)
+        .show(&mut slot);
 }
 
 fn catalog_badge(distro: &str, name: &str) -> (Mark, Color) {
