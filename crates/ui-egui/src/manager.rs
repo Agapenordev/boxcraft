@@ -25,6 +25,54 @@ enum Command {
     Console,
 }
 
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(target_os = "macos", derive(craft_ui::contract::MemoProps))]
+struct ToolbarState {
+    available: bool,
+    idle: bool,
+    background: bool,
+    disk: bool,
+    media: bool,
+    console: bool,
+    start: bool,
+    manage: bool,
+    snapshots: bool,
+    connect: bool,
+}
+
+impl ToolbarState {
+    fn machine_items(self) -> [(&'static str, &'static str, Command, bool); 13] {
+        use Command::*;
+        let Self { available, idle, disk, media, console, start, manage, snapshots, connect, .. } = self;
+        [
+            ("boxcraft.new", "New…", New, available),
+            ("boxcraft.settings", "Settings…", Settings, idle),
+            ("boxcraft.media", "Choose ISO…", Media, idle),
+            ("boxcraft.eject", "Clear ISO", Eject, idle && media),
+            ("boxcraft.start-live", "Start live ISO", Start, start && media),
+            ("boxcraft.start-disk", "Start from disk", StartDisk, start && disk && PERSISTENT_HOST),
+            (
+                "boxcraft.install",
+                if disk {
+                    "Boot installer…"
+                } else if media {
+                    "Install OS…"
+                } else {
+                    "Create disk…"
+                },
+                Install,
+                manage && (!disk || media),
+            ),
+            ("boxcraft.snapshots", "Snapshots…", Snapshots, manage && snapshots),
+            ("boxcraft.clone", "Clone…", Clone, manage && disk),
+            ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
+            ("boxcraft.connect", "Reconnect", Connect, connect),
+            ("boxcraft.console", "Show console", Console, console),
+            ("boxcraft.remove", "Remove…", Remove, idle),
+        ]
+    }
+}
+
 impl Desktop {
     fn execute(&mut self, cmd: Command) {
         let selected = self.selection;
@@ -122,9 +170,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
-        use Command::*;
-        let available = !self.busy();
+    fn toolbar_state(&self, available: bool) -> ToolbarState {
         let selected = available && self.selection.is_some() && self.preview.is_none() && !self.about;
         let active = self.session.as_ref().is_some_and(|r| Some(r.id) == self.selection);
         let machine = self.selection.and_then(|id| self.manager.get(id).ok());
@@ -132,12 +178,30 @@ impl Desktop {
         let disk = machine.is_some_and(|m| m.disk.is_some());
         let idle = selected && !active && !background;
         let media = self.selection.is_some_and(|id| self.media.contains_key(&id));
-        let console = self.session.as_ref().is_some_and(|r| r.session.console().is_some());
+        let console = available && self.session.as_ref().is_some_and(|r| r.session.console().is_some());
         let start = idle
             && self.session.is_none()
             && matches!(self.host.status, Status::Available { .. } | Status::NativeReady);
         let manage = idle && self.session.is_none() && PERSISTENT_HOST;
         let connect = selected && background && self.session.is_none();
+        ToolbarState {
+            available,
+            idle,
+            background,
+            disk,
+            media,
+            console,
+            start,
+            manage,
+            connect,
+            snapshots: machine.is_some_and(snapshots_supported),
+        }
+    }
+
+    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
+        use Command::*;
+        let state = self.toolbar_state(!self.busy());
+        let ToolbarState { available, idle, background, disk, media, console, start, connect, .. } = state;
         let (primary_label, primary_action, primary_enabled) = if console {
             ("Show console", Console, true)
         } else if background {
@@ -148,53 +212,44 @@ impl Desktop {
             ("Start live ISO", Start, start && media)
         };
         let pick = std::cell::Cell::new(None);
-        let item = |ui: &mut Ui, label: &'static str, cmd: Command, enabled: bool| {
-            if MenuItem::new(label).enabled(enabled).show(ui).ran {
-                pick.set(Some(cmd))
+        let show_window_menu = {
+            #[cfg(target_os = "macos")]
+            {
+                self.native_menu.is_none()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                true
             }
         };
-        ui.horizontal(|ui| {
-            ui.add_space(8.);
-            MenuBar::new(
-                "Main menu",
-                vec![
-                    MenuTitle::new("&File", |ui| {
-                        item(ui, "Download ISO…", Download, available);
-                        item(ui, "Inspect appliance…", Inspect, available);
-                        item(ui, "Reload library", Reload, available);
-                    }),
-                    MenuTitle::new("&Machine", |ui| {
-                        item(ui, "New…", New, available);
-                        item(ui, "Settings…", Settings, idle);
-                        item(ui, "Choose ISO…", Media, idle);
-                        item(ui, "Clear ISO", Eject, idle && media);
-                        item(ui, "Start live ISO", Start, start && media);
-                        item(ui, "Start from disk", StartDisk, start && disk && PERSISTENT_HOST);
-                        item(
-                            ui,
-                            if disk {
-                                "Boot installer…"
-                            } else if media {
-                                "Install OS…"
-                            } else {
-                                "Create disk…"
-                            },
-                            Install,
-                            manage && (!disk || media),
-                        );
-                        item(ui, "Snapshots…", Snapshots, manage && machine.is_some_and(snapshots_supported));
-                        item(ui, "Clone…", Clone, manage && disk);
-                        item(ui, "Port forwarding…", Forwarding, idle && PERSISTENT_HOST);
-                        item(ui, "Reconnect", Connect, connect);
-                        item(ui, "Show console", Console, console);
-                        item(ui, "Remove…", Remove, idle);
-                    }),
-                    MenuTitle::new("&Help", |ui| item(ui, "About and keyboard shortcuts", About, available)),
-                ],
-            )
-            .show(ui);
-        });
-        ui.separator();
+        if show_window_menu {
+            let item = |ui: &mut Ui, label: &'static str, cmd: Command, enabled: bool| {
+                if MenuItem::new(label).enabled(enabled).show(ui).ran {
+                    pick.set(Some(cmd))
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(8.);
+                MenuBar::new(
+                    "Main menu",
+                    vec![
+                        MenuTitle::new("&File", |ui| {
+                            item(ui, "Download ISO…", Download, available);
+                            item(ui, "Inspect appliance…", Inspect, available);
+                            item(ui, "Reload library", Reload, available);
+                        }),
+                        MenuTitle::new("&Machine", |ui| {
+                            for (_, label, command, enabled) in state.machine_items() {
+                                item(ui, label, command, enabled);
+                            }
+                        }),
+                        MenuTitle::new("&Help", |ui| item(ui, "About and keyboard shortcuts", About, available)),
+                    ],
+                )
+                .show(ui);
+            });
+            ui.separator();
+        }
         ui.horizontal_wrapped(|ui| {
             let width = ui.available_width();
             ui.add_space(7.);
@@ -542,7 +597,7 @@ impl Desktop {
 #[cfg(target_os = "macos")]
 impl Desktop {
     pub(super) fn install_native_menu(ctx: &Context) -> Option<craft_menu::NativeMenu> {
-        craft_menu::mac::install(ctx, &native_layout(true, false).bar)
+        craft_menu::mac::install(ctx, &native_layout(ToolbarState { available: true, ..Default::default() }).bar)
     }
 
     pub(super) fn poll_native_menu(&mut self, ctx: &Context) {
@@ -550,12 +605,12 @@ impl Desktop {
 
         let in_console = self.session.as_ref().is_some_and(|r| r.visible);
         let blocked = self.busy() || self.dialogs.is_open() || self.dialogs.queued() != 0 || in_console;
-        let can_show_console = !blocked && self.session.as_ref().is_some_and(|r| r.session.console().is_some());
+        let state = self.toolbar_state(!blocked);
         let Some(menu) = &mut self.native_menu else { return };
         menu.set_gate(craft_menu::Gate::default().modal(blocked));
         menu.poll(ctx);
         let clicks = menu.take_clicks(ctx);
-        let _ = menu.sync_with(&(blocked, can_show_console), || native_layout(!blocked, can_show_console));
+        let _ = menu.sync_with(&state, || native_layout(state));
 
         // At most one app command per pass: opening a dialog or setup must not allow a
         // second queued click to run against the previous state.
@@ -565,8 +620,10 @@ impl Desktop {
             "boxcraft.inspect" if !blocked => Some(Inspect),
             "boxcraft.reload" if !blocked => Some(Reload),
             "boxcraft.about" | "boxcraft.help" if !blocked => Some(About),
-            "boxcraft.console" if can_show_console => Some(Console),
-            _ => None,
+            id => state
+                .machine_items()
+                .into_iter()
+                .find_map(|(action, _, command, enabled)| (action == id && enabled).then_some(command)),
         }) {
             self.execute(command);
         }
@@ -574,9 +631,9 @@ impl Desktop {
 }
 
 #[cfg(target_os = "macos")]
-fn native_layout(available: bool, console: bool) -> craft_menu::Layout {
+fn native_layout(state: ToolbarState) -> craft_menu::Layout {
     use craft_menu::{Item, ItemRole, LayoutOptions, Menu, MenuBar, MenuRole, Node, mac_layout};
-    let item = |id, title| Item::new(id, title).enabled(available).into();
+    let item = |id, title| Item::new(id, title).enabled(state.available).into();
     let bar = MenuBar::new(vec![
         Menu::new("BoxCraft", vec![Item::new("boxcraft.about", "About BoxCraft").role(ItemRole::About).into()])
             .role(MenuRole::App),
@@ -591,8 +648,15 @@ fn native_layout(available: bool, console: bool) -> craft_menu::Layout {
             ],
         )
         .role(MenuRole::File),
-        Menu::new("View", vec![Item::new("boxcraft.console", "Show Console").enabled(console).into()])
-            .role(MenuRole::View),
+        Menu::new(
+            "Machine",
+            state
+                .machine_items()
+                .into_iter()
+                .filter(|(id, _, _, _)| *id != "boxcraft.new")
+                .map(|(id, label, _, enabled)| Item::new(id, label).enabled(enabled).into())
+                .collect(),
+        ),
         Menu::new("Help", vec![item("boxcraft.help", "Keyboard Shortcuts")]).role(MenuRole::Help),
     ]);
     mac_layout(&bar, &LayoutOptions::new("BoxCraft"))
@@ -621,7 +685,7 @@ fn group(ui: &mut Ui, name: &'static str, icon: &'static str, items: &[(&str, &s
 fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
     use craft_menu::{Builtin, MenuRole};
 
-    let idle = native_layout(true, false);
+    let idle = native_layout(ToolbarState { available: true, ..Default::default() });
     let app = idle.bar.menus.first().expect("app menu");
     assert_eq!(app.title, "BoxCraft");
     assert_eq!(app.role, MenuRole::App);
@@ -632,8 +696,16 @@ fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
     assert!(items.iter().any(|item| item.command.id == "boxcraft.download" && item.enabled));
     assert!(items.iter().any(|item| item.command.id == "boxcraft.console" && !item.enabled));
 
-    let blocked = native_layout(false, false);
+    assert!(idle.bar.menus.iter().any(|menu| menu.title == "Machine"));
+    let started =
+        native_layout(ToolbarState { available: true, idle: true, media: true, start: true, ..Default::default() });
+    for command in ["boxcraft.settings", "boxcraft.media", "boxcraft.eject", "boxcraft.remove", "boxcraft.start-live"] {
+        assert!(started.bar.items().iter().any(|item| item.command.id == command && item.enabled), "{command}");
+        assert!(items.iter().any(|item| item.command.id == command && !item.enabled), "{command}");
+    }
+
+    let blocked = native_layout(ToolbarState::default());
     assert!(blocked.bar.items().iter().any(|item| item.command.id == "boxcraft.download" && !item.enabled));
-    let available = native_layout(true, true);
+    let available = native_layout(ToolbarState { available: true, console: true, ..Default::default() });
     assert!(available.bar.items().iter().any(|item| item.command.id == "boxcraft.console" && item.enabled));
 }
