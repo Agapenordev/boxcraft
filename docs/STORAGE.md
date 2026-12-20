@@ -122,3 +122,12 @@ Choose the source VM's architecture and firmware; an imported machine gets the s
 `--trust-source` is required because BoxCraft does not authenticate manifests or signatures during import. Do not import untrusted appliances. VMDK, QCOW2-container appliances, links, external URLs, multi-VM appliances and hardware/network import are not supported in this workflow. Desktop inspection is read-only. macOS and Windows builds cannot import managed disks yet.
 
 To run the synthetic, no-boot smoke on Linux with qemu-img installed, build the CLI and run `python3 scripts/smoke-appliance.py target/debug/boxcraft-cli`.
+
+
+## Remove a machine
+
+**Remove definition only** leaves all disk files where they were. On Linux x86-64, a stopped machine with a BoxCraft-managed disk also offers **Remove and trash disk…**. Confirm the next step to move its disk, internal snapshots, EFI variables, and BoxCraft session files together. Attached or downloaded ISOs outside the managed disk directory are never moved.
+
+BoxCraft keeps the complete disk directory as a private sibling ending in `.trash`. This is not the operating system's Trash: the files remain recoverable and the move does not immediately free space. Inspect the reported path before manually discarding the folder. If moving the disk fails after the definition is removed, BoxCraft reports where the files were kept.
+
+The CLI uses the same checks: `boxcraft-cli remove ID` removes the definition only; `boxcraft-cli remove ID --trash-disk --confirm` requests both steps. Running or uncertain sessions, links, unknown files and pre-existing Trash paths are refused.

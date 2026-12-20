@@ -85,6 +85,63 @@ fn disk_roundtrip_snapshot_and_exclusive_access() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+#[ignore = "requires qemu-img"]
+fn managed_disk_trash_preserves_owned_data_and_refuses_collisions() {
+    use boxcraft_engine::{DiskRemoval, SnapshotAction};
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("lab.json");
+    let mut mgr = Manager::open(Some(library.clone())).unwrap();
+    let existing = mgr.create(Definition { name: "Keep disk".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    mgr.allocate_disk(existing).unwrap();
+    let keep_dir = mgr.disk_dir(existing).unwrap();
+    mgr.remove(existing).unwrap();
+    assert!(keep_dir.join("disk.qcow2").is_file());
+
+    let id = mgr.create(Definition { name: "Move disk".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    mgr.allocate_disk(id).unwrap();
+    mgr.snapshot(id, "Baseline", SnapshotAction::Create).unwrap();
+    let dir = mgr.disk_dir(id).unwrap();
+    let trash = dir.with_extension("trash");
+    let source = fs::read(dir.join("disk.qcow2")).unwrap();
+    let before = fs::read(&library).unwrap();
+    let iso = tmp.path().join("untouched.iso");
+    fs::write(&iso, b"external media").unwrap();
+
+    let own = Manager::open(Some(library.clone())).unwrap();
+    let consumer = own.lease(id).unwrap();
+    assert!(mgr.remove_with_disk(id).is_err());
+    drop(consumer);
+    fs::write(dir.join("qemu.pid"), b"9999999").unwrap();
+    assert!(mgr.remove_with_disk(id).is_err());
+    fs::remove_file(dir.join("qemu.pid")).unwrap();
+    symlink(&iso, dir.join("install.log")).unwrap();
+    assert!(mgr.remove_with_disk(id).is_err());
+    fs::remove_file(dir.join("install.log")).unwrap();
+
+    fs::create_dir(&trash).unwrap();
+    fs::write(trash.join("untouched"), b"existing trash").unwrap();
+    assert!(mgr.remove_with_disk(id).is_err());
+    assert_eq!(fs::read(trash.join("untouched")).unwrap(), b"existing trash");
+    assert_eq!(fs::read(&library).unwrap(), before);
+    assert_eq!(fs::read(dir.join("disk.qcow2")).unwrap(), source);
+    fs::remove_file(trash.join("untouched")).unwrap();
+    fs::remove_dir(&trash).unwrap();
+
+    let result = mgr.remove_with_disk(id).unwrap();
+    assert!(matches!(result, DiskRemoval::MovedToTrash { path } if path == trash));
+    assert!(mgr.get(id).is_err());
+    mgr.reload().unwrap();
+    assert!(mgr.get(id).is_err());
+    assert!(!dir.exists());
+    assert_eq!(fs::read(trash.join("disk.qcow2")).unwrap(), source);
+    assert!(keep_dir.join("disk.qcow2").is_file());
+    assert_eq!(fs::read(&iso).unwrap(), b"external media");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn allocation_rejects_redirected_machine_directories() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();

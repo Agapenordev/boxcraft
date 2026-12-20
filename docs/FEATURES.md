@@ -21,7 +21,7 @@ The [desktop reference audit](REFERENCE-AUDIT.md) separates hands-on observation
 | HOST07 | V W2 26a | 64-bit builds, interactive and unattended install, component choice, repair, upgrade, rollback and uninstall. Preserve user VMs after removal. | M2 | Planned |
 | HOST08 | V W2 W10 | Signed update and guest-tools channels, proxies, offline packages, release notes and privacy choices. An offline startup still succeeds. | M3 | Planned |
 | HOST09 | V W2 | Local help, web links, keyboard help, locales, accessibility and high DPI. Complete setup with keyboard and screen reader. | M2 | Planned |
-| LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. Reject a second stale writer and preserve the original file. In an empty library, start with New machine or Download ISO. | M0 | Working |
+| LIB01 | V W2 W3 W11 | Create, list, edit and forget local definitions with stable UUIDs. On Linux x86-64, separately confirm moving a stopped managed disk to BoxCraft Trash. Reject a second stale writer and preserve the original file. In an empty library, start with New machine or Download ISO. | M0 | Working |
 | LIB02 | V W2 W4 | Search names and guest labels, select and view details. Sorting, favorites, recents and inventory scanning remain. | M1 | Partial |
 | LIB03 | V W2 W4 26a | Groups, nested folders, folder notes, metadata, creation and last-start times. Move a VM between groups without moving its disk. | M2 | Planned |
 | LIB04 | V W2 W4 | The manager previews one attached console and shows background disk guests. Detach and reconnect to the selected guest. Add tabs, detachable windows, reordered thumbnails, shortcuts and batch operations. | M2 | Partial |
