@@ -16,6 +16,8 @@ mod raw;
 mod remote;
 mod remote_display;
 mod shares;
+mod updates;
+pub use updates::{UPDATE_APP, finish_update};
 #[cfg(test)]
 mod shots;
 mod viewer;
@@ -109,6 +111,8 @@ pub struct Desktop {
     devices: Option<Vec<Device>>,
     selected_devices: Passthrough,
     about: bool,
+    /// Help → Check for Updates… and its dialogs.
+    updates: updates::Updates,
     /// Shown in place of About: the scope, the gathered bundle and its preview or the error.
     support: Option<(Option<MachineId>, Option<boxcraft_engine::SupportBundle>, String)>,
     /// Shown in place of About: the bundled third-party software and the licence text being read.
@@ -190,6 +194,7 @@ impl Desktop {
             devices: None,
             selected_devices: Passthrough::default(),
             about: false,
+            updates: Default::default(),
             support: None,
             notices: None,
             page: None,
@@ -912,6 +917,15 @@ impl ShellApp for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        self.draw(ui);
+        // Over every page, the console included. Nothing installs while a guest runs here or a job works.
+        let idle = self.session.is_none() && !self.busy();
+        self.updates.show(ui, idle);
+    }
+}
+
+impl Desktop {
+    fn draw(&mut self, ui: &mut Ui) {
         if self.remote.is_open() {
             egui::CentralPanel::default().show(ui, |ui| self.remote.show(ui));
             return;
