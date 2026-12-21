@@ -1703,7 +1703,12 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
     // Secure Boot turns on SMM and write protection of the variables flash, and only when asked for.
     fs::write(dir.join("code.fd"), [0; 64]).unwrap();
     let efi = (dir.join("code.fd"), dir.join("vars.fd"));
-    let uefi = Definition { firmware: boxcraft_model::Firmware::Uefi, ..Default::default() };
+    // Named, because the native architecture of a Mac is Arm64, which has no Q35.
+    let uefi = Definition {
+        architecture: Architecture::X86_64,
+        firmware: boxcraft_model::Firmware::Uefi,
+        ..Default::default()
+    };
     let secure = Definition { secure_boot: boxcraft_model::SecureBoot::Capable, ..uefi.clone() };
     let on = args(&Boot { efi: Some(&efi), ..boot(&secure, None) });
     assert!(on.contains("-machine q35,smm=on "), "{on}");
