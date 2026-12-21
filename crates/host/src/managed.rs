@@ -35,6 +35,8 @@ pub struct Setup<'a> {
     pub seed: Option<&'a Path>,
     /// The recipe downloads packages. Attach NAT with no port forwards for this install only.
     pub online: bool,
+    /// Attach the machine's TPM during setup, for an installer that checks for one.
+    pub tpm: bool,
 }
 pub struct Boot<'a> {
     pub id: MachineId,
@@ -268,6 +270,39 @@ impl Instance {
         let mut data = Vec::new();
         log.take(65536).read_to_end(&mut data).is_ok()
             && data.split(|b| *b == b'\n').any(|line| line.trim_ascii() == b"BOXCRAFT_INSTALLED")
+    }
+    /// A UEFI Windows disc waits about five seconds for a key and then gives up, and the firmware
+    /// goes on to the empty disk. The firmware names each boot attempt on the serial port, so wait
+    /// for the disc's and press Enter then. Only the first start gets the key: after Setup's
+    /// restarts the prompt must run out so the disk boots.
+    pub fn press_key_for_disc(&self) -> Result<(), String> {
+        let log = self.dir.join("install.log");
+        let started = std::time::Instant::now();
+        let attempt = |data: &[u8]| {
+            data.split(|b| *b == b'\n').any(|line| {
+                let line = String::from_utf8_lossy(line);
+                line.contains("BdsDxe: starting") && (line.contains("DVD") || line.contains("CD"))
+            })
+        };
+        loop {
+            let mut data = Vec::new();
+            if regular(&log).is_ok()
+                && File::open(&log).is_ok_and(|file| file.take(65536).read_to_end(&mut data).is_ok())
+                && attempt(&data)
+            {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(90) || !self.running() {
+                return Err("The UEFI firmware did not report starting the installer disc, so its \"Press any key to boot from CD or DVD\" prompt was not answered.".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // The prompt is up within a second. Later presses reach the Windows loader, which ignores them.
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_secs(1));
+            self.send_key("enter".parse()?)?;
+        }
+        Ok(())
     }
     fn name(&self) -> String {
         format!("BoxCraft-{}", self.token)
@@ -952,6 +987,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     if cfg.tpm && !guided {
         crate::tpm_available()?;
     }
+    crate::secure_boot_available(cfg.secure_boot)?;
     super::live::nested_allowed(cfg)?;
     // Off Linux, `qemu_disk` has checked the accelerator, and sound has no checked backend yet.
     if !cfg!(target_os = "linux") {
@@ -1190,10 +1226,12 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-accel",
         accel,
         "-machine",
-        match (arm, ide) {
-            (true, _) => "virt",
-            (false, true) => "pc",
-            (false, false) => "q35",
+        match (arm, ide, cfg.secure_boot.is_off()) {
+            (true, ..) => "virt",
+            (false, true, _) => "pc",
+            (false, false, true) => "q35",
+            // A Secure Boot build keeps its variables behind system management mode.
+            (false, false, false) => "q35,smm=on",
         },
         "-cpu",
         &cpu,
@@ -1278,6 +1316,11 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         cmd.args(crate::tablet(legacy));
     }
     if let Some((code, vars)) = plan.efi {
+        if !cfg.secure_boot.is_off() {
+            // With this the guest can write the variables flash only from system management mode,
+            // which is the firmware. QEMU's firmware descriptor format asks for it with requires-smm.
+            cmd.args(["-global", "driver=cfi.pflash01,property=secure,value=on"]);
+        }
         cmd.arg("-drive").arg(crate::pflash(0, code, "readonly=on")?);
         // The private variables file is always raw. A guest can write it, so its format is never probed.
         cmd.arg("-drive").arg(format!(
@@ -1540,7 +1583,7 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
     let disc = Some(Path::new("/nonexistent.iso"));
     assert!(two_monitors(&Boot { optical: disc, ..boot(&two, None) }));
     assert!(!two_monitors(&Boot { optical: disc, installer: true, ..boot(&two, None) }));
-    let setup = Setup { kernel: None, initrd: None, restarts: true, append: "", seed: None, online: false };
+    let setup = Setup { kernel: None, initrd: None, restarts: true, append: "", seed: None, online: false, tpm: false };
     assert!(!two_monitors(&boot(&two, Some(setup))));
     let vga = Definition { display: boxcraft_model::DisplayAdapter::Vga, ..two.clone() };
     assert!(!two_monitors(&boot(&vga, None)));
@@ -1580,9 +1623,10 @@ const TPM: [&str; 6] = [
     "tpm-tis,tpmdev=tpm0",
 ];
 
-/// Guided setup runs without the TPM, like shares and the clipboard. The first disk boot adds it.
+/// Guided setup runs without the TPM, like shares and the clipboard, unless its installer checks for
+/// one. The first disk boot adds it.
 fn wants_tpm(plan: &Boot<'_>) -> bool {
-    plan.config.tpm && plan.setup.is_none()
+    plan.config.tpm && plan.setup.as_ref().is_none_or(|setup| setup.tpm)
 }
 
 #[cfg(windows)]
@@ -1646,13 +1690,31 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
         floppy: None,
         setup,
     };
-    let setup = Setup { kernel: None, initrd: None, restarts: true, append: "", seed: None, online: false };
+    let setup = Setup { kernel: None, initrd: None, restarts: true, append: "", seed: None, online: false, tpm: false };
     let args = |plan: &Boot<'_>| preview(plan).unwrap().join(" ");
     let with = args(&boot(&cfg, None));
     assert!(with.contains(&TPM.join(" ")), "{with}");
     assert!(!with.contains("tcp"), "{with}");
     assert!(!args(&boot(&plain, None)).contains("tpm"));
     assert!(wants_tpm(&boot(&cfg, None)) && !wants_tpm(&boot(&cfg, Some(setup))));
+    // An installer that checks for a TPM gets the machine's during setup.
+    let checks = Setup { kernel: None, initrd: None, restarts: true, append: "", seed: None, online: false, tpm: true };
+    assert!(wants_tpm(&boot(&cfg, Some(checks))));
+    // Secure Boot turns on SMM and write protection of the variables flash, and only when asked for.
+    fs::write(dir.join("code.fd"), [0; 64]).unwrap();
+    let efi = (dir.join("code.fd"), dir.join("vars.fd"));
+    // Named, because the native architecture of a Mac is Arm64, which has no Q35.
+    let uefi = Definition {
+        architecture: Architecture::X86_64,
+        firmware: boxcraft_model::Firmware::Uefi,
+        ..Default::default()
+    };
+    let secure = Definition { secure_boot: boxcraft_model::SecureBoot::Capable, ..uefi.clone() };
+    let on = args(&Boot { efi: Some(&efi), ..boot(&secure, None) });
+    assert!(on.contains("-machine q35,smm=on "), "{on}");
+    assert!(on.contains("-global driver=cfi.pflash01,property=secure,value=on -drive if=pflash,unit=0"), "{on}");
+    let off = args(&Boot { efi: Some(&efi), ..boot(&uefi, None) });
+    assert!(off.contains("-machine q35 ") && !off.contains("smm") && !off.contains("secure"), "{off}");
     // An encrypted disk names a secret read from standard input. The passphrase is never an argument.
     let keyed = args(&Boot { key: Some("synthetic-passphrase"), ..boot(&plain, None) });
     assert!(keyed.contains("-object secret,id=disk-key,file=/dev/stdin"), "{keyed}");
@@ -2108,7 +2170,15 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
         serde_json::from_value(json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":true,"optical":true}))
             .unwrap();
     let args = |kernel: Option<&Path>, restarts: bool| {
-        let setup = Setup { kernel, initrd: kernel, restarts, append: "quiet ---", seed: Some(&seed), online: false };
+        let setup = Setup {
+            kernel,
+            initrd: kernel,
+            restarts,
+            append: "quiet ---",
+            seed: Some(&seed),
+            online: false,
+            tpm: false,
+        };
         let plan = Boot {
             id: run.id,
             config: &config,
@@ -2250,6 +2320,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             append: "---",
             seed: None,
             online,
+            tpm: false,
         });
         let network = wants_network(&cfg, setup.as_ref());
         let run = Instance {

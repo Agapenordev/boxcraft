@@ -432,6 +432,10 @@ enum Command {
         id: MachineId,
         #[arg(long)]
         name: Option<String>,
+        /// Confirm that a --secure-boot change on a machine with a disk replaces its UEFI variables file, which
+        /// loses the boot entries, boot order and keys saved in it.
+        #[arg(long)]
+        replace_variables: bool,
         #[command(flatten)]
         options: Options,
     },
@@ -536,6 +540,11 @@ struct Options {
     /// true or false. Give a disk guest on a Linux host a TPM 2.0 device. Needs swtpm on PATH. Snapshots and exports are refused while it is on.
     #[arg(long)]
     tpm: Option<bool>,
+    /// off, capable or enforcing. Secure Boot firmware for a UEFI disk guest on a Linux host. capable enrolls no keys
+    /// and checks no signatures. enforcing starts from the host's variables file with keys enrolled. To change it on
+    /// a machine with a disk, use edit with --replace-variables.
+    #[arg(long)]
+    secure_boot: Option<boxcraft_engine::SecureBoot>,
     /// true or false. Give a Linux disk guest a playback-only sound card through PulseAudio or PipeWire. No microphone.
     #[arg(long)]
     sound: Option<bool>,
@@ -609,6 +618,7 @@ impl Options {
             },
             auto_snapshots: current.auto_snapshots,
             tpm: self.tpm.unwrap_or(current.tpm),
+            secure_boot: self.secure_boot.unwrap_or(current.secure_boot),
             notes: self.notes.unwrap_or(current.notes),
             group: self.group.unwrap_or(current.group),
             favorite: self.favorite.unwrap_or(current.favorite),
@@ -823,7 +833,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                     accept_license,
                     unverified_media,
                 };
-                eprintln!("{}", windows::NOTICE);
+                let uefi = manager.get(id)?.config.firmware == boxcraft_engine::Firmware::Uefi;
+                eprintln!("{}", windows::notice(uefi));
                 let _session = manager.install_windows(id, &iso, &answers)?;
                 return Ok(Some(
                     json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":"Windows 11, unverified media"}),
@@ -1114,10 +1125,19 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let id = manager.create(options.apply(defaults, Some(name)))?;
             json!(manager.get(id)?)
         }
-        Command::Edit { id, name, options } => {
+        Command::Edit { id, name, replace_variables, options } => {
             let mut manager = open()?;
-            let config = manager.get(id)?.config.clone();
-            manager.update(id, options.apply(config, name))?;
+            let current = manager.get(id)?.clone();
+            // A disk's variables file belongs to its firmware build, so that change is its own step.
+            let secure_boot = options.secure_boot.filter(|_| current.disk.is_some());
+            let mut config = options.apply(current.config.clone(), name);
+            if secure_boot.is_some() {
+                config.secure_boot = current.config.secure_boot;
+            }
+            manager.update(id, config)?;
+            if let Some(mode) = secure_boot {
+                manager.set_secure_boot(id, mode, replace_variables)?;
+            }
             json!(manager.get(id)?)
         }
         Command::Config { id, qemu: true, .. } => {

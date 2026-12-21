@@ -256,6 +256,7 @@ fn boot(config: &Definition, iso: &Path, devices: &Passthrough, embedded: bool) 
 }
 fn checked(config: &Definition, iso: &Path, devices: &Passthrough) -> Result<(std::path::PathBuf, Firmware), String> {
     config.validate().map_err(|e| e.to_string())?;
+    crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
     let iso = iso.canonicalize().map_err(|e| format!("Cannot locate ISO ({e})"))?;
     if !iso.is_file() || !iso.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iso")) {
@@ -364,6 +365,7 @@ pub fn boot_hyperv_disk(
 ) -> Result<LiveSession, String> {
     use std::process::Stdio;
     config.validate().map_err(|e| e.to_string())?;
+    crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
     let local = |path: &Path| {
         let path = path.to_str().ok_or("Expected a Unicode image path")?;
@@ -477,6 +479,7 @@ pub fn boot_apple_disk(
     use boxcraft_model::Network;
     use std::process::Stdio;
     config.validate().map_err(|e| e.to_string())?;
+    crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
     let nat = match config.network {
         Network::Disconnected => false,
@@ -580,7 +583,7 @@ fn prepare(
     let mut cmd = command(config, iso.to_str().ok_or("Expected a UTF-8 image path")?);
     if firmware == Firmware::Uefi {
         // Immutable code plus a temporary QEMU overlay over the variables template.
-        let pair = boxcraft_model::firmware::pick()?;
+        let pair = boxcraft_model::firmware::pick(boxcraft_model::SecureBoot::Off)?;
         for (unit, file, mode) in [(0, &pair.code, "readonly=on"), (1, &pair.vars, "snapshot=on")] {
             cmd.arg("-drive").arg(crate::pflash(unit, file, mode)?);
         }

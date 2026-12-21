@@ -546,11 +546,23 @@ impl Desktop {
         let mut grow = None;
         let id = if let Some(id) = editor.id {
             // An attached disk fixes the saved capacity. Save the rest, then grow it off the frame loop.
-            let current = self.manager.get(id).map_err(|err| err.to_string())?.config.disk_gib;
+            let saved = &self.manager.get(id).map_err(|err| err.to_string())?.config;
+            let (current, secure) = (saved.disk_gib, saved.secure_boot);
             if editor.fixed_disk && config.disk_gib != current {
                 grow = Some(std::mem::replace(&mut config.disk_gib, current));
             }
+            // An attached disk's variables file belongs to its firmware build. Changing that is its own step.
+            let mut secure_boot = None;
+            if editor.fixed_disk && config.secure_boot != secure {
+                if !editor.replace_variables {
+                    return Err("Tick \"Replace this machine's UEFI variables file\" under Secure Boot to change it, or set Secure Boot back.".into());
+                }
+                secure_boot = Some(std::mem::replace(&mut config.secure_boot, secure));
+            }
             self.manager.update(id, config).map_err(|err| err.to_string())?;
+            if let Some(mode) = secure_boot {
+                self.manager.set_secure_boot(id, mode, true)?;
+            }
             id
         } else {
             self.manager.create(config).map_err(|err| err.to_string())?

@@ -35,6 +35,8 @@ pub fn keep_native_disks() {
     NATIVE_DISKS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// What a user confirms before a machine with a disk changes its Secure Boot setting.
+pub const SECURE_BOOT_CHANGE: &str = "Changing Secure Boot gives this machine a new UEFI variables file, because the one it has was made for the other firmware build. The boot entries, boot order and keys saved in it are lost. A guest that starts through the fallback loader on its disk still boots. The old file stays in the machine folder until the next successful start and comes back if you change the setting back before then.";
 /// An import makes a QCOW2 disk, so QEMU must be able to run this machine from a disk here with the
 /// firmware the source was set up for.
 fn qemu_import(config: &super::Definition) -> Result<(), String> {
@@ -362,6 +364,39 @@ impl Manager {
         }
         #[cfg(not(qemu_host))]
         Err(format!("Resizing a managed disk to {} GiB requires a QEMU disk", disk.gib))
+    }
+
+    /// Change the Secure Boot setting. A machine with a disk gets the matching firmware build and a new
+    /// variables file, which `confirmed` must allow: see [`SECURE_BOOT_CHANGE`].
+    pub fn set_secure_boot(
+        &mut self,
+        id: MachineId,
+        mode: boxcraft_model::SecureBoot,
+        confirmed: bool,
+    ) -> Result<(), String> {
+        let mut next = self.library.clone();
+        let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::Missing(id).to_string())?;
+        machine.config.secure_boot = mode;
+        machine.config.validate().map_err(|e| e.to_string())?;
+        if machine.disk.is_none() {
+            let config = machine.config.clone();
+            return self.update(id, config).map_err(|e| e.to_string());
+        }
+        if self.machine_state(id)? != "off" {
+            return Err("Shut down the machine before changing Secure Boot".into());
+        }
+        // An interrupted change left the disk ahead of the definition. Finishing it replaces nothing.
+        if self.lease(id)?.secure_boot != mode && !confirmed {
+            return Err(format!("{SECURE_BOOT_CHANGE} Confirm to continue."));
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            storage::set_secure_boot(&self.path, &self.library, &next, id).map_err(|e| e.to_string())?;
+            self.library = next;
+            Ok(())
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        Err("Changing Secure Boot on a machine with a disk requires a Linux x86-64 host".into())
     }
 
     pub fn allocate_disk(&mut self, id: MachineId) -> Result<Disk, String> {

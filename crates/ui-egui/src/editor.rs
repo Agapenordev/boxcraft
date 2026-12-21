@@ -1,7 +1,8 @@
 use super::{action, caption, heading};
 use boxcraft_engine::{
     Architecture, Clipboard, Clock, CpuModel, DataDisk, Definition, DiskController, DisplayAdapter, Firmware,
-    MachineId, Network, NetworkCard, Processor, Serial, SetupPlan, Status, agent_by_default, live_compatibility,
+    MachineId, Network, NetworkCard, Processor, SecureBoot, Serial, SetupPlan, Status, agent_by_default,
+    live_compatibility,
 };
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
@@ -80,6 +81,13 @@ pub struct Editor {
     tpm: bool,
     /// Why this host cannot run a TPM, read once when the settings open.
     tpm_missing: Option<String>,
+    secure_boot: SecureBoot,
+    /// The saved setting. A machine with a disk needs a new variables file to leave it.
+    secure_boot_saved: SecureBoot,
+    /// The user agreed to that new variables file.
+    pub replace_variables: bool,
+    /// Why this host has no firmware for Supported and for Enforcing, read once when the settings open.
+    secure_boot_missing: [Option<String>; 2],
     sockets: String,
     processor: Processor,
     serial: Serial,
@@ -158,6 +166,11 @@ impl Editor {
             clipboard: config.clipboard,
             tpm: config.tpm,
             tpm_missing: boxcraft_engine::tpm_available().err(),
+            secure_boot: config.secure_boot,
+            secure_boot_saved: config.secure_boot,
+            replace_variables: false,
+            secure_boot_missing: [SecureBoot::Capable, SecureBoot::Enforcing]
+                .map(|mode| boxcraft_engine::secure_boot_available(mode).err()),
             sockets: config.processor.sockets.to_string(),
             processor: config.processor,
             serial: config.serial,
@@ -203,6 +216,13 @@ impl Editor {
         if self.firmware == old.firmware {
             self.firmware = next.firmware;
         }
+        // Only Windows 11 media suggests these two, and only when this host has both.
+        if self.secure_boot == old.secure_boot {
+            self.secure_boot = next.secure_boot;
+        }
+        if self.tpm == old.tpm {
+            self.tpm = next.tpm;
+        }
         self.expanded = next.name.is_empty()
             || self.architecture != next.architecture
             || self.firmware != next.firmware
@@ -241,6 +261,7 @@ impl Editor {
             clipboard: self.clipboard,
             auto_snapshots: self.auto_snapshots,
             tpm: self.tpm,
+            secure_boot: self.secure_boot,
             processor: Processor {
                 sockets: self.sockets.trim().parse().map_err(|_| "Enter a whole socket count")?,
                 ..self.processor
@@ -575,6 +596,12 @@ impl Editor {
                         caption(ui, reason);
                     }
                 }
+                // Only a QEMU disk boot on Linux configures it. Other hosts refuse to start a machine that has it on.
+                if super::PERSISTENT_HOST {
+                    ui.add_space(14.);
+                    super::section(ui, "Secure Boot");
+                    self.secure_boot(ui);
+                }
                 // Only a QEMU disk boot has the port.
                 if super::PERSISTENT_HOST {
                     ui.add_space(14.);
@@ -760,6 +787,38 @@ impl Editor {
                 self.guest_overridden |= picked.edit.response.changed() || picked.edit.submitted;
             });
         });
+    }
+
+    fn secure_boot(&mut self, ui: &mut Ui) {
+        if self.firmware != Firmware::Uefi
+            || self.architecture == Architecture::X86
+            || self.disk_controller == DiskController::Ide
+        {
+            caption(ui, "Secure Boot needs UEFI firmware on a 64-bit machine with the SATA disk controller.");
+            return;
+        }
+        choices(ui, "Secure Boot", &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
+        let (about, missing) = match self.secure_boot {
+            SecureBoot::Off => ("Off by default. The firmware has no Secure Boot.", None),
+            SecureBoot::Capable => (
+                "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
+                self.secure_boot_missing[0].as_ref(),
+            ),
+            SecureBoot::Enforcing => (
+                "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
+                self.secure_boot_missing[1].as_ref(),
+            ),
+        };
+        caption(ui, about);
+        if let Some(reason) = missing {
+            caption(ui, reason);
+        }
+        if self.fixed_disk && self.secure_boot != self.secure_boot_saved {
+            caption(ui, boxcraft_engine::SECURE_BOOT_CHANGE);
+            Checkbox::new(Bind::bound(&mut self.replace_variables))
+                .label("Replace this machine's UEFI variables file")
+                .show(ui);
+        }
     }
 
     fn hardware(&mut self, ui: &mut Ui) {

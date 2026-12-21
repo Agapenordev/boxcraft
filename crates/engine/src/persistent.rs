@@ -441,6 +441,9 @@ mod qemu {
             }
             let machine = self.get(id).map_err(|e| e.to_string())?;
             let config = &machine.config;
+            if lease.secure_boot != config.secure_boot {
+                return Err("A Secure Boot change on this machine was interrupted, so its setting and its UEFI variables file disagree. Choose the Secure Boot setting again to finish the change.".into());
+            }
             // An installer boots its disc once. Otherwise the saved disc is inserted and the disk boots.
             let installer = optical.is_some();
             let saved = if installer { None } else { self.optical(id)? };
@@ -475,6 +478,10 @@ mod qemu {
                 floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
                 setup,
             });
+            if result.is_ok() {
+                // The guest started with its new variables file. The one a Secure Boot change set aside can go.
+                lease.forget_replaced_variables();
+            }
             // QEMU has opened all files and acquired its own exclusive image locks. QEMU for Windows has no
             // such locks, so there this process keeps the lease until that QEMU, its child, has stopped.
             #[cfg(windows)]
@@ -531,10 +538,13 @@ mod qemu {
                 append: prepared.append,
                 seed: prepared.seed.as_deref(),
                 online: recipe.online.is_some(),
+                tpm: false,
             };
             self.launch(id, Some(&prepared.iso), &Passthrough::default(), Some(setup), None)
         }
-        /// Boots the installer disc on BIOS with an answer disc and lets Setup restart the guest.
+        /// Boots the installer disc with an answer disc and lets Setup restart the guest. On BIOS the
+        /// answer file skips Setup's TPM and Secure Boot checks. On UEFI the machine must have Secure
+        /// Boot firmware and a TPM, both stay attached, and Setup checks them itself.
         pub fn install_windows(
             &mut self,
             id: MachineId,
@@ -550,8 +560,9 @@ mod qemu {
                 return Err("Guided installation requires a new disk. Existing disks cannot be selected.".into());
             }
             let cfg = &machine.config;
+            let uefi = crate::compatibility(cfg)? == Firmware::Uefi;
             if cfg.architecture.resolved() != Architecture::X86_64
-                || crate::compatibility(cfg)? != Firmware::Bios
+                || (uefi && (cfg.secure_boot.is_off() || !cfg.tpm))
                 || cfg.cpus < CPUS
                 || cfg.memory_mib < MEMORY_MIB
                 || cfg.disk_gib < DISK_GIB
@@ -559,7 +570,10 @@ mod qemu {
                 return Err(guided::windows::requirements());
             }
             managed::preflight(cfg, true)?;
-            let prepared = guided::windows::prepare(iso, answers)?;
+            if uefi {
+                boxcraft_host::tpm_available()?;
+            }
+            let prepared = guided::windows::prepare(iso, answers, uefi)?;
             self.allocate_disk(id)?;
             let setup = Setup {
                 kernel: None,
@@ -568,8 +582,14 @@ mod qemu {
                 append: "",
                 seed: Some(&prepared.seed),
                 online: false,
+                tpm: uefi,
             };
-            self.launch(id, Some(iso), &Passthrough::default(), Some(setup), None)
+            let session = self.launch(id, Some(iso), &Passthrough::default(), Some(setup), None)?;
+            if uefi && let Err(error) = self.instance(id)?.press_key_for_disc() {
+                let _ = self.control(id, Control::PowerOff);
+                return Err(format!("{error} Setup was stopped and the new empty disk was kept."));
+            }
+            Ok(session)
         }
     }
 }

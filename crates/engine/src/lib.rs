@@ -31,7 +31,7 @@ pub use boxcraft_host::{
     Activity, Console, Control, Device, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host, LiveSession,
     NO_GUEST_AGENT, Notice, Passthrough, Status, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation,
     compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility,
-    nested_virtualization, open_hypervisor_setup, tpm_available, typed_keys,
+    nested_virtualization, open_hypervisor_setup, secure_boot_available, tpm_available, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
 pub use boxcraft_io::catalog;
@@ -41,8 +41,11 @@ pub use boxcraft_io::{Appliance, inspect};
 use boxcraft_model::Library;
 pub use boxcraft_model::{
     Architecture, Clipboard, Clock, CpuModel, Definition, DiskController, DisplayAdapter, Firmware, Machine, MachineId,
-    Network, NetworkCard, Processor, Serial, Sort, agent_by_default, balloon_floor_mib, utc_label,
+    Network, NetworkCard, Processor, SecureBoot, Serial, Sort, agent_by_default, balloon_floor_mib, utc_label,
 };
+pub use storage::SECURE_BOOT_CHANGE;
+
+const SECURE_BOOT_OWN_STEP: &str = "Changing Secure Boot on a machine with a disk replaces its UEFI variables file. Use the Secure Boot setting in Settings → Hardware, or edit --secure-boot with --replace-variables.";
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -111,7 +114,11 @@ impl Manager {
             keep_running_on_close: false,
             ..c.clone()
         };
-        let _lease = if labels(&self.get(id)?.config) == labels(&config) { None } else { self.edit_guard(id)? };
+        let current = self.get(id)?;
+        if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
+            return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
+        }
+        let _lease = if labels(&current.config) == labels(&config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
         machine.config = config;
         self.commit(next)

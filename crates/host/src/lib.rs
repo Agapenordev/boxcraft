@@ -296,7 +296,10 @@ pub fn qemu_disk(config: &boxcraft_model::Definition) -> Result<boxcraft_model::
     find_qemu_for(config)?;
     tools::find(tools::Tool::QemuImg).ok_or("QEMU's qemu-img was not found beside its system emulator")?;
     let uefi = || {
-        let found = firmware::pairs_for(config.architecture)?.first().map(|_| Firmware::Uefi);
+        // A Secure Boot build is not what a machine without the setting starts.
+        let plain = boxcraft_model::SecureBoot::Off;
+        let pairs = firmware::pairs_for(config.architecture)?;
+        let found = pairs.iter().find(|pair| pair.secure == plain).map(|_| Firmware::Uefi);
         // The paths in the usual message are Linux's.
         found.ok_or_else(|| match cfg!(target_os = "windows") {
             true => format!(
@@ -304,7 +307,7 @@ pub fn qemu_disk(config: &boxcraft_model::Definition) -> Result<boxcraft_model::
                 firmware::CODE_ENV,
                 firmware::VARS_ENV
             ),
-            false => firmware::missing(),
+            false => firmware::missing(plain),
         })
     };
     match (config.architecture.resolved(), config.firmware) {
@@ -351,6 +354,24 @@ pub fn tpm_available() -> Result<(), String> {
         );
     }
     boxcraft_model::tools::find(boxcraft_model::tools::Tool::Swtpm).map(drop).ok_or_else(|| NO_SWTPM.into())
+}
+
+/// Whether this host can start a disk guest with this Secure Boot setting, with the reason when it cannot.
+pub fn secure_boot_available(mode: boxcraft_model::SecureBoot) -> Result<(), String> {
+    if mode.is_off() {
+        return Ok(());
+    }
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err(NO_SECURE_BOOT.into());
+    }
+    boxcraft_model::firmware::pick(mode).map(drop)
+}
+
+const NO_SECURE_BOOT: &str = "BoxCraft provides Secure Boot for a start from disk on a Linux x86-64 host only. Turn Secure Boot off in Settings to start this machine this way.";
+
+/// Only a QEMU disk boot on Linux configures Secure Boot. Every other start refuses a machine that asks for it.
+fn no_secure_boot(config: &boxcraft_model::Definition) -> Result<(), String> {
+    if config.secure_boot.is_off() { Ok(()) } else { Err(NO_SECURE_BOOT.into()) }
 }
 
 /// Open the system tool that fixes the given unavailable reason. Nothing changes without the user.
