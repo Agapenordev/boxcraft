@@ -78,6 +78,15 @@ choices!(Firmware, Auto, Auto => "Auto", Bios => "BIOS", Uefi => "UEFI");
 choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virtio => "VirtIO");
 choices!(CpuModel, Host, Host => "Host passthrough", Baseline => "Baseline (Nehalem)");
 choices!(Serial, Off, Off => "Off", Log => "Log file", Socket => "Socket");
+// Capable: a Secure Boot firmware build with no keys enrolled, which checks no signatures.
+// Enforcing: the same with the keys the host's variables template has enrolled.
+choices!(SecureBoot, Off, Off => "Off", Capable => "Supported, not enforcing", Enforcing => "Enforcing");
+
+impl SecureBoot {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
 // What the guest's hardware clock reads at boot. UTC is what QEMU gives when nothing is asked.
 choices!(Clock, Utc, Utc => "UTC", Local => "Host local time");
 // The network card of a QEMU guest. Systems older than about 2001 have no driver for the e1000.
@@ -248,6 +257,9 @@ pub struct Definition {
     /// A TPM 2.0 device for disk guests on a Linux host. Left out while off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tpm: bool,
+    /// Secure Boot firmware for a UEFI disk guest on a Linux host. Left out while off.
+    #[serde(default, skip_serializing_if = "SecureBoot::is_off")]
+    pub secure_boot: SecureBoot,
     /// How many automatic snapshots to keep. One is taken before each start from disk. 0 is off.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub auto_snapshots: u8,
@@ -333,6 +345,7 @@ impl Default for Definition {
             clipboard: Clipboard::default(),
             auto_snapshots: 0,
             tpm: false,
+            secure_boot: SecureBoot::Off,
             processor: Processor::default(),
             serial: Serial::default(),
             sound: false,
@@ -388,6 +401,10 @@ pub enum Invalid {
     AutoSnapshots,
     #[error("Choose a network delay of 0–1000 ms")]
     NetworkDelay,
+    #[error(
+        "Secure Boot needs UEFI firmware and a 64-bit machine on the SATA disk controller. Choose UEFI, or turn Secure Boot off."
+    )]
+    SecureBoot,
     #[error("{0}")]
     Monitors(&'static str),
     #[error("A machine with this name already exists")]
@@ -454,6 +471,15 @@ impl Definition {
         }
         if let Some(remote) = &self.remote_display {
             remote.validate()?;
+        }
+        // The saved values, not the resolved ones: a library must validate the same on every host.
+        // Secure Boot firmware needs Q35, which a 64-bit machine set to IDE leaves for the legacy PC.
+        if !self.secure_boot.is_off()
+            && (self.firmware != Firmware::Uefi
+                || self.architecture == Architecture::X86
+                || self.disk_controller == DiskController::Ide)
+        {
+            return Err(Invalid::SecureBoot);
         }
         match self.monitors {
             1 => {}
@@ -652,6 +678,29 @@ mod tests {
         assert!(saved.contains("\"tpm\":true"), "{saved}");
         assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
         assert!(serde_json::from_str::<Definition>(&saved.replace("true", "\"2.0\"")).is_err());
+    }
+
+    #[test]
+    fn secure_boot_is_off_and_absent_until_chosen_and_needs_uefi_on_a_64_bit_machine() {
+        let mut config = Definition { name: "Lab".into(), firmware: Firmware::Uefi, ..Default::default() };
+        let untouched = serde_json::to_string(&config).unwrap();
+        assert!(config.secure_boot.is_off() && !untouched.contains("secure"), "{untouched}");
+        for (mode, text) in [(SecureBoot::Capable, "capable"), (SecureBoot::Enforcing, "enforcing")] {
+            config.secure_boot = mode;
+            let saved = serde_json::to_string(&config).unwrap();
+            assert!(saved.contains(&format!("\"secure_boot\":\"{text}\"")), "{saved}");
+            assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
+            config.validate().unwrap();
+            // A label never calls a guest without enrolled keys protected.
+            assert_eq!(mode.label().contains("not enforcing"), mode == SecureBoot::Capable);
+        }
+        for firmware in [Firmware::Auto, Firmware::Bios] {
+            assert!(matches!(Definition { firmware, ..config.clone() }.validate(), Err(Invalid::SecureBoot)));
+        }
+        let legacy = Definition { architecture: Architecture::X86, ..config.clone() };
+        assert!(matches!(legacy.validate(), Err(Invalid::SecureBoot)));
+        let ide = Definition { disk_controller: DiskController::Ide, ..config.clone() };
+        assert!(matches!(ide.validate(), Err(Invalid::SecureBoot)));
     }
 
     #[test]

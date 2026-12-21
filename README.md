@@ -103,8 +103,9 @@ host; the [Status](#status) table says what Windows and macOS can do.
     setup powers off, choose **Start from disk** and sign in. Guided setup needs a Linux x86-64
     host. It also installs Windows 11 from Microsoft's English (United States) x64 image, which
     BoxCraft cannot verify: the review shows the file's SHA-256 for you to compare with Microsoft's
-    value and asks you to confirm it. That install skips Windows Setup's TPM and Secure Boot
-    checks, and without a product key Windows is not activated. See
+    value and asks you to confirm it. On a UEFI machine with Secure Boot firmware and a TPM,
+    Windows Setup runs its own checks. On a BIOS machine the install skips Setup's TPM and
+    Secure Boot checks. Without a product key Windows is not activated. See
     [guided setup](docs/GUIDED-SETUP.md).
   - **Install OS → Manual install** boots the installer with a writable disk. The guest installer
     controls partitioning. Choose this for other media, including older systems.
@@ -138,7 +139,9 @@ host; the [Status](#status) table says what Windows and macOS can do.
 - **Guest integration, off until you turn it on.** On Linux a disk guest can mount host folders
   with a printed command, exchange clipboard text in the directions you allow, receive a file
   dropped on its console, play sound through the host, write its serial port to a log or a private
-  socket, and have a TPM 2.0 device. Clipboard text needs spice-vdagent in the guest and file
+  socket, and have a TPM 2.0 device. A UEFI guest can use the Secure Boot firmware your
+  distribution installs, which enforces signatures only when it comes with keys enrolled.
+  Clipboard text needs spice-vdagent in the guest and file
   transfer needs qemu-guest-agent, which BoxCraft names but does not install. On Windows the
   console can type the host clipboard's text into any guest as key presses. On Apple silicon a
   disk guest can mount the same folders over virtiofs, follow the console's size, and share the

@@ -914,6 +914,16 @@ impl Desktop {
                     if cfg.tpm {
                         system.push(("TPM", "2.0"));
                     }
+                    // Says whether signatures are checked. A firmware without keys is never shown as protection.
+                    match cfg.secure_boot {
+                        boxcraft_engine::SecureBoot::Off => {}
+                        boxcraft_engine::SecureBoot::Capable => {
+                            system.push(("Secure Boot", "Not enforcing, no keys enrolled"));
+                        }
+                        boxcraft_engine::SecureBoot::Enforcing => {
+                            system.push(("Secure Boot", "Enforcing, keys enrolled"))
+                        }
+                    }
                 }
                 group(ui, "System", "settings", &system);
                 if attached {

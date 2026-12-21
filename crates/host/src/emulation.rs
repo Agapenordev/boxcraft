@@ -43,7 +43,9 @@ pub fn live_compatibility(config: &Definition) -> Result<Firmware, String> {
     find_qemu()?;
     match (config.architecture.resolved(), config.firmware) {
         (_, Firmware::Auto | Firmware::Bios) => Ok(Firmware::Bios),
-        (Architecture::X86_64, Firmware::Uefi) => boxcraft_model::firmware::pick().map(|_| Firmware::Uefi),
+        (Architecture::X86_64, Firmware::Uefi) => {
+            boxcraft_model::firmware::pick(boxcraft_model::SecureBoot::Off).map(|_| Firmware::Uefi)
+        }
         _ => Err("32-bit guests currently need BIOS".into()),
     }
 }
@@ -80,6 +82,7 @@ pub(crate) fn console(config: &Definition, iso: &Path) -> Result<LiveSession, St
 /// The checked command. `headless` leaves the display to the caller's private sockets.
 pub(crate) fn prepare(config: &Definition, iso: &Path, qemu: &Path, headless: bool) -> Result<Command, String> {
     config.validate().map_err(|error| error.to_string())?;
+    crate::no_secure_boot(config)?;
     let (machine, cpu) = match (config.architecture.resolved(), config.firmware) {
         (Architecture::X86, Firmware::Auto | Firmware::Bios) => ("pc", "qemu32"),
         (Architecture::X86_64, Firmware::Auto | Firmware::Bios) => ("q35", "max"),
@@ -138,7 +141,7 @@ pub(crate) fn prepare(config: &Definition, iso: &Path, qemu: &Path, headless: bo
     // Read-only code and a temporary overlay over the variables template, as for a KVM live session.
     #[cfg(qemu_host)]
     if config.firmware == Firmware::Uefi {
-        let pair = boxcraft_model::firmware::pick()?;
+        let pair = boxcraft_model::firmware::pick(boxcraft_model::SecureBoot::Off)?;
         for (unit, file, mode) in [(0, &pair.code, "readonly=on"), (1, &pair.vars, "snapshot=on")] {
             cmd.arg("-drive").arg(crate::pflash(unit, file, mode)?);
         }
