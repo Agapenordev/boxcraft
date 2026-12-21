@@ -574,7 +574,7 @@ impl Desktop {
                             }
                         }),
                         MenuTitle::new("&Help", |ui| {
-                            item(ui, "About and keyboard shortcuts", About, available);
+                            item(ui, "About BoxCraft", About, available);
                             item(ui, "Support bundle…", Support, available);
                         }),
                     ],
