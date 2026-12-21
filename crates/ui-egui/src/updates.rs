@@ -48,11 +48,6 @@ impl Updates {
         self.open = true;
     }
 
-    /// Whether a dialog of the updater is on screen.
-    pub(super) fn is_open(&self) -> bool {
-        self.open || self.updater.prompt_open()
-    }
-
     /// Run the updater and its dialogs for this pass, after the app's own UI. An update installs,
     /// and a ready one closes the app, only while `idle`: no guest runs in this window and no job works.
     pub(super) fn show(&mut self, ui: &mut Ui, idle: bool) {
@@ -102,9 +97,9 @@ impl Updates {
 #[test]
 fn nothing_is_checked_or_shown_until_the_user_asks() {
     let mut updates = Updates::default();
-    assert!(!updates.is_open());
+    assert!(!updates.open);
     assert_eq!(*updates.updater.status(), Status::Idle);
     updates.check_now();
-    assert!(updates.is_open());
+    assert!(updates.open);
     assert_ne!(*updates.updater.status(), Status::Idle);
 }
