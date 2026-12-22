@@ -1111,14 +1111,17 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     }
     crate::secure_boot_available(cfg.secure_boot)?;
     super::live::nested_allowed(cfg)?;
-    // Off Linux, `qemu_disk` has checked the accelerator, and sound has no checked backend yet.
+    // Off Linux, `qemu_disk` has checked the accelerator. What the saved settings ask for that this host
+    // cannot give is refused here as `create` and `edit` refuse it. A manual installer start is told apart
+    // by `unavailable_here`, which has the plan.
     if !cfg!(target_os = "linux") {
-        if cfg.sound && !guided {
-            return Err(
-                "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into()
-            );
+        if guided {
+            return Ok(());
         }
-        return Ok(());
+        return match unsupported(cfg).into_iter().find(|(setting, _)| *setting != "monitors") {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        };
     }
     match Host::probe().status {
         Status::Available { max_vcpus, .. } if usize::from(cfg.cpus) <= max_vcpus => {}
@@ -1340,30 +1343,76 @@ fn accelerated(cfg: &Definition) -> (Command, &'static str, String, String) {
     engine
 }
 
+/// The saved settings a start from a QEMU disk refuses on this host, each with the member of the definition
+/// it is about and the reason. `create`, `edit` and the raw configuration refuse them with the same reason
+/// before they are saved, and every start refuses them again. Empty on Linux x86-64, where QEMU has them
+/// all. What a start finds missing on the host, such as swtpm, is not here: installing it fixes the start.
+pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
+    let mut refused = Vec::new();
+    if cfg.tpm
+        && let Err(why) = crate::tpm_offered(cfg.architecture)
+    {
+        refused.push(("tpm", why));
+    }
+    if cfg!(target_os = "linux") {
+        return refused;
+    }
+    // Sound has no checked backend off Linux yet.
+    if cfg.sound {
+        refused.push((
+            "sound",
+            "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into(),
+        ));
+    }
+    let linux_only = [
+        (cfg.monitors == 2 && super::live::display_device(cfg) == "virtio-vga", "monitors", "A second monitor"),
+        (!cfg.clipboard.is_off(), "clipboard", "Clipboard sharing"),
+        (cfg.balloon, "balloon", "The memory balloon"),
+        (cfg.remote_display.is_some(), "remote_display", "The remote display"),
+        (cfg.serial != Default::default(), "serial", "A serial port"),
+        (cfg.network == Network::Internal, "network", "The Internal network"),
+        (cfg.network_delay_ms > 0, "network_delay_ms", "A network delay"),
+    ];
+    refused.extend(
+        linux_only
+            .into_iter()
+            .filter(|(wanted, ..)| *wanted)
+            .map(|(_, setting, what)| (setting, linux_only_here(what))),
+    );
+    refused
+}
+
+fn linux_only_here(what: &str) -> String {
+    format!(
+        "{what} for a QEMU disk guest needs a Linux x86-64 host so far. Turn it off in this machine's settings to start it here."
+    )
+}
+
 /// What a QEMU disk guest has on Linux only so far. Each is refused by name instead of being left out.
 fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
     let cfg = plan.config;
+    let guided = plan.setup.is_some();
     let refused = [
         (plan.key.is_some(), "Disk encryption"),
-        (!plan.shares.is_empty() && plan.setup.is_none(), "Shared folders"),
+        (!plan.shares.is_empty() && !guided, "Shared folders"),
         (!plan.devices.is_empty(), "Device passthrough"),
         (run.floppy, "A floppy drive"),
-        (two_monitors(plan), "A second monitor"),
-        // An Arm64 guest on a Mac gets one from swtpm. `preflight` has checked that it is there.
-        (wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
-        (!run.clipboard.is_off(), "Clipboard sharing"),
-        (run.balloon, "The memory balloon"),
-        (cfg.remote_display.is_some() && plan.setup.is_none(), "The remote display"),
-        (cfg.serial != Default::default() && plan.setup.is_none(), "A serial port"),
-        (run.network && cfg.network == Network::Internal, "The Internal network"),
-        (cfg.network_delay_ms > 0, "A network delay"),
+        // Guided setup starts without most saved settings. These it keeps.
+        (guided && wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
+        (guided && run.network && cfg.network == Network::Internal, "The Internal network"),
+        (guided && cfg.network_delay_ms > 0, "A network delay"),
         // Guided setup here is Windows on the Arm board, which needs no kernel handed to QEMU.
         (plan.setup.as_ref().is_some_and(|setup| !windows_arm(cfg) || setup.kernel.is_some()), "Guided setup"),
     ];
-    match refused.iter().find(|(wanted, _)| *wanted) {
-        Some((_, what)) => Err(format!(
-            "{what} for a QEMU disk guest needs a Linux x86-64 host so far. Turn it off in this machine's settings to start it here."
-        )),
+    if let Some((_, what)) = refused.iter().find(|(wanted, _)| *wanted) {
+        return Err(linux_only_here(what));
+    }
+    if guided {
+        return Ok(());
+    }
+    // The saved settings, as `create` and `edit` check them. A manual installer start shows one monitor.
+    match unsupported(cfg).into_iter().find(|(setting, _)| *setting != "monitors" || two_monitors(plan)) {
+        Some((_, why)) => Err(why),
         None => Ok(()),
     }
 }
@@ -2854,11 +2903,16 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     assert_eq!(has(&installer, "-daemonize"), cfg!(unix));
     // What has only been checked on Linux is refused by name before QEMU starts, never left out.
     assert_eq!(unavailable_here(&plan(true), &run), Ok(()));
-    let balloon: Instance = serde_json::from_value(
-        json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":true,"balloon":true}),
-    )
-    .unwrap();
-    assert!(
-        unavailable_here(&plan(true), &balloon).unwrap_err().starts_with("The memory balloon for a QEMU disk guest")
-    );
+    let balloon = Definition { balloon: true, ..config.clone() };
+    let refused = unavailable_here(&Boot { config: &balloon, ..plan(true) }, &run).unwrap_err();
+    assert!(refused.starts_with("The memory balloon for a QEMU disk guest"), "{refused}");
+    // A start from disk refuses each saved setting with the reason `create` and `edit` give for it.
+    for config in [
+        Definition { sound: true, ..config.clone() },
+        Definition { serial: boxcraft_model::Serial::Log, ..config.clone() },
+    ] {
+        let saved = unsupported(&config).into_iter().next().map(|(_, why)| why);
+        assert_eq!(saved.is_some(), cfg!(not(target_os = "linux")));
+        assert_eq!(unavailable_here(&Boot { config: &config, ..plan(false) }, &run).err(), saved);
+    }
 }

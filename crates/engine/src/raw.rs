@@ -189,6 +189,9 @@ impl Manager {
         *slot = edited.clone();
         next.validate()
             .map_err(|invalid| Refusal { setting: setting_of(&invalid, &edited), message: invalid.to_string() })?;
+        if let Some((setting, why)) = self.unstartable(Some(id), Some(&current.config), &edited.config) {
+            return Err(fixed(&format!("config.{setting}"), &why));
+        }
         Ok(edited)
     }
 

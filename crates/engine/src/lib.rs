@@ -21,6 +21,7 @@ mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
 mod shares;
+mod startable;
 mod storage;
 mod support;
 pub mod third_party;
@@ -39,7 +40,7 @@ pub use boxcraft_host::{
     Activity, Console, Control, Device, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host, LiveSession,
     NO_GUEST_AGENT, Notice, Passthrough, Status, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation,
     compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility,
-    nested_virtualization, open_hypervisor_setup, secure_boot_available, tpm_available, typed_keys,
+    nested_virtualization, open_hypervisor_setup, secure_boot_available, swtpm, tpm_available, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
 pub use boxcraft_host::{PointerButton, PointerStep};
@@ -64,6 +65,9 @@ pub enum Error {
     Missing(MachineId),
     #[error("{0}")]
     ManagedDisk(String),
+    /// A setting this computer cannot give a guest, which the definition's own limits allow.
+    #[error("{0}")]
+    Host(String),
 }
 
 pub struct Manager {
@@ -96,6 +100,9 @@ impl Manager {
     }
 
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
+        if let Some((_, why)) = self.unstartable(None, None, &config) {
+            return Err(Error::Host(why));
+        }
         let id = MachineId::new_v4();
         let mut next = self.library.clone();
         next.machines.push(Machine {
@@ -126,6 +133,9 @@ impl Manager {
         let current = self.get(id)?;
         if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
             return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
+        }
+        if let Some((_, why)) = self.unstartable(Some(id), Some(&current.config), &config) {
+            return Err(Error::Host(why));
         }
         let _lease = if labels(&current.config) == labels(&config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
