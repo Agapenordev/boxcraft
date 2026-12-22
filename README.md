@@ -75,10 +75,11 @@ lab between hosts.
 
 - **Familiar.** A library on the left, hardware settings grouped by kind, and the guest console
   with its controls in the same window. Double-click a machine to start it or open its console,
-  and right-click it for everything else. The manager's keys are the ones VirtualBox users know,
+  and right-click it for everything else. **Start in background** starts a disk machine without
+  opening its console, on Linux and on an Apple silicon Mac. The manager's keys are the ones VirtualBox users know,
   with Ctrl, or Command on a Mac: N new machine, S settings, I inspect an appliance to import,
-  O clone, L troubleshooting log, R remove, and for a guest in the background P pause or resume
-  and T reset. **File → Disks and media…** lists every disk and disc the library keeps or points
+  O clone, L troubleshooting log, R remove, B start in the background, and for a guest in the
+  background P pause or resume and T reset. **File → Disks and media…** lists every disk and disc the library keeps or points
   at, with its size, the machine that uses it and what can be deleted, and is where Trash is
   emptied ([storage guide](docs/STORAGE.md#see-every-disk-and-disc)). A control that is off says
   why when you point at it. BoxCraft is an independent
@@ -147,9 +148,9 @@ host; the [Status](#status) table says what Windows and macOS can do.
   client view and control a running disk guest. It is weakly protected, so read
   [its limits](docs/CONSOLE.md#remote-display) first.
 - **Managed disks** keep changes between boots. On Linux x86-64, BoxCraft uses sparse QCOW2,
-  supports BIOS snapshots, with memory when the guest is running, and full clones, can grow a disk,
-  add data disks and encrypt the system disk with LUKS, and can take an opt-in automatic snapshot
-  before each start. On Windows a
+  supports BIOS snapshots shown as a tree, with memory when the guest is running, and full clones,
+  can grow a disk, add data disks and encrypt the system disk with LUKS, and can take an opt-in
+  automatic snapshot before each start. On Windows a
   machine has one VHDX, and snapshots and clones are full copies of a powered-off disk. On Apple
   silicon a machine has a private sparse disk, without snapshots or clones. See
   [storage and networking](docs/STORAGE.md).
@@ -317,7 +318,7 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 - a Windows 11 installation that passes Setup's own TPM and Secure Boot checks, on any host
   (guided setup on Linux skips them, and on a Mac it skips the Secure Boot check);
 - releases, installers, signed updates and guest tools of BoxCraft's own;
-- suspend to disk, linked clones and snapshot trees;
+- suspend to disk and linked clones;
 - bridged networking, multiple network adapters and a network editor;
 - more than two displays, 3D acceleration and seamless windows.
 

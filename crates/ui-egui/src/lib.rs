@@ -40,8 +40,10 @@ use craft_theme::variant::Tone;
 use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair, TypeRole, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft_ui::display::{Badge, Icon, Shade, Text};
+use craft_ui::display::{Badge, Elide, Icon, Shade, Text};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::notices::Notice;
+use craft_ui::runtime::access::Politeness;
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::sections::Section;
 use craft_ui::shell::{SuiteFollow, app::ShellApp};
@@ -129,6 +131,8 @@ pub struct Desktop {
     appearance: SuiteFollow,
     selection: Option<MachineId>,
     editor: Option<Editor>,
+    /// What the editor's footer asked for this frame, handled with the page's own events.
+    editor_action: Option<editor::Event>,
     filter: String,
     /// List order for this window. Not saved.
     sort: Sort,
@@ -142,6 +146,8 @@ pub struct Desktop {
     /// Samples the selected background guest. Reset it whenever the selection changes.
     meter: activity::Meter,
     message: String,
+    /// The status line as it was last read out, so a new one is announced once.
+    announced: String,
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
     preview: Option<appliance::Preview>,
@@ -233,6 +239,7 @@ impl Desktop {
             appearance,
             selection,
             editor: None,
+            editor_action: None,
             filter: String::new(),
             sort: Sort::default(),
             confirm_remove: false,
@@ -241,6 +248,7 @@ impl Desktop {
             remove_when_off: None,
             meter: Default::default(),
             message: String::new(),
+            announced: String::new(),
             media: HashMap::new(),
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
             session: None,
@@ -358,7 +366,8 @@ impl Desktop {
         ui.horizontal(|ui| {
             Text::new("Machines").role(TypeRole::Title).show(ui);
             Badge::count(self.manager.machines().len() as u32).show(ui);
-            let button = Button::new("Sort").popup(PopupKind::Menu).variant(Variant::GHOST).show(ui);
+            let button =
+                Button::new("Sort").icon(IconId::new("sort")).popup(PopupKind::Menu).variant(Variant::GHOST).show(ui);
             Menu::new("Sort machines").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for &order in Sort::ALL {
                     if MenuItem::new(order.label()).radio_mark(self.sort == order).show(ui).ran {
@@ -462,7 +471,7 @@ impl Desktop {
         }
     }
 
-    fn host_info(&mut self, ui: &mut Ui) {
+    fn host_info(&mut self, ui: &mut Ui, short: bool) {
         section(ui, "This computer");
         let platform = match self.host.os {
             "windows" => "Windows",
@@ -470,6 +479,18 @@ impl Desktop {
             "linux" => "Linux",
             os => os,
         };
+        let ready = matches!(self.host.status, Status::Available { .. } | Status::NativeReady);
+        if short && ready && self.host.fallback.is_none() {
+            ui.horizontal(|ui| {
+                Icon::new(IconId::new("check").into()).tone(Tone::Good).show(ui);
+                let qemu =
+                    self.host.qemu.as_ref().map(|qemu| format!("  ·  {}", qemu.status_line())).unwrap_or_default();
+                // The whole line stays the accessible name when it is cut short.
+                Text::new(format!("Ready  ·  {platform}  ·  {}{qemu}", self.host.arch)).elide(Elide::End).show(ui);
+            });
+            self.remote_button(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             crate::guest_icons::show(ui, platform, platform);
             Text::new(format!("{platform}  ·  {}", self.host.arch)).show(ui);
@@ -549,7 +570,23 @@ impl Desktop {
                 self.message = error;
             }
         }
-        if Button::new("Remote Host…")
+        self.remote_button(ui);
+    }
+
+    /// Whether the body shows the machine editor rather than another page, in the order `body` decides.
+    fn editor_page(&self) -> bool {
+        self.page.is_none()
+            && self.job.is_none()
+            && self.files.is_none()
+            && self.catalog.is_none()
+            && !self.about
+            && self.existing.is_none()
+            && self.preview.is_none()
+            && self.editor.is_some()
+    }
+
+    fn remote_button(&mut self, ui: &mut Ui) {
+        if Button::new("Remote host…")
             .variant(Variant::SECONDARY)
             .enabled(!self.busy() && !self.confirm_remove && !self.dialogs.is_open() && self.dialogs.queued() == 0)
             .show(ui)
@@ -787,7 +824,7 @@ impl Desktop {
         if bundle.is_some() {
             ui.label(egui::RichText::new(text).monospace());
         } else {
-            Text::new(text.clone()).show(ui);
+            problem(ui, text);
         }
         if back {
             self.about = false;
@@ -849,7 +886,7 @@ impl Desktop {
             caption(ui, &engines);
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
-                if action(ui, "Back", "arrow_left_fixed", Variant::SECONDARY) {
+                if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
                     self.about = false;
                 }
                 if action(ui, "Keyboard shortcuts", "keyboard", Variant::SECONDARY) {
@@ -868,9 +905,7 @@ impl Desktop {
                 self.preview = None;
             }
         } else if let Some(editor) = &mut self.editor {
-            let event = ui
-                .push_id(editor.id, |ui| editor.show(ui, &self.host.status, !BACKGROUND_HOST && self.session.is_some()))
-                .inner;
+            let event = ui.push_id(editor.id, |ui| editor.show(ui)).inner.or(self.editor_action.take());
             match event {
                 Some(Event::Catalog) => self.catalog = Some(Default::default()),
                 Some(Event::ChooseIso) => self.choose_iso(None),
@@ -1046,7 +1081,11 @@ impl Desktop {
                         }
                         "Installer finished. Choose Start from disk to check the guest login.".into()
                     } else {
-                        "Installation stopped before completion. The disk has been kept.".into()
+                        // The engine's account of it, which says when completion cannot be reported at all,
+                        // as for Windows on Arm, instead of claiming that setup stopped early.
+                        self.manager
+                            .install_state(active.id)
+                            .unwrap_or_else(|| "Installation stopped before completion. The disk has been kept.".into())
                     }
                 } else if self.manager.is_suspended(active.id) {
                     drives::SUSPENDED.into()
@@ -1109,6 +1148,13 @@ impl Desktop {
         toolbar_frame.inner_margin.top = 5;
         toolbar_frame.inner_margin.bottom = 5;
         Panel::top("toolbar").resizable(false).frame(toolbar_frame).show(ui, |ui| self.toolbar(ui));
+        // A new status line is read out: it appears away from the keyboard focus.
+        if self.message != self.announced {
+            self.announced.clone_from(&self.message);
+            if !self.message.is_empty() {
+                craft_ui::runtime::access::announce(ui.ctx(), self.message.clone(), Politeness::Polite);
+            }
+        }
         if !self.message.is_empty() {
             Panel::bottom("status").resizable(false).show(ui, |ui| {
                 ui.add_space(4.);
@@ -1117,12 +1163,26 @@ impl Desktop {
             });
         }
         Panel::left("sidebar").exact_size(260.).resizable(false).show(ui, |ui| {
+            // In a short window the machine list keeps the height: a host with nothing to fix takes one line.
+            let short = ui.available_height() < SHORT_SIDEBAR;
             Panel::bottom("host").resizable(false).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(12).show(ui, |ui| self.host_info(ui));
+                egui::Frame::NONE.inner_margin(12).show(ui, |ui| self.host_info(ui, short));
             });
             egui::Frame::NONE.inner_margin(12).show(ui, |ui| self.library(ui));
         });
         egui::CentralPanel::default().show(ui, |ui| {
+            // The settings page's buttons stay in view however short the window is.
+            if self.editor_page()
+                && let Some(editor) = &mut self.editor
+            {
+                let session_open = !BACKGROUND_HOST && self.session.is_some();
+                let status = &self.host.status;
+                Panel::bottom("editor actions").resizable(false).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| {
+                        self.editor_action = ui.push_id(editor.id, |ui| editor.actions(ui, status, session_open)).inner;
+                    });
+                });
+            }
             ScrollArea::vertical().show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(18).show(ui, |ui| self.body(ui));
             });
@@ -1131,8 +1191,16 @@ impl Desktop {
     }
 }
 
+/// Below this height the sidebar's host panel shrinks to one line, when the host has nothing to fix.
+const SHORT_SIDEBAR: f32 = 600.;
+
 fn caption(ui: &mut Ui, value: &str) {
     Text::new(value.to_owned()).shade(Shade::Muted).show(ui);
+}
+
+/// Something that went wrong, said on the page: the theme's failure mark beside the words, read out as an alert.
+fn problem(ui: &mut Ui, message: &str) {
+    Notice::new(Tone::Bad, message.to_owned()).announce(Politeness::Assertive).show(ui);
 }
 
 fn section(ui: &mut Ui, value: &'static str) {

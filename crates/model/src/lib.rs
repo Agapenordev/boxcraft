@@ -211,6 +211,23 @@ impl Architecture {
             _ => None,
         }
     }
+
+    /// Why a machine of this architecture cannot have UEFI firmware, when it cannot. No disk profile
+    /// starts 32-bit x86 with UEFI, so such a machine could never get a disk.
+    pub fn no_uefi(self) -> Option<&'static str> {
+        (self == Self::X86).then_some(
+            "32-bit x86 guests start with BIOS firmware here, not UEFI. Choose BIOS or Auto firmware, or x86-64.",
+        )
+    }
+
+    /// Why this architecture cannot have this firmware, when it cannot.
+    pub fn firmware_refusal(self, firmware: Firmware) -> Option<&'static str> {
+        match firmware {
+            Firmware::Bios => self.no_bios(),
+            Firmware::Uefi => self.no_uefi(),
+            Firmware::Auto => None,
+        }
+    }
 }
 
 /// Opt-in text clipboard sharing with the embedded console, one choice per direction.
@@ -518,10 +535,7 @@ impl Definition {
     /// is created or edited and not when a library is read, so a library saved before this rule, or on a
     /// computer where Native is x86-64, still opens.
     pub fn check_firmware(&self) -> Result<(), Invalid> {
-        match self.architecture.no_bios() {
-            Some(why) if self.firmware == Firmware::Bios => Err(Invalid::Firmware(why)),
-            _ => Ok(()),
-        }
+        self.architecture.firmware_refusal(self.firmware).map_or(Ok(()), |why| Err(Invalid::Firmware(why)))
     }
 }
 

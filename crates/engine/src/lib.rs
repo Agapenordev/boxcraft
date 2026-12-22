@@ -26,6 +26,8 @@ mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
 mod shares;
+mod snaptree;
+pub use snaptree::{CurrentState, SnapshotNode, SnapshotRow, SnapshotTree, snapshot_listing};
 mod storage;
 mod support;
 pub mod third_party;

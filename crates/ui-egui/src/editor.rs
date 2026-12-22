@@ -467,15 +467,22 @@ impl Editor {
         })
     }
 
-    pub fn show(&mut self, ui: &mut Ui, status: &Status, session_open: bool) -> Option<Event> {
+    /// The page's fields. Its buttons are in [`Self::actions`], which the window keeps in view.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Event> {
         let mut event = None;
-        let new = self.id.is_none();
-        if new {
+        if self.id.is_none() {
             self.setup(ui, &mut event);
         } else {
             self.settings(ui, &mut event);
         }
-        ui.add_space(18.);
+        event
+    }
+
+    /// What can be done with the page: create, start or save, and cancel, with why starting is off.
+    /// Drawn in a footer that does not scroll, so the buttons stay in view in a short window.
+    pub fn actions(&mut self, ui: &mut Ui, status: &Status, session_open: bool) -> Option<Event> {
+        let mut event = None;
+        let new = self.id.is_none();
         let boot = self.boot_offer(status, session_open);
         if new {
             caption(
@@ -1162,10 +1169,14 @@ impl Editor {
             caption(ui, "Architecture and firmware are fixed for the attached virtual disk.");
         } else {
             choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
-            // Arm64 has no BIOS. The choice is off and says so, and stays shown so the form does not jump.
-            let no_bios = self.architecture.no_bios();
+            // Arm64 has no BIOS and 32-bit x86 no UEFI. Such a choice is off and says so, and stays shown so
+            // the form does not jump. One that the new architecture rules out is not left selected.
+            let architecture = self.architecture;
+            if architecture.firmware_refusal(self.firmware).is_some() {
+                self.firmware = Firmware::Auto;
+            }
             choices_where(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label, |firmware| {
-                no_bios.filter(|_| firmware == Firmware::Bios)
+                architecture.firmware_refusal(firmware)
             });
         }
         field(ui, "Virtual CPUs", &mut self.cpus, "Count");

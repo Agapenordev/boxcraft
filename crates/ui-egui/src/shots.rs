@@ -49,6 +49,12 @@ fn find(fixture: &craft_ui::testing::Fixture, label: &str, enabled: bool) -> Opt
     named.first().map(|(_, target)| *target).or_else(|| fixture.by_label(label).filter(|_| !enabled))
 }
 
+/// Whether a pointer step at this target reaches the app. One outside the window lands nowhere, so the
+/// walk logs it instead of carrying on as if the app had ignored the click.
+fn on_screen(fixture: &craft_ui::testing::Fixture, target: &craft_ui::testing::Target) -> bool {
+    fixture.ctx().content_rect().contains(target.center())
+}
+
 #[test]
 #[ignore = "writes screenshots: set BOXCRAFT_SHOTS, BOXCRAFT_SHOTS_LIBRARY and BOXCRAFT_SHOTS_SCRIPT"]
 fn walk_the_desktop_offscreen() {
@@ -91,6 +97,7 @@ fn walk_the_desktop_offscreen() {
                 std::fs::write(out.join(format!("{rest}.txt")), names.join("\n")).expect("labels");
             }
             "click" | "rclick" => match find(&fixture, rest, false) {
+                Some(target) if !on_screen(&fixture, &target) => log += &format!("OFF SCREEN {rest}\n"),
                 Some(target) if step == "click" => {
                     fixture.click(&target);
                     fixture.settle();
@@ -105,6 +112,7 @@ fn walk_the_desktop_offscreen() {
                 None => log += &format!("NOT FOUND {rest}\n"),
             },
             "double" => match fixture.by_label(rest) {
+                Some(target) if !on_screen(&fixture, &target) => log += &format!("OFF SCREEN {rest}\n"),
                 Some(target) => {
                     let pos = target.center();
                     // Apart from any click before it, so the two count as one double click.
