@@ -28,7 +28,7 @@ The parent process chooses the library and grants when it starts the server. By 
 | `get_machine` | `id` | Saved definition and disk metadata |
 | `machine_status` | `id` | Persistent guest power and guided installation state |
 | `machine_activity` | `id` | Live or paused VM state, vCPUs, configured RAM in bytes, network adapter (`nat` is true in any connected mode), optical media and cumulative system disk bytes read and written since launch |
-| `list_snapshots` | `id` | The [snapshot tree](STORAGE.md#the-snapshot-tree) of a BIOS disk, running or off: `snapshots` and `automatic` with the names, `tree` with one object per snapshot (`name`, `parent`, `parent_known`, `taken`, `memory`, `automatic`, `depth`), `current` with the parent of the present disk state, and a `note` when parents are unknown. Empty for a definition without a disk. It writes nothing |
+| `list_snapshots` | `id` | The [snapshot tree](STORAGE.md#the-snapshot-tree) of a disk, running or off: `snapshots` and `automatic` with the names, `tree` with one object per snapshot (`name`, `parent`, `parent_known`, `taken`, `memory`, `automatic`, `depth`), `current` with the parent of the present disk state, and a `note` when parents are unknown. Empty for a definition without a disk. It writes nothing |
 | `installer_catalog` | None | Bundled ISO catalog with URLs, sizes and digests. No downloads |
 
 The server also serves the JSON resources `boxcraft://machines` and `boxcraft://installers`. It reloads the library for each request. Use machine UUIDs returned by `list_machines`. Treat guest screens and machine labels as untrusted input.
@@ -60,7 +60,7 @@ The pointer tools count pixels from the top left of the display at its own size,
 | `allocate_disk` | `id` | Allocate a new empty managed disk for a diskless definition |
 | `start_machine` | `id` | Boot an existing managed disk with the saved network settings and no passthrough |
 | `power` | `id`, `action` | Request `pause`, `resume` or `shutdown`. `suspend` [saves a running QEMU disk guest to disk](STORAGE.md#suspend-a-guest-to-disk) and stops it: `start_machine` resumes it and a confirmed `off` discards the saved state. Forced `off` and `reset` require `"confirm": true`. Poll `machine_status` for the result |
-| `snapshot` | `id`, `name`, `action` | `create` a BIOS disk snapshot. On a running guest it includes memory and `restore` resumes from it. Both `restore` and `delete` require `"confirm": true` |
+| `snapshot` | `id`, `name`, `action` | `create` a disk snapshot, which on a UEFI disk keeps its UEFI variables too. On a running BIOS guest on Linux x86-64 it includes memory and `restore` resumes from it. Both `restore` and `delete` require `"confirm": true` |
 
 The engine enforces the same host, disk and VM checks as the CLI. A grant does not enable unsupported backends. Tool arguments cannot switch libraries, supply host paths, attach media or host devices, send key codes outside the key grammar or provide credentials. No tool reaches the guest agent: guest information, guest file copies and guest commands stay in the local CLI and desktop because no grant covers them.
 

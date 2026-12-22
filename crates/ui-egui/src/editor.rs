@@ -1067,8 +1067,6 @@ impl Editor {
             "This computer cannot take snapshots. The saved number is kept for one that can."
         } else if !self.fixed_disk {
             "Snapshots need a disk. Create one from the machine overview."
-        } else if super::PERSISTENT_HOST {
-            "Snapshots are not available for this machine right now. On Linux they need a disk with BIOS firmware."
         } else {
             "Snapshots are not available for this machine right now."
         };
