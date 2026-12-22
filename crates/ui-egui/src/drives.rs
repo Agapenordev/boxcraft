@@ -24,6 +24,7 @@ pub(super) enum Page {
     Serial(Result<String, String>),
     Raw(crate::raw::Raw),
     RemoteDisplay(crate::remote_display::Page),
+    Export(crate::export::Form),
 }
 
 pub(super) enum Request {
@@ -66,6 +67,8 @@ pub(super) enum Request {
         old: Option<Zeroizing<String>>,
         new: Option<Zeroizing<String>>,
     },
+    /// Write an appliance or a standalone disk at the chosen destination.
+    Export(crate::export::Target),
 }
 
 enum Outcome {
@@ -80,6 +83,8 @@ enum Outcome {
     Cloned(MachineId),
     Console(LiveSession),
     Snapshots(Vec<String>),
+    /// What was written and where.
+    Exported(String),
 }
 
 type ResultOfJob = Result<Outcome, String>;
@@ -112,6 +117,7 @@ impl Job {
             Request::Resize(_) => "Resizing the virtual disk. Large disks may take a few minutes.",
             Request::AddDataDisk(_) => "Creating a data disk…",
             Request::RemoveDataDisk(_) => "Removing the data disk…",
+            Request::Export(_) => "Exporting the virtual disk. Large disks may take a few minutes.",
         };
         let phase = Arc::new(Mutex::new(text.to_owned()));
         let cancel = matches!(request, Request::Install { .. }).then(|| Arc::new(AtomicBool::new(false)));
@@ -231,6 +237,7 @@ fn run(
         Request::RemoveDataDisk(disk) => {
             manager.remove_data_disk(id, disk).map(|()| Outcome::DataDisks("Data disk removed and its file deleted."))
         }
+        Request::Export(target) => target.run(&manager, id).map(Outcome::Exported),
         Request::List => manager.snapshots(id).map(Outcome::Snapshots),
         Request::Snapshot(operation, name) => {
             manager.snapshot(id, &name, operation)?;
@@ -253,6 +260,7 @@ impl Desktop {
             || self.page.is_some()
             || self.job.is_some()
             || self.preview.as_ref().is_some_and(crate::appliance::Preview::importing)
+            || self.existing.is_some()
     }
 
     pub(super) fn status(&self, id: MachineId) -> &'static str {
@@ -325,6 +333,7 @@ impl Desktop {
             Some(Page::Serial(log)) => log_view(ui, log, &m.config.name, None),
             Some(Page::Raw(raw)) => raw.show(ui, &self.manager, m),
             Some(Page::RemoteDisplay(page)) => page.show(ui, m),
+            Some(Page::Export(form)) => form.show(ui, m, self.manager.disk_engine(id)),
             None => return,
         };
         match response {
@@ -389,6 +398,7 @@ impl Desktop {
                     );
                 }
             }
+            Response::ChooseExport => self.dialogs.ask(crate::export::dialog(&m.config.name), Pick::Export),
             Response::SerialLog => self.page = Some(Page::Serial(self.manager.serial_log(id))),
             Response::Run(request) => self.begin(id, request),
             Response::RemoteDisplay(action) => {
@@ -475,6 +485,7 @@ impl Desktop {
                     format!("Disk resized to {gib} GiB. Extend the partitions and filesystems inside the guest.")
                 }
                 Ok(Outcome::DataDisks(text) | Outcome::Encryption(text)) => text.into(),
+                Ok(Outcome::Exported(text)) => text,
                 Ok(Outcome::Cloned(copy)) => {
                     if self.manager.get(copy).is_ok() {
                         self.filter.clear();
@@ -598,6 +609,8 @@ pub(super) enum Response {
     /// Leave the configuration page for the place that changes a setting.
     Open(boxcraft_engine::Place),
     SaveLog,
+    /// Ask where to write the export.
+    ChooseExport,
     SerialLog,
     RemoteDisplay(crate::remote_display::Action),
     Run(Request),

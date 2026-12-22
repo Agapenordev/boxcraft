@@ -8,6 +8,8 @@ mod download;
 mod drives;
 mod editor;
 mod encryption;
+mod existing;
+mod export;
 mod guest_icons;
 mod guest_tools;
 mod guests;
@@ -82,6 +84,10 @@ enum Pick {
     /// A floppy image for the open settings, or for the drive of the running machine named here.
     Floppy(Option<MachineId>),
     Appliance,
+    /// A machine or disk made elsewhere, to review before it is imported.
+    Existing,
+    /// Where the open export page writes.
+    Export,
     SharedFolder,
     /// The log text shown when Save was chosen, so the file matches what the user read.
     Log(String),
@@ -113,6 +119,8 @@ pub struct Desktop {
     media: HashMap<MachineId, PathBuf>,
     dialogs: Dialogs<Pick>,
     preview: Option<appliance::Preview>,
+    /// The review of a machine or disk made elsewhere, shown in place of the selected machine.
+    existing: Option<existing::Review>,
     session: Option<Running>,
     /// Guests whose console this window holds while another one is in front. They keep running.
     parked: Vec<Running>,
@@ -223,6 +231,7 @@ impl Desktop {
             suspended: Default::default(),
             next_probe: None,
             preview: None,
+            existing: None,
             autostart: None,
         };
         // Off Linux the desktop cannot yet reconnect to a QEMU disk guest, so its new disks stay the host's own.
@@ -272,6 +281,7 @@ impl Desktop {
             r.meter = Default::default();
         }
         self.preview = None;
+        self.existing = None;
         self.page = None;
         self.selection = id;
         // The selected machine's own console is the one in front.
@@ -793,6 +803,8 @@ impl Desktop {
             });
             ui.add_space(10.);
             self.credits.show(ui);
+        } else if self.existing.is_some() {
+            self.existing_page(ui);
         } else if let Some(preview) = &mut self.preview {
             if preview.show(ui, self.manager.path(), self.session.is_none()) {
                 self.preview = None;
@@ -869,6 +881,12 @@ impl ShellApp for Desktop {
                                 }
                             }
                             Pick::Appliance => self.preview_appliance(path),
+                            Pick::Existing => self.review_existing(path),
+                            Pick::Export => {
+                                if let Some(drives::Page::Export(form)) = &mut self.page {
+                                    form.chosen(path);
+                                }
+                            }
                             Pick::Log(text) => {
                                 self.message = match std::fs::write(&path, text) {
                                     Ok(()) => format!("Log saved to {}", path.display()),
@@ -925,6 +943,7 @@ impl ShellApp for Desktop {
         self.poll_native_menu(ctx);
         self.poll_storage(ctx);
         self.poll_appliance_import(ctx);
+        self.poll_existing_import(ctx);
         self.poll_parked(ctx);
         if let Some(active) = &mut self.session {
             // The saved choice answers the close question before it is asked.
