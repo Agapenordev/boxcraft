@@ -384,7 +384,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let library = folder.path().join("library.json");
         let mut manager = Manager::open(Some(library.clone())).unwrap();
-        let id = manager.create(machine().config).unwrap();
+        // The image's minimum fits every CI runner; the suggestion's 4 CPUs and 8 GiB may not.
+        let id = manager.create(Definition { cpus: 2, memory_mib: 4096, ..machine().config }).unwrap();
         let app = Rc::new(RefCell::new(crate::shots::Late(None, library, None)));
         let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
         fixture.window(egui::vec2(1000., 900.));
