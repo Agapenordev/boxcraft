@@ -729,8 +729,13 @@ impl Desktop {
     }
 
     fn toolbar_state_for(&self, selection: Option<MachineId>, available: bool) -> ToolbarState {
-        let selected =
-            available && selection.is_some() && self.preview.is_none() && !self.about && !self.preferences.open;
+        // A page about the whole library shows no machine, so none of the machine commands act on one.
+        let selected = available
+            && selection.is_some()
+            && self.preview.is_none()
+            && self.files.is_none()
+            && !self.about
+            && !self.preferences.open;
         let guest = selection.and_then(|id| self.guest(id));
         let active = guest.is_some();
         let machine = selection.and_then(|id| self.manager.get(id).ok());
@@ -785,6 +790,7 @@ impl Desktop {
             && self.catalog.is_none()
             && self.preview.is_none()
             && !self.about
+            && self.files.is_none()
             && !self.preferences.open
             && !self.dialogs.is_open()
             && self.dialogs.queued() == 0

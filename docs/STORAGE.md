@@ -564,7 +564,7 @@ This importer was built from the public `.vmx` key names and checked against han
 
 ## See every disk and disc
 
-**File → Disks and media…** is one page for everything the library keeps on this computer or points at, across all machines. It has three sections, each a table you can sort by any heading:
+**File → Disks and media…** is one page for everything the library keeps on this computer or points at, across all machines. While it is open, the top row's machine buttons (Settings, Choose ISO, Start) are switched off, as on the preferences and About pages, because the page is not about one machine. It has three sections, each a table you can sort by any heading:
 
 ![The Discs and floppies section of Disks and media on a Mac: four files with their sizes and the machine that uses each, and below them the selected disc's path, the reason it is kept and Delete switched off](disks-and-media.png)
 
