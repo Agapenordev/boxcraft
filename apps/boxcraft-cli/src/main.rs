@@ -262,7 +262,7 @@ enum Command {
     /// x86-64 disk guests). BoxCraft has no service that runs before login: call this from your own login script.
     /// A machine that fails to start is listed under `failed` and the others still start.
     Autostart,
-    /// Set a running disk guest's clock from this computer's, for example after the host slept (Linux x86-64).
+    /// Set a running disk guest's clock from this computer's, for example after the host slept (on a Linux x86-64 or Apple silicon host).
     /// The guest must run qemu-guest-agent. `power UUID resume` does this by itself.
     SyncTime { id: MachineId },
     /// Query the persistent session and last installer state.

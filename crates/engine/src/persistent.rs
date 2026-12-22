@@ -996,7 +996,7 @@ mod unsupported {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
         pub fn sync_time(&self, _: MachineId) -> Result<(), String> {
-            Err("Setting a guest's clock requires a Linux x86-64 host.".into())
+            Err("Setting a guest's clock requires a Linux x86-64 or Apple silicon host.".into())
         }
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),
