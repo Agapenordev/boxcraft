@@ -965,10 +965,11 @@ mod tests {
         std::fs::write(&iso, b"disc").unwrap();
         assert_eq!(manager.optical(id).unwrap(), None);
         // Linux x86-64 and an Apple silicon Mac keep it for a disk QEMU runs, which this machine would get.
+        // Where this host's QEMU would run the disk: a Mac without QEMU makes an Apple disk instead.
         let kept = cfg!(any(
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64")
-        ));
+        )) && manager.runs_on_qemu(id);
         assert_eq!(manager.kept_disc(id).is_ok(), kept);
         if kept {
             assert!(manager.set_optical(id, Some(&dir.path().join("missing.iso"))).is_err());

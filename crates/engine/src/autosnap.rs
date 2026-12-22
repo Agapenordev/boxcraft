@@ -69,10 +69,11 @@ mod tests {
         assert!(!untouched.contains("auto_snapshots"));
         // No disk yet, on any host. Where QEMU runs the disk, Linux x86-64 and an Apple silicon Mac, that is the reason.
         let refused = manager.set_auto_snapshots(id, 3).unwrap_err();
+        // Where this host's QEMU would run the disk: a Mac without QEMU makes an Apple disk instead.
         let qemu = cfg!(any(
             all(target_os = "linux", target_arch = "x86_64"),
             all(target_os = "macos", target_arch = "aarch64")
-        ));
+        )) && manager.runs_on_qemu(id);
         assert_eq!(refused.contains("BIOS disk"), qemu, "{refused}");
         manager.set_auto_snapshots(id, 0).unwrap();
         assert_eq!(manager.get(id).unwrap().config.auto_snapshots, 0);
