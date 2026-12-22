@@ -736,8 +736,13 @@ mod tests {
 
     #[test]
     fn an_online_recipe_is_not_requested_until_the_download_is_accepted() {
-        let machine = ubuntu();
         for recipe in guided::RECIPES.iter().filter(|recipe| recipe.online.is_some()) {
+            // A machine each recipe takes: an Arm64 recipe needs the Arm board with UEFI.
+            let mut machine = ubuntu();
+            if recipe.arch == Architecture::Aarch64 {
+                machine.config.architecture = Architecture::Aarch64;
+                machine.config.firmware = Firmware::Uefi;
+            }
             let mut review = Review::with_recipe(&machine, Some("any.iso".into()), Some(recipe));
             let fill = |review: &mut Review| {
                 review.account.user = "student".into();

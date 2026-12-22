@@ -36,7 +36,9 @@ mod ubuntu_2610;
 mod ubuntu_arm;
 mod ubuntu_desktop;
 mod ubuntu_desktop_2604;
+mod ubuntu_desktop_2604_arm;
 mod ubuntu_desktop_2610;
+mod ubuntu_desktop_arm;
 
 macro_rules! recipes {
     ($($file:ident),*) => {
@@ -64,6 +66,8 @@ recipes!(
     debian_arm,
     ubuntu_arm,
     ubuntu_2604_arm,
+    ubuntu_desktop_arm,
+    ubuntu_desktop_2604_arm,
     fedora_arm
 );
 // Not a recipe: its media has no pinned digest. See docs/GUIDED-SETUP.md.
