@@ -184,6 +184,9 @@ impl Manager {
         if self.is_running(id) {
             return Err(Refusal::plain("Shut down the machine before editing its configuration"));
         }
+        if edited.config.memory_mib != current.config.memory_mib {
+            boxcraft_host::memory_exists(&edited.config).map_err(|message| fixed("config.memory_mib", &message))?;
+        }
         let mut next = self.library.clone();
         let slot = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Refusal::plain("Machine not found"))?;
         *slot = edited.clone();

@@ -578,15 +578,17 @@ impl Editor {
                         "SATA by default. IDE gives a 64-bit guest the legacy PC that 32-bit guests always have, for systems that look for their disk and CD on IDE ports only, such as TempleOS. It applies at the next start and leaves room for 1 data disk. A system installed on one controller may not start on the other.",
                     );
                 }
-                // Only a QEMU disk boot has the balloon and the host memory check.
-                if super::PERSISTENT_HOST {
+                // A disk boot on Linux or a Mac has the host memory check. Only QEMU on Linux has the balloon.
+                if super::PERSISTENT_HOST || cfg!(target_os = "macos") {
                     ui.add_space(14.);
                     super::section(ui, "Memory management");
-                    Checkbox::new(Bind::bound(&mut self.balloon)).label("Add a memory balloon").show(ui);
-                    caption(
-                        ui,
-                        "Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.",
-                    );
+                    if super::PERSISTENT_HOST {
+                        Checkbox::new(Bind::bound(&mut self.balloon)).label("Add a memory balloon").show(ui);
+                        caption(
+                            ui,
+                            "Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.",
+                        );
+                    }
                     Checkbox::new(Bind::bound(&mut self.overcommit))
                         .label("Allow starting without enough free host memory")
                         .show(ui);
