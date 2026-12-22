@@ -1464,7 +1464,7 @@ impl Editor {
         match &self.no_floppy {
             None if self.fixed_disk => self.floppy_rows(ui, event),
             Some(why) if !super::PERSISTENT_HOST => {
-                ui.add_space(14.);
+                ui.add_space(super::gaps(ui).section);
                 super::section(ui, "Floppy drive");
                 caption(ui, why);
             }
