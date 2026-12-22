@@ -98,6 +98,12 @@ mod tests {
         assert!(manager.open_remote_display(id, "synth-01", true).unwrap_err().contains("is off"));
         // 127.0.0.1 is the default and is not written.
         let local = RemoteDisplay { port: 5901, address: Some(RemoteDisplay::LOOPBACK) };
+        // A Mac without QEMU gives this machine an Apple disk, which has no remote display: saving one is refused.
+        if cfg!(target_os = "macos") && manager.remote_display_offered(id).is_err() {
+            assert!(manager.set_remote_display(id, Some(local)).is_err());
+            assert_eq!(fs::read(&path).unwrap(), untouched);
+            return;
+        }
         manager.set_remote_display(id, Some(local)).unwrap();
         manager.reload().unwrap();
         assert_eq!(manager.get(id).unwrap().config.remote_display, Some(RemoteDisplay { port: 5901, address: None }));
