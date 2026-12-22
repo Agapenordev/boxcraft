@@ -123,7 +123,9 @@ impl Job {
             Request::Export(_) => "Exporting the virtual disk. Large disks may take a few minutes.",
         };
         let phase = Arc::new(Mutex::new(text.to_owned()));
-        let cancel = matches!(request, Request::Install { .. }).then(|| Arc::new(AtomicBool::new(false)));
+        // A Windows install may first download the driver disc, which can be cancelled like a recipe's preparation.
+        let cancel = matches!(request, Request::Install { .. } | Request::InstallWindows { .. })
+            .then(|| Arc::new(AtomicBool::new(false)));
         let start = matches!(request, Request::Start { .. });
         let (sender, result) = mpsc::channel();
         let message = Arc::clone(&phase);
@@ -218,9 +220,27 @@ fn run(
             manager.install(id, &iso, &account, online, progress).map(Outcome::Console)
         }
         Request::InstallWindows { iso, account, answers } => {
-            // shortcut: no VirtIO driver disc from the desktop yet. A PC's adapters need none, and the review of
-            // an Arm64 machine says that Windows gets no network this way and that boxcraft-cli install adds it.
-            manager.install_windows(id, &iso, &answers.answers(&account), None).map(Outcome::Console)
+            // A machine whose network adapter Windows has no driver for gets the VirtIO driver disc by
+            // itself, as `boxcraft-cli install` does: made from the drivers this package carries, or
+            // downloaded once into the Media folder. The review page said which before Install was pressed.
+            let drivers = if manager.windows_wants_drivers(id) {
+                let mut last = String::new();
+                Some(manager.driver_disc(&mut |phase, done, total| {
+                    let step = match done.saturating_mul(100).checked_div(total) {
+                        Some(percent) => format!("VirtIO driver disc: {phase} ({percent}%)"),
+                        None => format!("VirtIO driver disc: {phase}"),
+                    };
+                    if step == last {
+                        return progress(&step);
+                    }
+                    last = step;
+                    progress(&last)
+                })?)
+            } else {
+                None
+            };
+            progress("Preparing guided setup…");
+            manager.install_windows(id, &iso, &answers.answers(&account), drivers.as_ref()).map(Outcome::Console)
         }
         Request::Connect => manager.reconnect(id).map(Outcome::Console),
         Request::Power(action) => manager.control(id, action).map(|()| {
