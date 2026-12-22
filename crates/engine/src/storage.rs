@@ -62,6 +62,17 @@ pub fn disk_engines(cfg: &super::Definition) -> Vec<EngineOffer> {
         None
     };
     offers.extend(native.map(|engine| EngineOffer { engine, firmware: compatibility(cfg) }));
+    // Only Apple's framework runs macOS, and only on a Mac with Apple silicon.
+    if crate::is_macos(cfg) {
+        for offer in &mut offers {
+            if offer.engine != storage::Engine::Apple {
+                offer.firmware =
+                    Err(format!("{} does not run macOS guests. {}", offer.engine.label(), crate::MACOS_HOST));
+            } else if !cfg!(target_arch = "aarch64") {
+                offer.firmware = Err(crate::MACOS_HOST.into());
+            }
+        }
+    }
     offers
 }
 

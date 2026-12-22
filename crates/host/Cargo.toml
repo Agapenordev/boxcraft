@@ -34,3 +34,4 @@ win32job = "2.1"
 # Tests on every host use temporary folders; the Linux build also needs it at run time.
 [dev-dependencies]
 tempfile.workspace = true
+serde_json.workspace = true
