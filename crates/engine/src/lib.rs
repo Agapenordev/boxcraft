@@ -12,6 +12,11 @@ mod autosnap;
 pub mod credits;
 mod describe;
 pub use describe::{Place, Setting, describe};
+mod macos;
+pub use macos::{
+    MACOS, MACOS_DISK_GIB, MACOS_HOST, MACOS_LICENSE, MACOS_MIN_DISK_GIB, MACOS_SETUP_NOTE, MacAccount, RestoreImage,
+    download_macos, is_macos, macos_download_size, macos_image, macos_refusal, suggest_macos, validate_mac_account,
+};
 mod media_library;
 pub use media_library::{
     CatalogMatch, MediaInventory, MediaItem, MediaKind, MediaPlace, MediaRemoved, MediaTotals, MediaUse, TrashOutcome,
@@ -72,11 +77,13 @@ use thiserror::Error;
 
 pub use boxcraft_host::{
     Activity, Console, Control, Device, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host, LiveSession,
-    NO_GUEST_AGENT, Notice, Passthrough, Status, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation,
-    compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility,
-    nested_virtualization, open_hypervisor_setup, secure_boot_available, swtpm, tpm_available, tpm_offered, typed_keys,
+    NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Readiness3d, RenderNode, SetupStep, Status,
+    boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, compatibility, devices, emulates, find_qemu,
+    gpu_readiness, hypervisor_qemu, live_compatibility, nested_virtualization, open_hypervisor_setup, readiness_3d,
+    renderer, secure_boot_available, swtpm, tpm_available, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
+pub use boxcraft_host::{Memory as HostMemory, memory as host_memory};
 pub use boxcraft_host::{PointerButton, PointerStep};
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;
@@ -134,6 +141,7 @@ impl Manager {
     }
 
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
+        boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         firmware_change(None, &config).map_err(boxcraft_io::Error::from)?;
         if let Some((_, why)) = self.unstartable(None, None, &config) {
             return Err(Error::Host(why));
@@ -172,6 +180,10 @@ impl Manager {
         }
         if let Some((_, why)) = self.unstartable(Some(id), Some(&current.config), &config) {
             return Err(Error::Host(why));
+        }
+        // A machine saved on a bigger computer keeps its memory through other edits and is refused at start.
+        if current.config.memory_mib != config.memory_mib {
+            boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         }
         let _lease = if labels(&current.config) == labels(&config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
