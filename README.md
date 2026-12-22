@@ -298,11 +298,15 @@ an Arm64 ISO on macOS. See [architecture and protocol details](docs/ARCHITECTURE
 whole install, snapshot and support bundle session from the CLI.
 
 **Connect an MCP client.** Build the CLI above, then configure a local stdio server with the
-absolute path to `boxcraft-cli` and the argument `mcp`. For a dedicated lab use
-`--library /absolute/path/to/lab.json mcp`. The seven default tools let a client inspect host
-capabilities, machines, power and setup status, activity, snapshots and the ISO catalog. Two JSON
-resources expose the library and catalog. Add `--allow-capture` to share guest screens or
-`--allow-write` to allow machine creation, disk allocation, boot, power and snapshot operations.
+absolute path to `boxcraft-cli` and the arguments `mcp --automation-read-root DIR
+--automation-write-root DIR`. The server does not start without those two folders: they are the
+only places a tool may read an installer ISO from or download one to. For a dedicated lab put
+`--library /absolute/path/to/lab.json` before `mcp`. The eight default tools let a client inspect
+host capabilities, machines, power and setup status, activity, snapshots and the ISO catalog, and
+plan a machine from a local ISO. Two JSON resources expose the library and catalog. Add
+`--allow-capture` to share guest screens or `--allow-write` to allow machine creation, disk
+allocation, catalog downloads, booting a disk, an installer or a live ISO, power and snapshot
+operations.
 Each grant covers the selected library unless you limit the server to one VM with
 `--machine UUID`. To operate a guest, combine `--machine UUID` with `--allow-input` for keys,
 typed text, clicks, drags and the wheel, or pass `--allow-library-input` to operate every machine
