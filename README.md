@@ -263,7 +263,8 @@ printf '%s\n' '{"jsonrpc":"2.0","method":"machine.list","id":1}' | "$cli" rpc
 ```
 
 Replace `UUID` with the ID returned by `create`. Use `--library PATH` in either client to work
-with a separate inventory. Commands emit JSON on stdout, and `"$cli" --help` lists them all. On
+with a separate inventory. Commands emit JSON on stdout, and `"$cli" --help` lists them all. A
+command whose reader closes the pipe early, as in `"$cli" catalog | head`, stops without a message. On
 Linux the live command starts the guest with no window and waits for it to stop. While it waits,
 open the same library in the desktop and choose **Reconnect**, or use `capture`, `send-key` and
 `power` with the same UUID. Ctrl+C stops the guest. On Windows and macOS a live ISO that QEMU runs

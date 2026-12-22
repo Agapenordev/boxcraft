@@ -191,3 +191,23 @@ fn forwards_and_shares_are_refused_where_no_backend_applies_them() {
         assert!(cli(&[args[0], id, "--clear"]).status.success());
     }
 }
+
+#[test]
+fn a_closed_output_pipe_ends_the_cli_without_a_panic_or_message() {
+    let dir = tempfile::tempdir().unwrap();
+    for command in [&["catalog"][..], &["list"], &["credits"]] {
+        // The reader is gone before the CLI starts, so its first write to stdout fails.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let result = Command::new(env!("CARGO_BIN_EXE_boxcraft-cli"))
+            .arg("--library")
+            .arg(dir.path().join("lab.json"))
+            .args(command)
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{command:?}");
+        assert!(result.stderr.is_empty(), "{command:?}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+}
