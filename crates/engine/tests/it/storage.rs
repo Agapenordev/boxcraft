@@ -971,7 +971,7 @@ fn an_arm64_uefi_machine_with_a_tpm_round_trips_without_its_tpm_and_variables_an
         guest: "Windows 11".into(),
         architecture: Architecture::Aarch64,
         firmware: Firmware::Uefi,
-        cpus: 4,
+        cpus: 2,
         memory_mib: 4096,
         disk_gib: 1,
         network: Network::Nat,
