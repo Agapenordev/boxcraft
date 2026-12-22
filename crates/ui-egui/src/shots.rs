@@ -414,3 +414,50 @@ fn a_machines_actions_are_one_row_under_its_name_and_wrap_in_a_narrow_window() {
     drop(fixture);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// Removing a running guest names the folder that stays, as the question for a powered-off one does, and offers
+/// to power off and remove only the definition.
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn removing_a_running_machine_names_the_folder_that_stays() {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let folder = std::env::temp_dir().join(format!("boxcraft-remove-running-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let (id, disk) = (boxcraft_engine::MachineId::new_v4(), boxcraft_engine::MachineId::new_v4());
+    let profile = r#""gib": 8, "architecture": "x86_64", "firmware": "bios""#;
+    std::fs::write(
+        &library,
+        format!(
+            r#"{{"version": 2, "library": {{"machines": [{{"id": "{id}", "config": {{"name": "Busy", "guest": "Other", "cpus": 1, "memory_mib": 512, "disk_gib": 8, "network": "disconnected", "architecture": "x86_64", "firmware": "bios"}}, "disk": {{"id": "{disk}", {profile}}}}}]}}}}"#
+        ),
+    )
+    .expect("library");
+    let dir = folder.join("library.json.machines").join(id.to_string());
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).expect("machine folder");
+    std::fs::write(dir.join("disk.qcow2"), [0; 4096]).expect("disk");
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    {
+        let mut app = app.borrow_mut();
+        let desktop = app.0.as_mut().expect("desktop");
+        assert_eq!(desktop.selection, Some(id));
+        // As the probe finds a guest that runs outside this window, and no probe comes before the question is read.
+        desktop.background.insert(id);
+        desktop.next_probe = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        desktop.confirm_remove = true;
+    }
+    fixture.settle();
+    let tree = fixture.tree();
+    let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
+    assert!(names.iter().any(|name| name.contains("Power off")), "not the running question: {names:?}");
+    let shown = std::path::absolute(&dir).expect("absolute").display().to_string();
+    assert!(names.iter().any(|name| name.contains(&shown)), "{shown} is not named: {names:?}");
+    assert!(names.contains(&"Power off and remove definition only"), "{names:?}");
+    // Nothing is powered off or removed until a choice is made.
+    assert!(app.borrow().0.as_ref().expect("desktop").remove_when_off.is_none());
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
