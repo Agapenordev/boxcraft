@@ -96,9 +96,9 @@ fn engine_line(engine: DiskEngine, config: &Definition, firmware: Option<Firmwar
     match engine {
         DiskEngine::Qemu => {
             // An offline snapshot covers the disk only, so a UEFI machine, whose variables are a second file, has none.
-            let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", "snapshots, ") };
+            let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", " Lacks snapshots.") };
             format!(
-                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, clipboard text in the directions you allow, from the console's Devices menu, and a guest that keeps running in the background and can be reconnected. Lacks {lacks}shared folders.",
+                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, shared folders over 9p, clipboard text in the directions you allow, from the console's Devices menu, and a guest that keeps running in the background and can be reconnected.{lacks}",
                 qemu_label(config)
             )
         }
@@ -329,13 +329,6 @@ impl Review {
             )
             .show(ui);
         }
-        // A QEMU disk guest on a Mac refuses to start with shared folders.
-        if self.engine == Some(DiskEngine::Qemu) && super::APPLE_MANAGED_HOST && !machine.shares.is_empty() {
-            Text::new(
-                "This machine has shared folders, which QEMU does not offer on a Mac yet. With a QEMU disk it will not start until they are removed. Apple Virtualization has them.",
-            )
-            .show(ui);
-        }
     }
 
     fn choose(&mut self, mode: Mode) {
@@ -540,7 +533,7 @@ impl Review {
         {
             caption(ui, "Network is disconnected. For a network installer, select NAT in machine settings.");
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if !existing {
             self.engine_picker(ui, machine);
         }
@@ -736,8 +729,13 @@ mod tests {
 
     #[test]
     fn an_online_recipe_is_not_requested_until_the_download_is_accepted() {
-        let machine = ubuntu();
         for recipe in guided::RECIPES.iter().filter(|recipe| recipe.online.is_some()) {
+            // A machine each recipe takes: an Arm64 recipe needs the Arm board with UEFI.
+            let mut machine = ubuntu();
+            if recipe.arch == Architecture::Aarch64 {
+                machine.config.architecture = Architecture::Aarch64;
+                machine.config.firmware = Firmware::Uefi;
+            }
             let mut review = Review::with_recipe(&machine, Some("any.iso".into()), Some(recipe));
             let fill = |review: &mut Review| {
                 review.account.user = "student".into();

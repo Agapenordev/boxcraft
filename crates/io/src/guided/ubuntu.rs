@@ -47,6 +47,15 @@ pub(super) const fn desktop(release: &'static str, image: &'static str, sha256: 
     }
 }
 
+/// The Arm64 desktop image: the desktop's answers on the Arm board, with `acpi=nospcr` as for the server.
+pub(super) const fn desktop_arm(release: &'static str, image: &'static str, sha256: &'static str) -> Recipe {
+    Recipe {
+        arch: Architecture::Aarch64,
+        append: "autoinstall console=tty0 acpi=nospcr ---",
+        ..desktop(release, image, sha256)
+    }
+}
+
 // Subiquity sees no NIC during offline setup. Give the machine's adapter, the e1000 on a PC or
 // VirtIO on the Arm board, DHCP on later NAT boots and skip wait-online when only loopback exists.
 // Server only: the desktop's NetworkManager already does both.

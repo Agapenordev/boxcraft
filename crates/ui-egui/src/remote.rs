@@ -282,7 +282,7 @@ impl Page {
                     self.notice = None;
                 }
                 caption(ui, "Configure SSH and verify the host key before connecting.");
-                ui.add_space(6.);
+                ui.add_space(super::gaps(ui).inline);
                 let enter = field.submitted;
                 let ready = !busy && !self.alias.trim().is_empty();
                 if Button::new(if self.connected.is_some() || self.node.is_some() { "Refresh" } else { "Connect" })
@@ -294,7 +294,7 @@ impl Page {
                 {
                     self.connect(ui.ctx());
                 }
-                ui.add_space(6.);
+                ui.add_space(super::gaps(ui).inline);
                 if draining {
                     caption(ui, "The previous connection is closing. You can enter a different host now.");
                 } else if busy {

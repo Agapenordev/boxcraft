@@ -119,8 +119,11 @@ host; the [Status](#status) table says what Windows and macOS can do.
     amd64 disc1 image offline. Arch Linux 2026.12.01 has no offline installer, so its recipe asks
     first and then downloads packages during setup. Enter a username, hostname and password. When
     setup powers off, choose **Start from disk** and sign in. Guided setup needs a Linux x86-64
-    host, except that `boxcraft-cli install` on an Apple silicon Mac, and Guided setup in its
-    desktop, installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM and with Setup's Secure Boot check skipped. Windows
+    host, except on an Apple silicon Mac with QEMU, where it installs the
+    [Arm64 images](docs/GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac) of Debian 13.8,
+    Ubuntu Server and Ubuntu Desktop 24.04.5 and 26.04.1 and Fedora Server 45; Ubuntu Desktop
+    24.04.5 asks first and then downloads its kernel during setup. There `boxcraft-cli install`,
+    and Guided setup in the desktop, also installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM and with Setup's Secure Boot check skipped. Windows
     on Arm has no network driver for the machine's adapter, so that install first tells you and
     then downloads the Fedora Project's VirtIO driver disc, checks it and adds its network driver
     during setup; `--no-virtio-drivers` declines, and the desktop installs without that disc
@@ -167,9 +170,9 @@ host; the [Status](#status) table says what Windows and macOS can do.
   Clipboard text needs spice-vdagent in the guest and file
   transfer needs qemu-guest-agent, which BoxCraft names but does not install. On Windows the
   console can type the host clipboard's text into any guest as key presses. On Apple silicon a
-  disk guest on Apple's engine can mount the same folders over virtiofs, follow the console's size,
-  and share the Mac's clipboard in both directions at once. A QEMU disk guest there exchanges
-  clipboard text as on Linux.
+  disk guest can mount the same folders, over virtiofs on an Apple disk and over 9p on a QEMU
+  disk. On an Apple disk it can also follow the console's size and share the Mac's clipboard in
+  both directions at once. A QEMU disk guest there exchanges clipboard text as on Linux.
 - **Bring machines in, take disks out.** Every desktop host can preview OVF and descriptor-first
   OVA metadata. On Linux x86-64, BoxCraft can also import a trusted appliance with one raw or
   stream-optimized VMDK disk. It can import a standalone VDI, VHD or sparse VMDK, or
@@ -293,7 +296,8 @@ resources expose the library and catalog. Add `--allow-capture` to share guest s
 `--allow-write` to allow machine creation, disk allocation, boot, power and snapshot operations.
 Each grant covers the selected library unless you limit the server to one VM with
 `--machine UUID`. To operate a guest, combine `--machine UUID` with `--allow-input` for keys,
-typed text, clicks, drags and the wheel. Only grant these permissions to a client you trust. See the
+typed text, clicks, drags and the wheel, or pass `--allow-library-input` to operate every machine
+of the library, including one the session just created. Only grant these permissions to a client you trust. See the
 [client configuration and tool list](docs/MCP.md).
 
 **Use another computer as a provider.** Build the standalone server with
@@ -311,7 +315,7 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 | --- | --- | --- | --- |
 | **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment need physical hardware tests. Secure Boot, suspend to disk and UEFI snapshots are pending. |
 | **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. | Guided setup, port forwarding, appliance and disk import and export, device passthrough and background running. The guest runs only while its console is open. No Secure Boot or TPM. |
-| **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, a guest that keeps running in the background, snapshots when it is a BIOS disk, and imports of other products' machines and disks. A QEMU disk exchanges clipboard text in the directions you allow. An Apple disk has shared folders and a shared clipboard. Windows 11 on Arm through guided setup on a QEMU disk. | Other guided setup, snapshots of an Arm64 disk, port forwarding. Shared folders for a QEMU disk, and everything in the QEMU list for an Apple disk. A disk never changes its engine. |
+| **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, shared folders over 9p, clipboard text in the directions you allow, a guest that keeps running in the background, snapshots when it is a BIOS disk, and imports of other products' machines and disks. An Apple disk has shared folders and a shared clipboard. Windows 11 on Arm through guided setup on a QEMU disk. | Other guided setup, snapshots of an Arm64 disk, port forwarding. Everything in the QEMU list for an Apple disk. A disk never changes its engine. |
 | **Linux Arm64** | KVM | Host probe only. | Booting a guest. |
 
 **What's missing everywhere:**
@@ -352,6 +356,7 @@ and what remains.
 cargo fmt --all --check
 cargo xtask layers
 cargo xtask parity
+cargo xtask widgets
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```

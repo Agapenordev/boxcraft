@@ -819,7 +819,7 @@ impl Snapshots {
                 result = Response::Run(Request::List);
             }
         });
-        ui.separator();
+        Divider::horizontal().show(ui);
         section(ui, "New snapshot");
         ui.horizontal_wrapped(|ui| {
             ui.allocate_ui(egui::vec2((ui.available_width() - 140.).max(190.), 32.), |ui| {
@@ -878,7 +878,7 @@ impl Snapshots {
             ui,
             "Each snapshot sits below the one it was taken from, and “Current state” below the snapshot it is based on. Restoring a snapshot replaces the current state: the current state is discarded unless you snapshot it first.",
         );
-        ui.add_space(6.);
+        ui.add_space(gaps(ui).inline);
         let rows = self.tree.rows();
         let tree = &self.tree;
         List::<String>::new("Snapshot tree")
@@ -919,7 +919,7 @@ impl Snapshots {
                     .trailing("You are here")
                     .accessible_name(format!("Current state, {}", current_detail(tree))),
             });
-        ui.add_space(6.);
+        ui.add_space(gaps(ui).inline);
         let chosen = self.selection.items.first().filter(|name| tree.node(name).is_some()).cloned();
         ui.horizontal_wrapped(|ui| {
             let ready = chosen.is_some();
@@ -1048,12 +1048,6 @@ pub(super) fn clone_supported(engine: Option<boxcraft_engine::DiskEngine>) -> bo
     matches!(engine, Some(boxcraft_engine::DiskEngine::Qemu | boxcraft_engine::DiskEngine::HyperV))
 }
 
-/// Whether BoxCraft offers this machine shared folders here: QEMU on Linux, and Apple's framework
-/// on a Mac. A QEMU disk on a Mac has none yet, and the engine refuses to start one with folders.
-pub(super) fn shares_supported(engine: Option<boxcraft_engine::DiskEngine>) -> bool {
-    PERSISTENT_HOST || (APPLE_MANAGED_HOST && engine != Some(boxcraft_engine::DiskEngine::Qemu))
-}
-
 /// `serial` is None on the serial log page, and otherwise says whether to offer that page.
 fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Option<bool>) -> Response {
     heading(ui, &format!("{}   ·   {machine}", if serial.is_some() { "Troubleshooting log" } else { "Serial log" }));
@@ -1084,13 +1078,16 @@ fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Op
             result = Response::SerialLog;
         }
     });
-    ui.separator();
+    Divider::horizontal().show(ui);
     match log {
         Ok(text) if text.is_empty() && serial.is_none() => {
             caption(ui, "The guest has written nothing to its serial port yet.")
         }
         Ok(text) if text.is_empty() => caption(ui, "Nothing recorded yet. Entries appear after the next start."),
-        Ok(text) => drop(ui.label(egui::RichText::new(text).monospace())),
+        Ok(text) => {
+            let label = if serial.is_some() { "Troubleshooting log" } else { "Serial log" };
+            drop(SelectableText::new(label, text).mono().multiline().show(ui))
+        }
         Err(error) => problem(ui, error),
     }
     result
@@ -1123,7 +1120,7 @@ fn captures_view(
             result = Response::RevealCaptures;
         }
     });
-    ui.separator();
+    Divider::horizontal().show(ui);
     match list {
         Ok(list) if list.is_empty() => caption(ui, "No captures yet."),
         Ok(list) => {
@@ -1228,8 +1225,4 @@ fn what_a_disk_offers_follows_its_engine_and_not_the_host() {
     assert!(
         clone_supported(Some(DiskEngine::Qemu)) && !clone_supported(Some(DiskEngine::Apple)) && !clone_supported(None)
     );
-    // On a Mac only Apple's engine serves folders, and a machine with no disk yet may still get that engine.
-    assert_eq!(shares_supported(Some(DiskEngine::Qemu)), PERSISTENT_HOST);
-    assert_eq!(shares_supported(Some(DiskEngine::Apple)), SHARES_HOST);
-    assert_eq!(shares_supported(None), SHARES_HOST);
 }
