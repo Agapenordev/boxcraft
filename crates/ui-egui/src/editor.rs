@@ -636,7 +636,7 @@ impl Editor {
         // A refusal about no one field, such as the library changing on disk, is said here, where it was asked.
         if let Some(refused) = self.problem.refused.as_ref().filter(|refused| refused.field.is_none()) {
             refusal(ui, &refused.message);
-            ui.add_space(8.);
+            ui.add_space(super::gaps(ui).stack);
         }
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
