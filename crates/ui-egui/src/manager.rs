@@ -1158,10 +1158,14 @@ impl Desktop {
                     caption(
                         ui,
                         &format!(
-                            "If you remove only the definition, its disk and snapshots stay at {}{size}.",
-                            dir.display()
+                            "If you remove only the definition, its disk and snapshots stay in this folder{size}:"
                         ),
                     );
+                    // A path has no spaces to wrap at and ran off the page. On one line it shows whole when pointed at.
+                    Text::new(dir.display().to_string())
+                        .shade(Shade::Muted)
+                        .elide(craft_ui::display::Elide::Middle)
+                        .show(ui);
                 } else {
                     caption(ui, "Files on disk and external ISOs will be kept.");
                 }
@@ -1581,7 +1585,8 @@ impl Desktop {
                     let optical = match sample.as_ref() {
                         Some(s) if s.optical_media => ("Optical drive", "ISO inserted"),
                         Some(_) => ("Optical drive", "Empty"),
-                        None => ("Selected ISO", file.as_str()),
+                        // "Empty" is a drive's word. No ISO is chosen here.
+                        None => ("Selected ISO", if has_iso { file.as_str() } else { "None" }),
                     };
                     let disk = match self.manager.disk_usage(id) {
                         Ok((_, used)) => {

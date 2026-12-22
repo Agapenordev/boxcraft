@@ -160,7 +160,11 @@ impl Job {
         heading(ui, &self.machine.config.name);
         ui.add_space(12.);
         if let Ok(phase) = self.phase.lock() {
-            Text::new(phase.clone()).role(TypeRole::Title).show(ui);
+            // The spinner says the work goes on while the words stay the same.
+            ui.horizontal(|ui| {
+                craft_ui::display::Spinner::new().show(ui);
+                Text::new(phase.clone()).role(TypeRole::Title).show(ui);
+            });
         }
         if let Some(flag) = &self.cancel {
             if flag.load(Ordering::Acquire) {
@@ -943,7 +947,7 @@ fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Op
         }
         Ok(text) if text.is_empty() => caption(ui, "Nothing recorded yet. Entries appear after the next start."),
         Ok(text) => drop(ui.label(egui::RichText::new(text).monospace())),
-        Err(error) => drop(Text::new(error.clone()).show(ui)),
+        Err(error) => problem(ui, error),
     }
     result
 }
@@ -1002,7 +1006,7 @@ fn captures_view(
                 });
             }
         }
-        Err(error) => drop(Text::new(error.clone()).show(ui)),
+        Err(error) => problem(ui, error),
     }
     result
 }
