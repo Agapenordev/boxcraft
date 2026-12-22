@@ -268,7 +268,8 @@ cli=target/debug/boxcraft-cli
 "$cli" catalog
 "$cli" download alpine-32 ./Media
 "$cli" devices
-"$cli" gpu-readiness
+"$cli" gpu-readiness --steps
+"$cli" 3d-readiness
 "$cli" plan /path/to/installer.iso
 "$cli" create "Linux lab" --iso /path/to/installer.iso --cpus 4
 "$cli" list
@@ -320,7 +321,7 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 
 | Host | Provider and display | Works today | Not there |
 | --- | --- | --- | --- |
-| **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment need physical hardware tests. Secure Boot, suspend to disk and UEFI snapshots are pending. |
+| **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment and 3D displays need physical hardware tests. Secure Boot, suspend to disk and UEFI snapshots are pending. |
 | **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. | Guided setup, port forwarding, appliance and disk import and export, device passthrough and background running. The guest runs only while its console is open. No Secure Boot or TPM. |
 | **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, shared folders over 9p, clipboard text in the directions you allow, a guest that keeps running in the background, snapshots when it is a BIOS disk, and imports of other products' machines and disks. An Apple disk has shared folders and a shared clipboard. Windows 11 on Arm through guided setup on a QEMU disk. | Other guided setup, snapshots of an Arm64 disk, port forwarding. Everything in the QEMU list for an Apple disk. A disk never changes its engine. |
 | **Linux Arm64** | KVM | Host probe only. | Booting a guest. |
@@ -332,7 +333,7 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 - releases, installers, signed updates and guest tools of BoxCraft's own;
 - suspend to disk and linked clones;
 - bridged networking, multiple network adapters and a network editor;
-- more than two displays, 3D acceleration and seamless windows.
+- more than two displays, 3D acceleration off Linux and seamless windows. On Linux, 3D displays exist but have not been run on a real GPU.
 
 Disk encryption and a second monitor exist on Linux only.
 

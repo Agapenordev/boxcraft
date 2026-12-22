@@ -473,8 +473,17 @@ enum Command {
     },
     /// List Linux USB and display devices and reasons for blocked assignments.
     Devices,
-    /// Report what GPU passthrough still needs on this Linux host. Reads only, changes nothing.
-    GpuReadiness,
+    /// Report what GPU passthrough still needs on this Linux host, with the host steps for each adapter and
+    /// what is already done. Reads only and changes nothing: you run the steps. Not yet checked on physical GPUs.
+    GpuReadiness {
+        /// Print only the steps, as text to read and paste, instead of the JSON report.
+        #[arg(long)]
+        steps: bool,
+    },
+    /// Report whether a 3D display (--display virgl or venus) can start on this host: QEMU's 3D adapter and
+    /// offscreen display, the render nodes and the default one. Asks QEMU for its help text and changes nothing.
+    #[command(name = "3d-readiness")]
+    Readiness3d,
     /// List pinned images without contacting the network.
     Catalog {
         /// List HTTPS installer references from the bundled osinfo-db.
@@ -643,9 +652,15 @@ struct Options {
     /// auto, bios or uefi
     #[arg(long)]
     firmware: Option<Firmware>,
-    /// Display adapter for QEMU guests on Linux: auto, vga or virtio. Resize-to-window needs virtio.
+    /// Display adapter for QEMU guests on Linux: auto, vga, virtio, virgl (VirtIO 3D with OpenGL) or venus (VirtIO 3D
+    /// with OpenGL and Vulkan). Resize-to-window needs virtio or 3D. 3D needs a Linux host with a GPU and QEMU's 3D
+    /// modules, has no Windows guest driver and is not yet checked on physical GPUs: see 3d-readiness.
     #[arg(long)]
     display: Option<DisplayAdapter>,
+    /// The host GPU render node a 3D display draws with, such as /dev/dri/renderD129, or auto to let BoxCraft pick
+    /// the boot GPU's when the guest starts.
+    #[arg(long)]
+    render_node: Option<String>,
     /// 1 or 2 guest monitors for a QEMU disk boot on Linux. 2 needs a 64-bit guest on the virtio display adapter.
     #[arg(long)]
     monitors: Option<u8>,
@@ -753,6 +768,11 @@ impl Options {
             disk_gib: self.disk_gib.unwrap_or(current.disk_gib),
             firmware: self.firmware.unwrap_or(current.firmware),
             display: self.display.unwrap_or(current.display),
+            render_node: match self.render_node.as_deref() {
+                None => current.render_node,
+                Some("auto") => None,
+                Some(node) => Some(node.to_owned()),
+            },
             monitors: self.monitors.unwrap_or(current.monitors),
             architecture: self.architecture.unwrap_or(current.architecture),
             network: self.network.unwrap_or(current.network),
@@ -785,6 +805,45 @@ impl Options {
             guest_agent: self.guest_agent.or(current.guest_agent),
         }
     }
+}
+
+/// The passthrough report as text: each adapter, its warnings, and the host steps with what is done.
+fn passthrough_steps(report: &boxcraft_engine::GpuReadiness) -> String {
+    use std::fmt::Write as _;
+    if !report.supported {
+        return "GPU passthrough is offered on Linux x86-64 hosts only.\n".into();
+    }
+    let mut text = format!(
+        "{}\nBoxCraft runs none of these commands. Run them yourself, then run gpu-readiness again.\n",
+        report.note
+    );
+    if report.gpus.is_empty() {
+        text.push_str("\nNo display adapters found.\n");
+    }
+    for gpu in &report.gpus {
+        let _ = writeln!(text, "\n{} {}", gpu.address, gpu.name.as_deref().unwrap_or("Display adapter"));
+        let _ = writeln!(
+            text,
+            "  {}",
+            gpu.blocked.as_deref().map_or("Ready to pass to a guest".into(), |why| format!("Blocked: {why}"))
+        );
+        for warning in &gpu.warnings {
+            let _ = writeln!(text, "  Note: {warning}");
+        }
+        if gpu.guide.is_empty() {
+            for step in &gpu.steps {
+                let _ = writeln!(text, "  - {step}");
+            }
+        }
+        for (n, step) in gpu.guide.iter().enumerate() {
+            let _ = writeln!(text, "  {}. {} [{}]", n + 1, step.title, if step.done { "done" } else { "to do" });
+            let _ = writeln!(text, "     {}", step.detail);
+            for command in &step.commands {
+                let _ = writeln!(text, "     $ {command}");
+            }
+        }
+    }
+    text
 }
 
 /// Read exactly `count` passphrase lines from a pipe, never from a terminal or an argument.
@@ -1296,7 +1355,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             boxcraft_engine::snapshot_listing(&manager.snapshot_tree(id)?)
         }
         Command::Devices => json!(boxcraft_engine::devices()),
-        Command::GpuReadiness => json!(boxcraft_engine::gpu_readiness()),
+        Command::GpuReadiness { steps: false } => json!(boxcraft_engine::gpu_readiness()),
+        Command::GpuReadiness { steps: true } => {
+            print!("{}", passthrough_steps(&boxcraft_engine::gpu_readiness()));
+            return Ok(None);
+        }
+        Command::Readiness3d => json!(boxcraft_engine::readiness_3d(true)),
         Command::Live { id, iso, usb, gpu, emulate_with } => {
             let manager = open()?;
             let session =
