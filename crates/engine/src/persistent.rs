@@ -712,15 +712,20 @@ mod qemu {
         pub fn windows_wants_drivers(&self, id: MachineId) -> bool {
             matches!(self.windows_target(id), Ok(guided::windows::Target::Arm { .. }))
         }
-        /// The pinned VirtIO driver disc in the library's Media folder, downloaded there first when it
-        /// is missing. Its size and SHA-256 are checked either way, and a file that does not match is
-        /// left alone and reported. Call this only when the user asked for the disc or was told.
+        /// Where guided Windows setup takes the VirtIO drivers from: the ones this package carries,
+        /// or else the pinned driver disc in the library's Media folder, downloaded there first when
+        /// it is missing. The disc's size and SHA-256 are checked either way, and a file that does not
+        /// match is left alone and reported. Call this only when the user asked for the drivers or was told.
         pub fn driver_disc(
             &self,
             progress: &mut dyn FnMut(&'static str, u64, u64) -> bool,
-        ) -> Result<std::path::PathBuf, String> {
+        ) -> Result<crate::DriverDisc, String> {
+            if let Some(dir) = boxcraft_model::tools::bundled_drivers() {
+                return Ok(crate::DriverDisc::Bundled(dir));
+            }
             let media = self.path().with_file_name("Media");
             crate::catalog::download(crate::catalog::VIRTIO_WIN, &media, progress)
+                .map(crate::DriverDisc::Pinned)
                 .map_err(|e| format!("The VirtIO driver disc could not be prepared in {}: {e}", media.display()))
         }
         /// Boots the installer disc with an answer disc and lets Setup restart the guest. With
@@ -735,7 +740,7 @@ mod qemu {
             id: MachineId,
             iso: &Path,
             answers: &guided::windows::Answers,
-            drivers: Option<&Path>,
+            drivers: Option<&crate::DriverDisc>,
         ) -> Result<LiveSession, String> {
             use guided::windows::Target;
             let target = self.windows_target(id)?;
@@ -743,19 +748,34 @@ mod qemu {
             if machine.disk.is_some() {
                 return Err("Guided installation requires a new disk. Existing disks cannot be selected.".into());
             }
-            // Checked before anything is created: only the pinned disc is ever attached.
-            if let Some(disc) = drivers {
-                if !matches!(target, Target::Arm { .. }) {
-                    return Err("The VirtIO driver disc is for an Arm64 machine, whose network adapter is VirtIO. This machine's adapter needs no added driver.".into());
-                }
-                match crate::catalog::verify_pinned(crate::catalog::VIRTIO_WIN, disc, &mut |_, _, _| true) {
-                    Ok(true) => {}
-                    Ok(false) => return Err(format!("The VirtIO driver disc {} is missing.", disc.display())),
-                    Err(e) => {
-                        return Err(format!("{} is not the pinned VirtIO driver disc: {e}", disc.display()));
-                    }
-                }
+            // Checked before anything is created: only the pinned disc, or a disc of the bundled
+            // drivers made from files that match the manifest built into BoxCraft, is ever attached.
+            if drivers.is_some() && !matches!(target, Target::Arm { .. }) {
+                return Err("The VirtIO driver disc is for an Arm64 machine, whose network adapter is VirtIO. This machine's adapter needs no added driver.".into());
             }
+            // The disc made from the bundle lives until QEMU has opened it, which keeps it open for
+            // the whole installation through every restart.
+            let mut _bundle_disc = None;
+            let drivers = match drivers {
+                None => None,
+                Some(crate::DriverDisc::Pinned(disc)) => {
+                    match crate::catalog::verify_pinned(crate::catalog::VIRTIO_WIN, disc, &mut |_, _, _| true) {
+                        Ok(true) => {}
+                        Ok(false) => return Err(format!("The VirtIO driver disc {} is missing.", disc.display())),
+                        Err(e) => {
+                            return Err(format!("{} is not the pinned VirtIO driver disc: {e}", disc.display()));
+                        }
+                    }
+                    Some(disc.clone())
+                }
+                Some(crate::DriverDisc::Bundled(dir)) => {
+                    let disc = boxcraft_io::drivers::disc(dir)?;
+                    let path = disc.path.clone();
+                    _bundle_disc = Some(disc);
+                    Some(path)
+                }
+            };
+            let drivers = drivers.as_deref();
             let cfg = &machine.config;
             managed::preflight(cfg, true)?;
             let tpm = match target {

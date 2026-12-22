@@ -32,8 +32,29 @@ pub mod third_party;
 pub use boxcraft_io::storage::{
     DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
 };
+pub use boxcraft_model::tools::bundled_drivers;
 pub use boxcraft_model::{DataDisk, Disk, Forward, Share, Transport};
 pub use persistent::AUTOSTART_DELAY;
+
+/// Where guided Windows setup takes the VirtIO drivers from, as [`Manager::driver_disc`] found them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriverDisc {
+    /// The Windows 10 and 11 drivers this package carries, in this folder. A disc of them is made
+    /// for each installation after every file is checked.
+    Bundled(std::path::PathBuf),
+    /// The whole pinned driver disc, downloaded into the library's Media folder.
+    Pinned(std::path::PathBuf),
+}
+
+impl DriverDisc {
+    /// What the CLI and MCP report: the folder or the disc, and which it is.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Bundled(dir) => format!("bundled with BoxCraft: {}", dir.display()),
+            Self::Pinned(disc) => disc.display().to_string(),
+        }
+    }
+}
 pub use setup::{SetupPlan, plan_install};
 use std::path::{Path, PathBuf};
 pub use storage::{DiskRemoval, EngineChoice, EngineOffer, KeptDisk, disk_engines, keep_hyperv_disks};

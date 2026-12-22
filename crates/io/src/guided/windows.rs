@@ -87,11 +87,18 @@ pub fn add_network_driver(media: Media) -> String {
     format!(r#"cmd /c "for %d in ({DISC_LETTERS}) do @if exist %d:\{inf} pnputil /add-driver %d:\{inf} /install""#)
 }
 
-/// Said before guided setup fetches or attaches the driver disc, and by `guest-tools`.
-pub fn drivers_notice() -> String {
+/// Said before guided setup attaches the driver disc. `bundled` says whether it is made from the
+/// drivers this package carries, or downloaded.
+pub fn drivers_notice(bundled: bool) -> String {
     let disc = crate::catalog::virtio_win();
+    if bundled {
+        return format!(
+            "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches a disc of the Windows 10 and 11 drivers from {}, which the Fedora Project publishes and this BoxCraft package carries, checked against the list built into BoxCraft, and the answer file adds its network driver to Windows. Nothing is downloaded.",
+            disc.name
+        );
+    }
     format!(
-        "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches the {} disc ({} MiB, {}), which the Fedora Project publishes and BoxCraft does not include, and the answer file adds its network driver to Windows. The disc is downloaded once into the library's Media folder and its SHA-256 is checked before it is used.",
+        "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches the {} disc ({} MiB, {}), which the Fedora Project publishes, and the answer file adds its network driver to Windows. This BoxCraft carries no copy of its drivers, so the disc is downloaded once into the library's Media folder and its SHA-256 is checked before it is used.",
         disc.name,
         disc.iso_size.div_ceil(1 << 20),
         disc.url
@@ -99,8 +106,9 @@ pub fn drivers_notice() -> String {
 }
 
 /// What guided Windows setup does that the user must read before it starts: which of Setup's checks
-/// the answer file skips for this machine, where the password goes, and whether the driver disc is used.
-pub fn notice(target: Target, drivers: bool) -> String {
+/// the answer file skips for this machine, where the password goes, and whether the driver disc is
+/// used: `drivers` is `None` without it, and otherwise whether it is made from bundled drivers.
+pub fn notice(target: Target, drivers: Option<bool>) -> String {
     const KEY: &str = "BoxCraft presses a key once at the disc's \"Press any key to boot from CD or DVD\" prompt.";
     let checks = match target {
         Target::Uefi => format!(
@@ -116,7 +124,7 @@ pub fn notice(target: Target, drivers: bool) -> String {
     };
     // A Mac has no memory-backed folder like /dev/shm.
     let held = if cfg!(target_os = "macos") { "in your account's private temporary folder" } else { "held in memory" };
-    let drivers = if drivers { format!(" {}", drivers_notice()) } else { String::new() };
+    let drivers = drivers.map(|bundled| format!(" {}", drivers_notice(bundled))).unwrap_or_default();
     format!(
         "{checks} Windows Setup accepts no password hash: the password is written as typed to an answer disc {held}, which is removed once the installer has opened it. Without a product key Windows is installed without one and is not activated. Setup runs offline and powers the machine off when the new account has signed in.{drivers}"
     )
@@ -409,11 +417,11 @@ mod tests {
         assert_eq!(text.matches("<DiskID>0</DiskID>").count(), 2);
         // The review says which of the two happens, and never both.
         assert!(
-            notice(Target::Uefi, false).contains("skips none") && !notice(Target::Uefi, false).contains("to skip its")
+            notice(Target::Uefi, None).contains("skips none") && !notice(Target::Uefi, None).contains("to skip its")
         );
         assert!(
-            notice(Target::Bios, false).contains("to skip its TPM 2.0")
-                && !notice(Target::Bios, false).contains("skips none")
+            notice(Target::Bios, None).contains("to skip its TPM 2.0")
+                && !notice(Target::Bios, None).contains("skips none")
         );
     }
 
@@ -431,8 +439,7 @@ mod tests {
         assert!(without.contains("BypassSecureBootCheck") && without.contains("BypassTPMCheck"));
         assert!(!autounattend(&answers(), Target::Uefi, false).unwrap().contains("arm64"));
         // The review names what is skipped, and nothing more.
-        let (told, told_without) =
-            (notice(Target::Arm { tpm: true }, false), notice(Target::Arm { tpm: false }, false));
+        let (told, told_without) = (notice(Target::Arm { tpm: true }, None), notice(Target::Arm { tpm: false }, None));
         assert!(told.contains("skip its Secure Boot check") && told.contains("checks the TPM itself"));
         assert!(told_without.contains("skip its TPM 2.0 and Secure Boot checks"));
     }
@@ -461,9 +468,12 @@ mod tests {
         let without = autounattend(&answers(), Target::Arm { tpm: true }, false).unwrap();
         assert!(!without.contains("pnputil") && !without.contains("NetKVM"));
         // The review names the disc and where it comes from only when it is used.
-        let told = notice(Target::Arm { tpm: true }, true);
+        let told = notice(Target::Arm { tpm: true }, Some(false));
         assert!(told.contains(crate::catalog::virtio_win().url) && told.contains("SHA-256 is checked"));
-        assert!(!notice(Target::Arm { tpm: true }, false).contains("VirtIO"));
+        // A package that carries the drivers says so and promises no download.
+        let bundled = notice(Target::Arm { tpm: true }, Some(true));
+        assert!(bundled.contains("Nothing is downloaded") && !bundled.contains(crate::catalog::virtio_win().url));
+        assert!(!notice(Target::Arm { tpm: true }, None).contains("VirtIO"));
         // The command for an installed guest finds the disc the same way and installs on the adapter.
         let typed = add_network_driver(Media::Arm64);
         assert!(typed.contains(r"%d:\NetKVM\w11\ARM64\netkvm.inf /install") && !typed.contains("%%"));
