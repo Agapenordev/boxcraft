@@ -2918,7 +2918,9 @@ fn a_completion_line_on_the_install_port_counts_as_a_finished_install() {
     assert!(run.installed());
     fs::write(root.path().join(INSTALL_PORT_LOG), "BOXCRAFT_INSTALLED_NOT").unwrap();
     assert!(!run.installed());
+}
 
+#[test]
 fn a_windows_guest_is_named_by_its_version_not_its_registry_name() {
     let clean = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     // As a Windows 11 guest's agent answered (qemu-ga 0.1.302, build 26300).
