@@ -1052,7 +1052,11 @@ impl Desktop {
                         }
                         "Installer finished. Choose Start from disk to check the guest login.".into()
                     } else {
-                        "Installation stopped before completion. The disk has been kept.".into()
+                        // The engine's account of it, which says when completion cannot be reported at all,
+                        // as for Windows on Arm, instead of claiming that setup stopped early.
+                        self.manager
+                            .install_state(active.id)
+                            .unwrap_or_else(|| "Installation stopped before completion. The disk has been kept.".into())
                     }
                 } else if self.manager.is_suspended(active.id) {
                     drives::SUSPENDED.into()
