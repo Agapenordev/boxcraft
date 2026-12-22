@@ -431,8 +431,8 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let mut manager = crate::Manager::open(Some(dir.path().join("lab.json"))).unwrap();
-        // Two CPUs, the image's minimum, fit every runner; the suggestion's four may not.
-        let config = Definition { cpus: 2, ..suggest_macos(&image(2, 4), Definition::default()) };
+        // The image's minimum, two CPUs and 4 GiB, fits every runner; the suggestion's 4 CPUs and 8 GiB may not.
+        let config = Definition { cpus: 2, memory_mib: 4096, ..suggest_macos(&image(2, 4), Definition::default()) };
         let id = manager.create(config).unwrap();
         if boxcraft_io::storage::free_bytes(dir.path()).is_none() {
             return;
