@@ -5,7 +5,7 @@ use boxcraft_engine::catalog::{self, IMAGES, Image, TransferRate};
 use boxcraft_engine::osinfo::{self, Reference};
 use craft_behavior::Proposal;
 use craft_ui::contract::{PopupKind, ShowContainer as _, Trigger};
-use craft_ui::display::{Divider, Progress};
+use craft_ui::display::{Divider, Elide, Progress};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::Env;
@@ -295,10 +295,10 @@ impl Catalog {
                 detail += &format!("   ·   {}", words.time_left.fill(&[("time", &time)]));
             }
             caption(ui, &detail);
-            // The same progress for assistive technology: a progress indicator named by the image, with its
-            // fraction as the value. A transfer of unknown size has no end, so it reports none.
+            // The same progress for assistive technology: a progress indicator named by the image and its phase,
+            // with its fraction as the value. A transfer of unknown size has no end, so it reports none.
             let bar = if total == 0 { Progress::indeterminate() } else { Progress::new(n as f32 / total as f32) };
-            bar.label(job.name.clone()).sizing(Sizing::FillWidth).show(ui);
+            bar.label(format!("{}: {phase}", job.name)).sizing(Sizing::Fill).show(ui);
             if action(ui, "Cancel download", "x_circle", Variant::SECONDARY) {
                 job.cancel.store(true, Ordering::Relaxed);
             }
@@ -361,7 +361,7 @@ impl Catalog {
         }
         caption(ui, &self.filters.summary());
         if !self.error.is_empty() {
-            Text::new(self.error.clone()).show(ui);
+            problem(ui, &self.error);
         }
         if let Some(job) = &self.osinfo_job {
             match job.try_recv() {
@@ -452,8 +452,9 @@ impl Catalog {
                     }
                 }
                 Installer::Windows { name, url } => {
+                    // This one leaves the app for Microsoft's site, and its button says so.
                     installer_row(ui, "Windows", name, "Microsoft download page", |ui| {
-                        if iso_action(ui, false, false) {
+                        if iso_button("Open page", "globe").show(ui).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                         }
                     });
@@ -513,7 +514,7 @@ impl Catalog {
             }
         }
         if !found {
-            caption(ui, "No matching images. Change the search or show all architectures.")
+            caption(ui, "No matching installers. Change the search or the filters.")
         }
         None
     }
@@ -619,13 +620,14 @@ fn installer_rows<T>(ui: &mut Ui, entries: &[T], columns: usize, mut row: impl F
 }
 
 fn installer_row<R>(ui: &mut Ui, distro: &str, name: &str, details: &str, button: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.separator();
+    Divider::horizontal().show(ui);
     ui.horizontal(|ui| {
         crate::guest_icons::show_sized(ui, distro, name, 36.);
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - 164.).max(100.));
             Text::new(name.to_owned()).role(TypeRole::Title).show(ui);
-            caption(ui, details);
+            // One line: a narrow row cuts the end instead of leaving a separator hanging before the wrap.
+            Text::new(details.to_owned()).shade(Shade::Muted).elide(Elide::End).show(ui);
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button).inner
     })
