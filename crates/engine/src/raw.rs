@@ -46,6 +46,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::NetworkDelay => "config.network_delay_ms",
         Invalid::SecureBoot => "config.secure_boot",
         Invalid::Monitors(_) => "config.monitors",
+        Invalid::Firmware(_) => "config.firmware",
         Invalid::RemotePort => "config.remote_display",
         Invalid::DiskProfile => "config.disk_gib",
         Invalid::ForwardFormat | Invalid::ForwardPorts | Invalid::ForwardLimit | Invalid::ForwardConflict(..) => {
@@ -198,6 +199,7 @@ impl Manager {
         let slot = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Refusal::plain("Machine not found"))?;
         *slot = edited.clone();
         next.validate()
+            .and_then(|()| super::firmware_change(Some(&current.config), &edited.config))
             .map_err(|invalid| Refusal { setting: setting_of(&invalid, &edited), message: invalid.to_string() })?;
         Ok(edited)
     }
