@@ -73,10 +73,12 @@ Always name a scratch library. The walk reads and saves no preferences, so yours
 | --- | --- |
 | `shot NAME` | Save NAME.png at 1000 × 700, and NAME.txt with the accessible role and name of every widget. |
 | `click LABEL`, `rclick LABEL` | Click or right-click the widget with that accessible name, such as `click New` or `rclick Alpine, Alpine Linux   ·   Powered off`. An open menu's item wins over a button of the same name. A name that is not on screen is listed in log.txt: `NOT FOUND` when no widget has it, and `OFF SCREEN` when the widget lies outside the window, such as a button below the fold of a long page, and nothing is clicked. Make the window taller with `size`, or `scroll` it into view first. |
-| `focus LABEL` | Move keyboard focus to that widget, as a screen reader does. `key Enter` or `key Space` then presses it, which checks a control without the pointer. |
+| `focus-on LABEL` | Move keyboard focus to that widget, as a screen reader does. `key Enter` or `key Space` then presses it, which checks a control without the pointer. |
 | `double LABEL` | Double-click that widget. On a machine row this starts the machine or opens its console, so it starts a real guest where `click Start VM` would. |
 | `at X Y`, `move X Y`, `scroll X Y DY` | Click a point, move the pointer there, or turn the wheel there by DY points (negative scrolls down). |
 | `type TEXT`, `key NAME`, `keys TEXT` | Type into the focused host field, press a key such as `Escape`, or press the keys of a US keyboard one by one, which is what a guest with input reads. |
+| `chord KEYS` | Press a key with modifiers, such as `chord cmd+N` or `chord shift+Tab`. `cmd` is Command on a Mac and Ctrl elsewhere; `ctrl`, `alt` and `shift` are the others. |
+| `focus TAG` | List in log.txt the role and name of the accessibility node that has keyboard focus, such as `FOCUS TAG: Some(Node(Button)) Some("New")`. Use it after `key Tab` to check the Tab order. |
 | `size W H`, `wait MS` | Resize the window, or let a running guest draw. |
 | `until MS LABEL` | Wait until that widget can be clicked, such as the end of a verification or a guest powering off. Past MS milliseconds the step is listed in log.txt. |
 | `iso PATH` | Attach an ISO to the selected machine, as **Choose ISO…** would. |

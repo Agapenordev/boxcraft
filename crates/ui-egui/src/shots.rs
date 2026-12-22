@@ -124,7 +124,7 @@ fn walk_the_desktop_offscreen() {
                 None => log += &format!("NOT FOUND {rest}\n"),
             },
             // Keyboard focus, as a screen reader or Tab puts it there. `key Enter` or `key Space` then presses it.
-            "focus" => match find(&fixture, rest, false) {
+            "focus-on" => match find(&fixture, rest, false) {
                 Some(target) => {
                     fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &target);
                     fixture.settle();
@@ -206,6 +206,29 @@ fn walk_the_desktop_offscreen() {
                 let key = egui::Key::from_name(rest).expect("key name");
                 fixture.key(key, egui::Modifiers::NONE);
                 fixture.settle();
+            }
+            // A key with modifiers, such as `chord cmd+N` or `chord shift+Tab`.
+            "chord" => {
+                let mut modifiers = egui::Modifiers::NONE;
+                let parts: Vec<&str> = rest.split('+').collect();
+                for part in &parts[..parts.len() - 1] {
+                    match *part {
+                        "cmd" => modifiers |= egui::Modifiers::COMMAND,
+                        "ctrl" => modifiers |= egui::Modifiers::CTRL,
+                        "alt" => modifiers |= egui::Modifiers::ALT,
+                        "shift" => modifiers |= egui::Modifiers::SHIFT,
+                        other => panic!("modifier {other}"),
+                    }
+                }
+                let key = egui::Key::from_name(parts[parts.len() - 1]).expect("key name");
+                fixture.key(key, modifiers);
+                fixture.settle();
+            }
+            // Log the node that has keyboard focus, as a screen reader is told: `FOCUS <tag>: <role> <name>`.
+            "focus" => {
+                let tree = fixture.tree();
+                let key = craft_ui::testing::access::focused_key(tree);
+                log += &format!("FOCUS {rest}: {:?} {:?}\n", tree.role_of(key), tree.name_of(key));
             }
             "size" => {
                 let mut xy = rest.split(' ').map(|n| n.parse::<f32>().expect("number"));
@@ -326,43 +349,135 @@ fn a_disabled_start_says_why_and_machine_keys_run_only_the_commands_that_are_on(
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// A command key pressed while the search field has the keys is not a manager command: the field is being typed in.
+/// A field's accessible name starts with the text it shows, so voice control reaches it by what is on screen.
 #[test]
-fn machine_keys_do_nothing_while_a_text_field_has_the_keys() {
-    use craft_keymap::{Chord, Key, Mods};
-    let folder = std::env::temp_dir().join(format!("boxcraft-typing-{}", std::process::id()));
+fn the_download_pages_search_field_is_named_by_what_it_shows() {
+    let folder = std::env::temp_dir().join(format!("boxcraft-search-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("scratch folder");
-    let library = folder.join("library.json");
-    let mut manager = Manager::open(Some(library.clone())).expect("library");
-    manager.create(boxcraft_engine::Definition { name: "Keys".into(), ..Default::default() }).expect("machine");
-    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let app = Rc::new(RefCell::new(Late(None, folder.join("library.json"), None)));
     let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
     fixture.window(egui::vec2(1000., 700.));
     fixture.settle();
-    // Whether Remove asked its question, and whether another page (New machine, Settings) took the manager's place.
-    let state = |app: &Rc<RefCell<Late>>| {
-        let app = app.borrow();
-        let desktop = app.0.as_ref().expect("desktop");
-        (desktop.confirm_remove, desktop.busy())
-    };
-    let search = fixture.by_label("Search machines").expect("search field");
-    fixture.click(&search);
+    let download = find(&fixture, "Download ISO", false).expect("Download ISO");
+    fixture.click(&download);
     fixture.settle();
-    fixture.type_text("ke");
-    fixture.settle();
-    for key in [Key::R, Key::N, Key::S, Key::O, Key::L, Key::E] {
-        fixture.chord(Chord::new(Mods::CMD, key));
-        fixture.settle();
-        assert_eq!(state(&app), (false, false), "{key:?} ran a command from the search field");
+    fixture.idle(2);
+    // Each empty text field on the page, by its name, and the text drawn inside it: its placeholder.
+    let tree = fixture.tree();
+    let fields: Vec<(&str, Vec<&str>)> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key).is_some_and(|role| format!("{role:?}").contains("TextInput")))
+        .filter_map(|key| {
+            let rect = fixture.target(key)?.rect;
+            let shown = fixture.texts().iter().filter(|run| rect.contains_rect(run.rect)).map(|run| run.text.as_str());
+            Some((tree.name_of(key).unwrap_or_default(), shown.collect()))
+        })
+        .collect();
+    assert!(fields.iter().any(|(_, shown)| !shown.is_empty()), "no field shows a placeholder: {fields:?}");
+    for (name, shown) in &fields {
+        for text in shown {
+            assert!(name.starts_with(text), "a field shows {text:?} but is named {name:?}");
+        }
     }
-    assert_eq!(app.borrow().0.as_ref().expect("desktop").filter, "ke");
-    // Away from the field the same key asks its question again.
-    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
-    fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Save changes says every refusal beside the field it is about, in the category that holds it, with the focus there
+/// and an alert for a screen reader, and the status line repeats it. A refusal about no field is said above Save.
+#[test]
+fn a_refused_save_is_said_beside_its_field_and_reads_out() {
+    let folder = std::env::temp_dir().join(format!("boxcraft-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let mut manager = Manager::open(Some(library.clone())).expect("library");
+    manager.create(boxcraft_engine::Definition { name: "Zed".into(), ..Default::default() }).expect("machine");
+    manager.create(boxcraft_engine::Definition { name: "Fedora lab".into(), ..Default::default() }).expect("machine");
+    let app = Rc::new(RefCell::new(Late(None, library.clone(), None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
     fixture.settle();
-    fixture.chord(Chord::new(Mods::CMD, Key::R));
-    fixture.settle();
-    assert_eq!(state(&app), (true, false));
+    let click = |fixture: &mut craft_ui::testing::Fixture, label: &str| {
+        // Save changes sits below the window on a long page, and the categories above it once scrolled down. The
+        // page shows between the toolbar and the status line.
+        let page = egui::Rect::from_x_y_ranges(0.0..=1000., 100.0..=650.);
+        for wheel in [2000., -2000.] {
+            if find(fixture, label, false).is_some_and(|target| page.contains(target.center())) {
+                break;
+            }
+            fixture.frame(vec![egui::Event::PointerMoved(egui::pos2(600., 400.))]);
+            fixture.frame(vec![craft_ui::testing::pointer::wheel(wheel)]);
+            fixture.settle();
+        }
+        let target = find(fixture, label, false).unwrap_or_else(|| panic!("{label} on screen"));
+        fixture.click(&target);
+        fixture.settle();
+    };
+    let replace = |fixture: &mut craft_ui::testing::Fixture, field: &str, text: &str| {
+        click(fixture, field);
+        fixture.key(egui::Key::A, egui::Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.settle();
+    };
+    // What the page says: the alerts, the category rows marked, the focused field and the status line.
+    let said = |fixture: &craft_ui::testing::Fixture, app: &Rc<RefCell<Late>>| {
+        let tree = fixture.tree();
+        let named = |role: &str| -> Vec<String> {
+            tree.keys()
+                .into_iter()
+                .filter(|key| tree.role_of(*key).is_some_and(|r| format!("{r:?}").contains(role)))
+                .filter_map(|key| tree.name_of(key).map(str::to_owned))
+                .collect()
+        };
+        let categories = ["General", "System"];
+        let marked: Vec<String> = named("ListItem")
+            .into_iter()
+            .filter(|name| categories.iter().any(|c| name.starts_with(&format!("{c},"))))
+            .collect();
+        let rect = fixture.ctx().memory(|m| m.focused()).and_then(|id| fixture.ctx().read_response(id)).map(|r| r.rect);
+        let focused = tree
+            .keys()
+            .into_iter()
+            .filter(|key| tree.role_of(*key).is_some_and(|r| format!("{r:?}").contains("TextInput")))
+            .find(|key| fixture.target(*key).zip(rect).is_some_and(|(target, rect)| rect.contains(target.center())))
+            .and_then(|key| tree.name_of(key).map(str::to_owned));
+        let status = app.borrow().0.as_ref().expect("desktop").message.clone();
+        (named("Alert"), marked, focused, status)
+    };
+    click(&mut fixture, "Settings");
+    replace(&mut fixture, "Name", "Fedora lab");
+    click(&mut fixture, "Save changes");
+    let (alerts, marked, focused, status) = said(&fixture, &app);
+    assert!(status.contains("already exists"), "{status}");
+    assert_eq!(alerts, std::slice::from_ref(&status), "the refusal is on the page as an alert");
+    assert!(marked.len() == 1 && marked[0].starts_with("General"), "{marked:?}");
+    assert_eq!(focused.as_deref(), Some("Name"));
+    let names: Vec<_> =
+        app.borrow().0.as_ref().expect("desktop").manager.machines().iter().map(|m| m.config.name.clone()).collect();
+    assert_eq!(names, ["Zed", "Fedora lab"], "nothing was saved");
+
+    // A field of another category: that category is selected and its field takes the focus.
+    replace(&mut fixture, "Name", "Zed");
+    click(&mut fixture, "System");
+    replace(&mut fixture, "Memory (MiB)", "abc");
+    click(&mut fixture, "General");
+    click(&mut fixture, "Save changes");
+    let (alerts, marked, focused, status) = said(&fixture, &app);
+    assert!(!status.is_empty() && alerts == std::slice::from_ref(&status), "{alerts:?} {status}");
+    assert!(marked.len() == 1 && marked[0].starts_with("System"), "{marked:?}");
+    assert_eq!(focused.as_deref(), Some("Memory (MiB)"));
+    assert!(find(&fixture, "Memory (MiB)", false).is_some(), "System is shown");
+
+    // A refusal about no field: the machine went away under the open page.
+    replace(&mut fixture, "Memory (MiB)", "2048");
+    let mut other = Manager::open(Some(library)).expect("library");
+    let zed = other.machines()[0].id;
+    other.remove(zed).expect("removed elsewhere");
+    click(&mut fixture, "Save changes");
+    let (alerts, marked, _, status) = said(&fixture, &app);
+    assert!(!status.is_empty() && alerts == std::slice::from_ref(&status), "{alerts:?} {status}");
+    assert!(marked.is_empty(), "{marked:?}");
     drop(fixture);
     let _ = std::fs::remove_dir_all(folder);
 }
@@ -421,7 +536,7 @@ fn a_machines_actions_are_one_row_under_its_name_and_wrap_in_a_narrow_window() {
         };
         // The page is to the right of the machine list, and its first section is under the row.
         let general = bounds("Label", "General").pop().expect("General section");
-        let rows = tree.keys().into_iter().filter(|key| format!("{:?}", tree.role_of(*key)).contains("ListItem"));
+        let rows = tree.keys().into_iter().filter(|key| format!("{:?}", tree.role_of(*key)).contains("TreeItem"));
         let list = rows.filter_map(|key| Some(fixture.target(key)?.rect)).next().expect("the machine's row");
         let mut page: Vec<(&str, egui::Rect)> = tree
             .keys()
@@ -507,6 +622,112 @@ fn removing_a_running_machine_names_the_folder_that_stays() {
     assert!(names.contains(&"Power off and remove definition only"), "{names:?}");
     // Nothing is powered off or removed until a choice is made.
     assert!(app.borrow().0.as_ref().expect("desktop").remove_when_off.is_none());
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The machine list is one Tab stop whose arrow keys move the selection and the keyboard focus together, and
+/// Cmd+N's page starts in its Name field and closes with Escape.
+#[test]
+fn the_machine_list_is_one_tab_stop_with_arrow_keys_and_new_takes_the_focus() {
+    use craft_keymap::{Chord, Key, Mods};
+    use egui::{Key as K, Modifiers};
+    let folder = std::env::temp_dir().join(format!("boxcraft-list-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let mut manager = Manager::open(Some(library.clone())).expect("library");
+    for name in ["Ant", "Bee", "Cat", "Dog", "Eel"] {
+        let definition = boxcraft_engine::Definition { name: name.into(), guest: "Other".into(), ..Default::default() };
+        manager.create(definition).expect("machine");
+    }
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    // The names in list order, and the name of the node with the keyboard focus.
+    let order: Vec<String> = {
+        let app = app.borrow();
+        let desktop = app.0.as_ref().expect("desktop");
+        desktop.manager.listing(desktop.sort, &desktop.starts).iter().map(|m| m.config.name.clone()).collect()
+    };
+    let selected = |app: &Rc<RefCell<Late>>| {
+        let app = app.borrow();
+        let desktop = app.0.as_ref().expect("desktop");
+        desktop.selection.and_then(|id| desktop.manager.get(id).ok()).map(|m| m.config.name.clone())
+    };
+    let focused = |fixture: &craft_ui::testing::Fixture| {
+        let tree = fixture.tree();
+        tree.name_of(craft_ui::testing::access::focused_key(tree)).unwrap_or_default().to_owned()
+    };
+    let row = |name: &str| format!("{name}, Other   ·   Powered off");
+    let first = fixture.by_label(&row(&order[0])).expect("first row");
+    fixture.click(&first);
+    fixture.settle();
+    assert_eq!(selected(&app).as_deref(), Some(order[0].as_str()));
+    assert_eq!(focused(&fixture), row(&order[0]), "a click puts the focus on the row");
+    for (key, at) in [(K::ArrowDown, 1), (K::ArrowDown, 2), (K::ArrowUp, 1), (K::End, order.len() - 1), (K::Home, 0)] {
+        fixture.key(key, Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(selected(&app).as_deref(), Some(order[at].as_str()), "{key:?} selects the row");
+        assert_eq!(focused(&fixture), row(&order[at]), "{key:?} moves the focus with the selection");
+    }
+    // Tab leaves the list from any row: no other row is a stop of its own.
+    fixture.key(K::ArrowDown, Modifiers::NONE);
+    fixture.key(K::Tab, Modifiers::NONE);
+    fixture.settle();
+    let after = focused(&fixture);
+    assert!(!order.iter().any(|name| after == row(name)), "Tab went to another row: {after}");
+    fixture.key(K::Tab, Modifiers::SHIFT);
+    fixture.settle();
+    assert_eq!(focused(&fixture), row(&order[1]), "Shift+Tab comes back to the selected row");
+    // New starts in its first field, and Escape closes the page.
+    fixture.chord(Chord::new(Mods::CMD, Key::N));
+    fixture.settle();
+    assert_eq!(focused(&fixture), "Name");
+    fixture.key(K::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(app.borrow().0.as_ref().expect("desktop").editor.is_none(), "Escape cancels New");
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A command key pressed while the search field has the keys is not a manager command: the field is being typed in.
+#[test]
+fn machine_keys_do_nothing_while_a_text_field_has_the_keys() {
+    use craft_keymap::{Chord, Key, Mods};
+    let folder = std::env::temp_dir().join(format!("boxcraft-typing-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let mut manager = Manager::open(Some(library.clone())).expect("library");
+    manager.create(boxcraft_engine::Definition { name: "Keys".into(), ..Default::default() }).expect("machine");
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    // Whether Remove asked its question, and whether another page (New machine, Settings) took the manager's place.
+    let state = |app: &Rc<RefCell<Late>>| {
+        let app = app.borrow();
+        let desktop = app.0.as_ref().expect("desktop");
+        (desktop.confirm_remove, desktop.busy())
+    };
+    let search = fixture.by_label("Search machines").expect("search field");
+    fixture.click(&search);
+    fixture.settle();
+    fixture.type_text("ke");
+    fixture.settle();
+    for key in [Key::R, Key::N, Key::S, Key::O, Key::L, Key::E] {
+        fixture.chord(Chord::new(Mods::CMD, key));
+        fixture.settle();
+        assert_eq!(state(&app), (false, false), "{key:?} ran a command from the search field");
+    }
+    assert_eq!(app.borrow().0.as_ref().expect("desktop").filter, "ke");
+    // Away from the field the same key asks its question again.
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    fixture.settle();
+    fixture.chord(Chord::new(Mods::CMD, Key::R));
+    fixture.settle();
+    assert_eq!(state(&app), (true, false));
     drop(fixture);
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -285,6 +285,84 @@ fn type_text_into_a_running_guest() {
 }
 
 #[test]
+fn a_setting_a_disk_start_refuses_here_is_refused_when_saved_and_one_saved_before_keeps_other_edits() {
+    use boxcraft_engine::Serial;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.json");
+    let mut manager = Manager::open(Some(path.clone())).unwrap();
+    let id = manager.create(sample("Lab")).unwrap();
+    // QEMU has sound and a serial port for a disk guest on Linux only so far.
+    let refuses = manager.runs_on_qemu(id) && !cfg!(target_os = "linux");
+    let sound = |name: &str| Definition { sound: true, ..sample(name) };
+    let names = |refused: String, what: &str| assert!(refused.starts_with(what), "{refused}");
+
+    let created = manager.create(sound("Other"));
+    assert_eq!(created.is_err(), refuses);
+    let edited = manager.update(id, sound("Lab"));
+    assert_eq!(edited.is_err(), refuses);
+    let mut raw: serde_json::Value = serde_json::from_str(&manager.raw_config(id).unwrap()).unwrap();
+    raw["config"]["serial"] = serde_json::to_value(Serial::Log).unwrap();
+    let raw = manager.check_raw_config(id, &raw.to_string());
+    assert_eq!(raw.is_err(), refuses);
+    if refuses {
+        names(created.unwrap_err().to_string(), "Sound for a QEMU disk guest");
+        names(edited.unwrap_err().to_string(), "Sound for a QEMU disk guest");
+        let raw = raw.unwrap_err();
+        assert_eq!(raw.setting.as_deref(), Some("config.serial"));
+        names(raw.message, "A serial port for a QEMU disk guest");
+        assert!(!manager.get(id).unwrap().config.sound);
+    }
+
+    // A library saved with sound on, elsewhere or before this check, still opens, lists and takes other
+    // edits. Adding another setting a start refuses here is still refused.
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = manager.machines().iter().position(|machine| machine.id == id).unwrap();
+    saved["library"]["machines"][at]["config"]["sound"] = true.into();
+    fs::write(&path, saved.to_string()).unwrap();
+    manager.reload().unwrap();
+    assert!(manager.get(id).unwrap().config.sound);
+    manager.update(id, sound("Renamed")).unwrap();
+    assert_eq!(manager.get(id).unwrap().config.name, "Renamed");
+    let serial = manager.update(id, Definition { serial: Serial::Log, ..sound("Renamed") });
+    assert_eq!(serial.is_err(), refuses);
+}
+
+#[test]
+fn virtual_cpus_past_the_host_count_are_refused_on_create_and_edit_and_kept_when_already_saved() {
+    let Some(host) =
+        boxcraft_engine::Host::probe().parallelism.and_then(|n| u16::try_from(n).ok()).filter(|&n| n < 1024)
+    else {
+        return;
+    };
+    let (dir, over) = (tempfile::tempdir().unwrap(), host + 1);
+    let path = dir.path().join("library.json");
+    let mut manager = Manager::open(Some(path.clone())).unwrap();
+    let names = |refused: String| {
+        assert!(refused.contains(&format!("has {host} CPU")) && refused.contains(&format!("not {over}")), "{refused}");
+    };
+    names(manager.create(Definition { cpus: over, ..sample("Big") }).unwrap_err().to_string());
+    assert!(manager.machines().is_empty());
+    let id = manager.create(Definition { cpus: host, ..sample("Lab") }).unwrap();
+    names(manager.update(id, Definition { cpus: over, ..sample("Lab") }).unwrap_err().to_string());
+    let raw = manager.raw_config(id).unwrap();
+    let edited = raw.replacen(&format!("\"cpus\": {host}"), &format!("\"cpus\": {over}"), 1);
+    let refusal = manager.check_raw_config(id, &edited).unwrap_err();
+    assert_eq!(refusal.setting.as_deref(), Some("config.cpus"));
+    names(refusal.message);
+    assert_eq!(manager.get(id).unwrap().config.cpus, host);
+
+    // A library from a computer with more CPUs still opens, lists and takes other edits.
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["library"]["machines"][0]["config"]["cpus"] = over.into();
+    fs::write(&path, saved.to_string()).unwrap();
+    manager.reload().unwrap();
+    assert_eq!(manager.get(id).unwrap().config.cpus, over);
+    manager.update(id, Definition { cpus: over, ..sample("Renamed") }).unwrap();
+    assert_eq!(manager.get(id).unwrap().config.name, "Renamed");
+    manager.update(id, Definition { cpus: host, ..sample("Renamed") }).unwrap();
+}
+
+#[test]
 fn memory_past_what_the_host_has_is_refused_on_create_and_edit_and_kept_when_already_saved() {
     let total = boxcraft_engine::host_memory().total_mib.and_then(|mib| u32::try_from(mib).ok());
     let Some(total) = total.filter(|&mib| mib < 16_777_216) else {

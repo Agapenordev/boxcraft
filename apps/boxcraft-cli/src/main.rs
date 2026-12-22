@@ -679,6 +679,7 @@ struct Options {
     /// is recognized, and is labelled Other otherwise.
     #[arg(long)]
     guest: Option<String>,
+    /// Virtual CPUs, from 1 to the number of CPUs this computer has.
     #[arg(long)]
     cpus: Option<u16>,
     /// Sockets the virtual CPUs are split across evenly, for QEMU guests on Linux. 1 is the default.

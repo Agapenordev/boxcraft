@@ -1286,6 +1286,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         return Err(BRIDGED.into());
     }
     cfg.validate().map_err(text)?;
+    crate::cpus_fit(cfg)?;
     crate::memory_exists(cfg)?;
     crate::qemu_disk(cfg)?;
     if cfg.tpm && !guided {
@@ -1293,18 +1294,21 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     }
     crate::secure_boot_available(cfg.secure_boot)?;
     super::live::nested_allowed(cfg)?;
-    // Off Linux, `qemu_disk` has checked the accelerator, and sound has no checked backend yet.
+    // Off Linux, `qemu_disk` has checked the accelerator. What the saved settings ask for that this host
+    // cannot give is refused here as `create` and `edit` refuse it. A manual installer start is told apart
+    // by `unavailable_here`, which has the plan.
     if !cfg!(target_os = "linux") {
-        if cfg.sound && !guided {
-            return Err(
-                "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into()
-            );
-        }
         // Windows has no free memory check yet.
         if cfg!(target_os = "macos") {
             crate::memory_free(cfg, crate::memory().available_mib)?;
         }
-        return Ok(());
+        if guided {
+            return Ok(());
+        }
+        return match unsupported(cfg).into_iter().find(|(setting, _)| *setting != "monitors") {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        };
     }
     match Host::probe().status {
         Status::Available { max_vcpus, .. } if usize::from(cfg.cpus) <= max_vcpus => {}
@@ -1531,25 +1535,67 @@ fn accelerated(cfg: &Definition) -> (Command, &'static str, String, String) {
     engine
 }
 
+/// The saved settings a start from a QEMU disk refuses on this host, each with the member of the definition
+/// it is about and the reason. `create`, `edit` and the raw configuration refuse them with the same reason
+/// before they are saved, and every start refuses them again. Empty on Linux x86-64, where QEMU has them
+/// all. What a start finds missing on the host, such as swtpm, is not here: installing it fixes the start.
+pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
+    let mut refused = Vec::new();
+    if cfg.tpm
+        && let Err(why) = crate::tpm_offered(cfg.architecture)
+    {
+        refused.push(("tpm", why));
+    }
+    if cfg!(target_os = "linux") {
+        return refused;
+    }
+    // Sound has no checked backend off Linux yet.
+    if cfg.sound {
+        refused.push((
+            "sound",
+            "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into(),
+        ));
+    }
+    let linux_only = [
+        (cfg.monitors == 2 && super::live::display_device(cfg) == "virtio-vga", "monitors", "A second monitor"),
+        // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
+        (!cfg.clipboard.is_off() && !cfg!(target_os = "macos"), "clipboard", "Clipboard sharing"),
+        (cfg.balloon, "balloon", "The memory balloon"),
+        (cfg.remote_display.is_some(), "remote_display", "The remote display"),
+        (cfg.serial != Default::default(), "serial", "A serial port"),
+        (cfg.network == Network::Internal, "network", "The Internal network"),
+        (cfg.network_delay_ms > 0, "network_delay_ms", "A network delay"),
+    ];
+    refused.extend(
+        linux_only
+            .into_iter()
+            .filter(|(wanted, ..)| *wanted)
+            .map(|(_, setting, what)| (setting, linux_only_here(what))),
+    );
+    refused
+}
+
+fn linux_only_here(what: &str) -> String {
+    format!(
+        "{what} for a QEMU disk guest {} a Linux x86-64 host so far. Turn it off in this machine's settings to start it here.",
+        if what == SHARES { "need" } else { "needs" }
+    )
+}
+
 /// What a QEMU disk guest has on Linux only so far. Each is refused by name instead of being left out.
 /// QEMU for macOS serves 9p folders as it does on Linux. QEMU for Windows has no such backend.
 fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
     let cfg = plan.config;
+    let guided = plan.setup.is_some();
     let refused = [
         (plan.key.is_some(), "Disk encryption"),
-        (!plan.shares.is_empty() && plan.setup.is_none() && cfg!(not(target_os = "macos")), SHARES),
+        (!plan.shares.is_empty() && !guided && cfg!(not(target_os = "macos")), SHARES),
         (!plan.devices.is_empty(), "Device passthrough"),
         (run.floppy, "A floppy drive"),
-        (two_monitors(plan), LinuxOnly::SecondMonitor.name()),
-        // An Arm64 guest on a Mac gets one from swtpm. `preflight` has checked that it is there.
-        (wants_tpm(plan) && !LinuxOnly::Tpm.offered(cfg), LinuxOnly::Tpm.name()),
-        // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
-        (!run.clipboard.is_off() && !cfg!(target_os = "macos"), LinuxOnly::Clipboard.name()),
-        (run.balloon, LinuxOnly::Balloon.name()),
-        (LinuxOnly::RemoteDisplay.asked(cfg) && plan.setup.is_none(), LinuxOnly::RemoteDisplay.name()),
-        (LinuxOnly::Serial.asked(cfg) && plan.setup.is_none(), LinuxOnly::Serial.name()),
-        (run.network && LinuxOnly::InternalNetwork.asked(cfg), LinuxOnly::InternalNetwork.name()),
-        (LinuxOnly::NetworkDelay.asked(cfg), LinuxOnly::NetworkDelay.name()),
+        // Guided setup starts without most saved settings. These it keeps.
+        (guided && wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
+        (guided && run.network && cfg.network == Network::Internal, "The Internal network"),
+        (guided && cfg.network_delay_ms > 0, "A network delay"),
         // Guided setup here is on the Arm board: Windows from its disc, or Linux from the installer's
         // kernel. Windows boots no kernel handed to QEMU.
         (
@@ -1559,11 +1605,15 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
             "Guided setup",
         ),
     ];
-    match refused.iter().find(|(wanted, _)| *wanted) {
-        Some((_, what)) => Err(format!(
-            "{what} for a QEMU disk guest {} a Linux x86-64 host so far. Turn it off in this machine's settings to start it here.",
-            if *what == SHARES { "need" } else { "needs" }
-        )),
+    if let Some((_, what)) = refused.iter().find(|(wanted, _)| *wanted) {
+        return Err(linux_only_here(what));
+    }
+    if guided {
+        return Ok(());
+    }
+    // The saved settings, as `create` and `edit` check them. A manual installer start shows one monitor.
+    match unsupported(cfg).into_iter().find(|(setting, _)| *setting != "monitors" || two_monitors(plan)) {
+        Some((_, why)) => Err(why),
         None => Ok(()),
     }
 }
@@ -1709,12 +1759,42 @@ impl LinuxOnly {
         }
     }
 
-    /// Whether this host could give a QEMU disk guest of this definition the feature at all. An Arm64 guest
-    /// on a Mac gets a TPM from swtpm, and a Mac's QEMU shares the clipboard as Linux does.
+    /// Whether this host could give a QEMU disk guest of this definition the feature at all: a start that
+    /// asks for it is not refused by `unsupported`, the list `create`, `edit` and `start` share. An Arm64
+    /// guest on a Mac gets a TPM from swtpm, and a Mac's QEMU shares the clipboard as Linux does.
     pub fn offered(self, cfg: &Definition) -> bool {
-        cfg!(target_os = "linux")
-            || (self == Self::Tpm && crate::tpm_for(cfg).is_ok())
-            || (self == Self::Clipboard && cfg!(target_os = "macos"))
+        match self {
+            _ if cfg!(target_os = "linux") => true,
+            Self::Tpm => crate::tpm_for(cfg).is_ok(),
+            Self::SecureBoot => false,
+            _ => {
+                let member = self.key().trim_start_matches("config.");
+                !unsupported(&self.asking(cfg)).iter().any(|(setting, _)| *setting == member)
+            }
+        }
+    }
+
+    /// The definition with this feature asked for, and the rest as saved.
+    fn asking(self, cfg: &Definition) -> Definition {
+        let mut asking = cfg.clone();
+        match self {
+            Self::SecondMonitor => {
+                asking.monitors = 2;
+                asking.display = boxcraft_model::DisplayAdapter::Virtio;
+            }
+            Self::Tpm => asking.tpm = true,
+            Self::Clipboard => asking.clipboard.to_guest = true,
+            Self::Balloon => asking.balloon = true,
+            Self::RemoteDisplay if asking.remote_display.is_none() => {
+                asking.remote_display = Some(boxcraft_model::RemoteDisplay { port: 5901, address: None });
+            }
+            Self::Serial if asking.serial == Default::default() => asking.serial = boxcraft_model::Serial::Log,
+            Self::InternalNetwork => asking.network = Network::Internal,
+            Self::NetworkDelay if asking.network_delay_ms == 0 => asking.network_delay_ms = 20,
+            Self::Sound => asking.sound = true,
+            _ => {}
+        }
+        asking
     }
 
     /// Whether the saved definition asks for it.
@@ -2177,8 +2257,8 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             balloon: config.balloon,
         };
         assert!(feature.asked(config) && !feature.asked(&x86()), "{feature:?}");
-        // A Mac's QEMU shares the clipboard, so it starts with it.
-        if *feature == LinuxOnly::Clipboard && cfg!(target_os = "macos") {
+        // What this host offers, such as the clipboard on a Mac, starts. The rest is refused by name.
+        if feature.offered(config) {
             assert_eq!(unavailable_here(&plan, &run), Ok(()), "{feature:?}");
             continue;
         }
@@ -2648,6 +2728,11 @@ fn forwarding_only_listens_on_loopback() {
     // Bridged stays saved intent: nothing here may reach a privileged helper.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
+    // A definition saved on a computer with more CPUs is refused before anything is looked up or started.
+    if let Some(host) = crate::cpu_count().and_then(|n| u16::try_from(n).ok()).filter(|&n| n < 1024) {
+        let big = Definition { name: "Lab".into(), cpus: host + 1, ..Default::default() };
+        assert!(preflight(&big, false).unwrap_err().contains(&format!("has {host} CPU")));
+    }
     // A definition saved on a computer with more memory is refused before anything is looked up or started.
     let total = crate::memory().total_mib.and_then(|mib| u32::try_from(mib).ok()).filter(|&mib| mib < 16_777_216);
     if let Some(total) = total {
@@ -3383,20 +3468,33 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     }
     // What has only been checked on Linux is refused by name before QEMU starts, never left out.
     assert_eq!(unavailable_here(&plan(true), &run), Ok(()));
-    let balloon: Instance = serde_json::from_value(
-        json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":true,"balloon":true}),
-    )
-    .unwrap();
-    assert!(
-        unavailable_here(&plan(true), &balloon).unwrap_err().starts_with("The memory balloon for a QEMU disk guest")
-    );
+    // Off Linux, a start from disk refuses each saved setting with the reason `create` and `edit` give for it.
+    // Linux has them all and never asks.
+    for (config, what) in [
+        (Definition { balloon: true, ..config.clone() }, "The memory balloon for a QEMU disk guest"),
+        (Definition { sound: true, ..config.clone() }, "Sound for a QEMU disk guest"),
+        (Definition { serial: boxcraft_model::Serial::Log, ..config.clone() }, "A serial port for a QEMU disk guest"),
+    ] {
+        let saved = unsupported(&config).into_iter().next().map(|(_, why)| why);
+        assert_eq!(
+            saved.as_ref().is_some_and(|why| why.starts_with(what)),
+            cfg!(not(target_os = "linux")),
+            "{saved:?}"
+        );
+        assert_eq!(unavailable_here(&Boot { config: &config, ..plan(false) }, &run).err(), saved);
+    }
     // A Mac's QEMU relays clipboard text over the console's display connection, as on Linux, and
     // the guest gets the agent port for it. One direction is enough.
     let sharing: Instance = serde_json::from_value(json!({
         "id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":false,"clipboard":{"to_host":true}
     }))
     .unwrap();
-    assert_eq!(unavailable_here(&plan(true), &sharing).is_ok(), cfg!(target_os = "macos"));
+    // The start reads the saved setting, which a disk start copies into the instance. Linux never asks.
+    let shared_clipboard = Definition { clipboard: sharing.clipboard, ..config.clone() };
+    assert_eq!(
+        unavailable_here(&Boot { config: &shared_clipboard, ..plan(true) }, &sharing).is_ok(),
+        cfg!(any(target_os = "macos", target_os = "linux"))
+    );
     let args: Vec<_> =
         command(&plan(true), &sharing).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
     assert!(has(&args, "virtserialport,chardev=vdagent,name=com.redhat.spice.0"), "{args:?}");
