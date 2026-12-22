@@ -425,6 +425,10 @@ mod tests {
 
     #[test]
     fn this_computer_checks_a_machine_against_the_library_and_download_volumes() {
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            // Only an Apple silicon Mac can create a macOS guest to check.
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut manager = crate::Manager::open(Some(dir.path().join("lab.json"))).unwrap();
         let id = manager.create(suggest_macos(&image(2, 4), Definition::default())).unwrap();
