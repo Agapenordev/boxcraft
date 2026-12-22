@@ -673,6 +673,8 @@ mod layout_tests {
                 progress: Arc::new(Mutex::new(("Downloading", 1 << 20, 4 << 20))),
                 cancel: Arc::new(AtomicBool::new(false)),
                 result,
+                started: Instant::now(),
+                rate: TransferRate::default(),
             }),
             osinfo_started: true,
             destination: Some(dir.clone()),
