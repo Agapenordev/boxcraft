@@ -74,8 +74,8 @@ forward: a familiar machine manager, a short path from ISO to desktop and the fr
 lab between hosts.
 
 - **Familiar.** A library on the left, hardware settings grouped by kind, and the guest console
-  with its controls in the same window. Double-click a machine to start it or open its console,
-  and right-click it for everything else. The manager's keys are the ones VirtualBox users know,
+  with its controls in the same window. Double-click a machine, or press Enter on it, to start it
+  or open its console, and right-click it, or press Shift+F10, for everything else. The manager's keys are the ones VirtualBox users know,
   with Ctrl, or Command on a Mac: N new machine, S settings, I inspect an appliance to import,
   O clone, L troubleshooting log, R remove, and for a guest in the background P pause or resume
   and T reset. A control that is off says why when you point at it. BoxCraft is an independent

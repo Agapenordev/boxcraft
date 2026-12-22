@@ -12,6 +12,7 @@ use craft_ui::contract::{Bind, Entry, Props as _, SelectMode, Show as _, ShowCol
 use craft_ui::display::Text;
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::ComboBox;
+use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::style::TypeRole;
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -461,10 +462,12 @@ impl Editor {
     pub fn show(&mut self, ui: &mut Ui, status: &Status, session_open: bool) -> Option<Event> {
         let mut event = None;
         let new = self.id.is_none();
+        // A page opened from New or Settings, by its button or its shortcut, starts with the focus in it.
+        let focus = super::opened(ui, ui.make_persistent_id("editor opened"));
         if new {
-            self.setup(ui, &mut event);
+            self.setup(ui, &mut event, focus);
         } else {
-            self.settings(ui, &mut event);
+            self.settings(ui, &mut event, focus);
         }
         ui.add_space(18.);
         let boot = self.boot_offer(status, session_open);
@@ -516,14 +519,14 @@ impl Editor {
             ) {
                 event = Some(Event::Save(None));
             }
-            if Button::new("Cancel").show(ui).clicked() {
+            if super::cancel(ui) {
                 event = Some(Event::Cancel);
             }
         });
         event
     }
 
-    fn setup(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+    fn setup(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
         heading(ui, "New virtual machine");
         caption(ui, "Choose an installer for suggested settings, or fill in the details yourself.");
         ui.add_space(12.);
@@ -543,7 +546,7 @@ impl Editor {
         }
         ui.add_space(18.);
         super::section(ui, "Machine");
-        self.general(ui);
+        self.general(ui, focus);
         ui.add_space(14.);
         super::section(ui, "Hardware");
         if self.expanded {
@@ -575,14 +578,14 @@ impl Editor {
         }
     }
 
-    fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+    fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
         heading(ui, "Machine settings");
         caption(ui, &self.suggested.name);
         ui.add_space(12.);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(CATEGORY_LIST_WIDTH);
-                self.category_list(ui);
+                self.category_list(ui, focus);
             });
             ui.add_space(10.);
             ui.vertical(|ui| {
@@ -593,12 +596,14 @@ impl Editor {
         });
     }
 
-    /// The categories as one list: a single Tab stop before the fields, with arrow keys between its rows.
-    fn category_list(&mut self, ui: &mut Ui) {
+    /// The categories as one list: a single Tab stop before the fields, with arrow keys between its rows. With
+    /// `focus` it takes the focus, as the first control of the page.
+    fn category_list(&mut self, ui: &mut Ui, focus: bool) {
         let rows = keyed(&Category::ALL, |category| *category).with_text(|category| category.label().into());
         let mut selection = Selection::single(self.category);
-        List::<Category>::new("Settings category")
-            .select(SelectMode::Single)
+        let list = List::<Category>::new("Settings category");
+        let list = if focus { list.request_focus(FocusRequest::Take) } else { list };
+        list.select(SelectMode::Single)
             .sizing(Sizing::FillWidth)
             .natural_height(true)
             .selection(Bind::bound(&mut selection))
@@ -675,7 +680,7 @@ impl Editor {
     }
 
     fn general_page(&mut self, ui: &mut Ui) {
-        self.general(ui);
+        self.general(ui, false);
         field(ui, "Group", &mut self.group, "No group");
         ui.horizontal(|ui| {
             field_label(ui, "Notes");
@@ -1084,8 +1089,9 @@ impl Editor {
         );
     }
 
-    fn general(&mut self, ui: &mut Ui) {
-        field(ui, "Name", &mut self.name, "My virtual machine");
+    /// The name and guest fields. With `focus` the name takes the focus, as the first field of the page.
+    fn general(&mut self, ui: &mut Ui, focus: bool) {
+        focused_field(ui, "Name", &mut self.name, "My virtual machine", focus);
         self.guest_picker(ui);
     }
 
@@ -1316,10 +1322,16 @@ fn readout(ui: &mut Ui, label: &'static str, value: &str) {
 }
 
 fn field(ui: &mut Ui, label: &'static str, value: &mut String, hint: &'static str) {
+    focused_field(ui, label, value, hint, false);
+}
+
+/// A field that takes the focus with `focus`.
+fn focused_field(ui: &mut Ui, label: &'static str, value: &mut String, hint: &'static str, focus: bool) {
     ui.horizontal(|ui| {
         field_label(ui, label);
         ui.allocate_ui(egui::vec2(ui.available_width(), 30.), |ui| {
-            TextField::new(label, Bind::bound(value)).id_salt(label).placeholder(hint).sizing(Sizing::Fill).show(ui);
+            let field = TextField::new(label, Bind::bound(value)).id_salt(label).placeholder(hint).sizing(Sizing::Fill);
+            if focus { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
         });
     });
 }
