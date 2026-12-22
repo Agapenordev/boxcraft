@@ -60,7 +60,8 @@ pub(super) struct Running {
     typing: Option<Typing>,
     /// The guest monitor being shown, counted from 0, once the session reports more than one.
     monitor: Option<usize>,
-    /// What the console's commands and menus could do when it was last drawn.
+    /// What the console's commands and menus could do when it was last drawn, for the system menu bar.
+    #[cfg(target_os = "macos")]
     options: Options,
     /// The id of an item of the console's menus chosen in the system menu bar, run at the next draw.
     chosen: Option<String>,
@@ -183,6 +184,7 @@ impl Running {
             guest_text: None,
             sync_time: false,
             monitor: None,
+            #[cfg(target_os = "macos")]
             options: Options::default(),
             chosen: None,
         }
@@ -423,11 +425,13 @@ impl Running {
         };
     }
     /// What the console's commands and menus could do when it was last drawn.
+    #[cfg(target_os = "macos")]
     pub fn options(&self) -> Options {
         self.options
     }
     /// Run this item of the console's menus at the next draw, as a click on it there would, if it is
     /// on then.
+    #[cfg(target_os = "macos")]
     pub fn choose(&mut self, id: &str) {
         self.chosen = Some(id.to_owned());
     }
@@ -692,7 +696,10 @@ impl Running {
             type_text: cfg!(target_os = "windows") && self.session.console().is_some() && !self.session.installing(),
             monitor: self.monitor,
         };
-        self.options = options;
+        #[cfg(target_os = "macos")]
+        {
+            self.options = options;
+        }
         let mut block_input = self.menu_open;
         let mut command = None;
         if !self.menu_open {
