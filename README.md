@@ -293,7 +293,8 @@ resources expose the library and catalog. Add `--allow-capture` to share guest s
 `--allow-write` to allow machine creation, disk allocation, boot, power and snapshot operations.
 Each grant covers the selected library unless you limit the server to one VM with
 `--machine UUID`. To operate a guest, combine `--machine UUID` with `--allow-input` for keys,
-typed text, clicks, drags and the wheel. Only grant these permissions to a client you trust. See the
+typed text, clicks, drags and the wheel, or pass `--allow-library-input` to operate every machine
+of the library, including one the session just created. Only grant these permissions to a client you trust. See the
 [client configuration and tool list](docs/MCP.md).
 
 **Use another computer as a provider.** Build the standalone server with

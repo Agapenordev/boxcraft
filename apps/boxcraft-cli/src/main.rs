@@ -63,9 +63,13 @@ enum Command {
         /// Allow viewing the current console of a running managed VM.
         #[arg(long)]
         allow_capture: bool,
-        /// Allow sending named keys to the selected machine. Requires --machine.
+        /// Allow keys, typed text and pointer gestures in the selected machine. Requires --machine.
         #[arg(long, requires = "machine")]
         allow_input: bool,
+        /// Allow keys, typed text and pointer gestures in every machine of the library, including
+        /// machines the session creates. With --machine it covers that machine only.
+        #[arg(long, conflicts_with = "allow_input")]
+        allow_library_input: bool,
     },
     /// Report the native virtualization backend and its availability, and which QEMU is in use.
     Host,
@@ -775,8 +779,13 @@ fn imported(manager: &Manager, id: MachineId, tpm_left_out: bool) -> Result<Valu
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
     let open = || Manager::open(cli.library.clone());
     let value = match cli.command {
-        Command::Mcp { machine, allow_write, allow_capture, allow_input } => {
-            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, allow_input)?;
+        Command::Mcp { machine, allow_write, allow_capture, allow_input, allow_library_input } => {
+            let input = match (allow_input, allow_library_input) {
+                (_, true) => boxcraft_mcp::Input::Library,
+                (true, false) => boxcraft_mcp::Input::Machine,
+                (false, false) => boxcraft_mcp::Input::Off,
+            };
+            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, input)?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
