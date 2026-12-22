@@ -476,9 +476,9 @@ fn a_write_session_edits_and_removes_what_it_made_and_the_engine_refuses_the_res
     let edited = data(&call(
         &mut server,
         "edit_machine",
-        json!({"id":id,"cpus":3,"network":"nat","notes":"for tests","favorite":true}),
+        json!({"id":id,"cpus":2,"network":"nat","notes":"for tests","favorite":true}),
     ));
-    assert_eq!(edited["config"]["cpus"], 3);
+    assert_eq!(edited["config"]["cpus"], 2);
     assert_eq!(edited["config"]["network"], "nat");
     assert_eq!(edited["config"]["notes"], "for tests");
     for kept in ["name", "guest", "memory_mib", "disk_gib"] {
