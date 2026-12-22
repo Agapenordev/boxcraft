@@ -1,6 +1,6 @@
 //! macOS guests, which only a Mac with Apple silicon runs: Apple's Virtualization framework installs
 //! macOS from Apple's restore image and gives the guest Apple's paravirtualized GPU, with Metal.
-use crate::{Architecture, Definition, EngineChoice, LiveSession, MachineId, Manager, Network};
+use crate::{Architecture, Definition, LiveSession, MachineId, Manager, Network};
 pub use boxcraft_host::{MacAccount, RestoreImage};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,8 @@ pub const MACOS_MIN_DISK_GIB: u32 = 40;
 /// The free space an install asks for on the library's volume. Apple's installer unpacks part of the
 /// restore image in the temporary folder and writes macOS to the new disk: 40% into an install of macOS
 /// 27.3.1, those had taken 7.4 GB and 5.6 GB.
-pub const MACOS_INSTALL_FREE_GIB: u64 = 30;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const MACOS_INSTALL_FREE_GIB: u64 = 30;
 /// The memory a new macOS guest is given, unless the restore image needs more.
 const MACOS_MEMORY_MIB: u32 = 8192;
 const MACOS_CPUS: u16 = 4;
@@ -166,19 +167,16 @@ impl Manager {
                     "Free at least {MACOS_INSTALL_FREE_GIB} GB on the library's disk first. Apple's installer unpacks the restore image and writes macOS to the new disk."
                 )
             })?;
-        }
-        if machine.disk.is_none() {
-            self.allocate_disk_on(id, EngineChoice::Native)?;
-        } else if self.disk_engine(id) != Some(crate::DiskEngine::Apple) {
-            return Err("This machine's disk is not an Apple Virtualization disk, which macOS needs. Make a new machine for macOS.".into());
-        }
-        let lease = self.lease(id)?;
-        if lease.apple_macos().map_err(|e| e.to_string())? {
-            return Err("macOS is already installed on this machine's disk.".into());
-        }
-        let _ = lease.apple_install_leftovers();
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
+            if machine.disk.is_none() {
+                self.allocate_disk_on(id, crate::EngineChoice::Native)?;
+            } else if self.disk_engine(id) != Some(crate::DiskEngine::Apple) {
+                return Err("This machine's disk is not an Apple Virtualization disk, which macOS needs. Make a new machine for macOS.".into());
+            }
+            let lease = self.lease(id)?;
+            if lease.apple_macos().map_err(|e| e.to_string())? {
+                return Err("macOS is already installed on this machine's disk.".into());
+            }
+            let _ = lease.apple_install_leftovers();
             let (efi, lock) = lease.apple_boot_files().map_err(|e| e.to_string())?;
             let config = self.get(id).map_err(|e| e.to_string())?.config.clone();
             let installed = boxcraft_host::install_macos(&config, &efi, lock, ipsw, progress);
@@ -187,6 +185,7 @@ impl Manager {
             }
             installed
         }
+        // `macos_refusal` already refused every other host.
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
             let _ = (ipsw, progress);
@@ -201,7 +200,10 @@ impl Manager {
         {
             return Ok(false);
         }
-        self.lease(id)?.apple_macos().map_err(|e| e.to_string())
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return self.lease(id)?.apple_macos().map_err(|e| e.to_string());
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        Ok(false)
     }
 
     /// The first boot of a macOS guest after its install, with unattended setup making `account`. `embedded`
