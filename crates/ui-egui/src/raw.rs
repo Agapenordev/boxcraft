@@ -242,11 +242,11 @@ impl Raw {
             }
             caption(
                 ui,
-                // Only Linux takes them by itself before a start. Windows keeps the page and a Mac the number.
+                // Linux and a Mac take them by itself before a start from a QEMU disk. Windows keeps the page.
                 if DISK_COPY_HOST {
                     "Automatic snapshots are set on the Snapshots page, from the Machine menu."
                 } else if APPLE_MANAGED_HOST {
-                    "For a disk QEMU runs with BIOS firmware, boxcraft-cli auto-snapshot sets automatic snapshots. The saved number is kept."
+                    "For a disk QEMU runs with BIOS firmware, automatic snapshots are set on the Snapshots page, from the Machine menu. The saved number is kept."
                 } else {
                     "This computer cannot take snapshots. The saved number is kept for one that can."
                 },
@@ -355,10 +355,10 @@ mod tests {
         page.check(&manager, id);
         assert!(page.draft.is_none() && page.refusal.is_none(), "an untouched page shows the saved settings");
 
-        page.text = page.saved.replace("\"cpus\": 1", "\"cpus\": 4").replace("\"nat\"", "\"disconnected\"");
+        page.text = page.saved.replace("\"cpus\": 1", "\"cpus\": 2").replace("\"nat\"", "\"disconnected\"");
         page.check(&manager, id);
         let draft = page.draft.as_deref().expect("a valid edit is described");
-        assert_eq!(changes(&saved, draft), [("Virtual CPUs", "1", "4"), ("Network", "NAT", "Disconnected")]);
+        assert_eq!(changes(&saved, draft), [("Virtual CPUs", "1", "2"), ("Network", "NAT", "Disconnected")]);
         assert_eq!(manager.get(id).unwrap().config.cpus, 1, "describing an edit saves nothing");
 
         page.text = page.saved.replace("\"cpus\": 1", "\"cpus\": 0");
