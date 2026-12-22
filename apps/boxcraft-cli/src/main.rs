@@ -51,8 +51,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the local BoxCraft MCP tools over stdio. Read-only by default.
+    /// Serve the local BoxCraft MCP tools over stdio. Read-only by default. Needs --automation-read-root
+    /// and --automation-write-root: tools take host files only inside them.
     Mcp {
+        /// Existing folder tools may read installer media from. Repeat for more. Required.
+        #[arg(long, value_name = "DIR")]
+        automation_read_root: Vec<PathBuf>,
+        /// Existing folder tools may write downloads to. Required.
+        #[arg(long, value_name = "DIR")]
+        automation_write_root: Option<PathBuf>,
         /// Restrict inventory and operations to one existing machine UUID.
         #[arg(long)]
         machine: Option<MachineId>,
@@ -731,13 +738,29 @@ fn imported(manager: &Manager, id: MachineId, tpm_left_out: bool) -> Result<Valu
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
     let open = || Manager::open(cli.library.clone());
     let value = match cli.command {
-        Command::Mcp { machine, allow_write, allow_capture, allow_input, allow_library_input } => {
+        Command::Mcp {
+            automation_read_root,
+            automation_write_root,
+            machine,
+            allow_write,
+            allow_capture,
+            allow_input,
+            allow_library_input,
+        } => {
             let input = match (allow_input, allow_library_input) {
                 (_, true) => boxcraft_mcp::Input::Library,
                 (true, false) => boxcraft_mcp::Input::Machine,
                 (false, false) => boxcraft_mcp::Input::Off,
             };
-            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, input)?;
+            boxcraft_mcp::serve(boxcraft_mcp::Session {
+                library: cli.library,
+                machine,
+                allow_write,
+                allow_capture,
+                input,
+                read_roots: automation_read_root,
+                write_roots: automation_write_root.into_iter().collect(),
+            })?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
