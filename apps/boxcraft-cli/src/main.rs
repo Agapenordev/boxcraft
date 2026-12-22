@@ -583,7 +583,8 @@ enum Command {
         /// Validate this JSON file and save it. The ID, disk entry, creation time and shared folders must stay as printed.
         #[arg(long, conflicts_with = "qemu")]
         set: Option<PathBuf>,
-        /// Preview the QEMU arguments for a start from disk (Linux x86-64). Nothing is launched.
+        /// Preview the QEMU arguments for a start from a QEMU disk (Linux x86-64, an Apple silicon Mac or Windows x64).
+        /// Nothing is launched.
         #[arg(long)]
         qemu: bool,
         /// List every setting with its label, value, a short explanation and where to change it, as the
