@@ -19,6 +19,21 @@ impl Refusal {
 /// The member a model rule is about.
 fn setting_of(invalid: &Invalid, edited: &Machine) -> Option<String> {
     let setting = match invalid {
+        Invalid::DiskProfile => match &edited.disk {
+            Some(disk) if disk.architecture != edited.config.architecture => "config.architecture",
+            Some(disk) if disk.firmware != edited.config.firmware => "config.firmware",
+            _ => "config.disk_gib",
+        },
+        other => rule_setting(other)?,
+    };
+    Some(setting.into())
+}
+
+/// The member of a machine a model rule is about, such as `config.cpus`, so a form can show the refusal beside the
+/// field that edits it. An attached disk's profile is about its capacity here; [`Refusal`] also names the
+/// architecture or firmware when the edited JSON changed those.
+pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
+    Some(match invalid {
         Invalid::Label("Name") | Invalid::Duplicate => "config.name",
         Invalid::Label("Guest OS") => "config.guest",
         Invalid::Label(_) => "config.group",
@@ -32,19 +47,14 @@ fn setting_of(invalid: &Invalid, edited: &Machine) -> Option<String> {
         Invalid::SecureBoot => "config.secure_boot",
         Invalid::Monitors(_) => "config.monitors",
         Invalid::RemotePort => "config.remote_display",
-        Invalid::DiskProfile => match &edited.disk {
-            Some(disk) if disk.architecture != edited.config.architecture => "config.architecture",
-            Some(disk) if disk.firmware != edited.config.firmware => "config.firmware",
-            _ => "config.disk_gib",
-        },
+        Invalid::DiskProfile => "config.disk_gib",
         Invalid::ForwardFormat | Invalid::ForwardPorts | Invalid::ForwardLimit | Invalid::ForwardConflict(..) => {
             "forwards"
         }
         Invalid::Share(_) => "shares",
         Invalid::DataDisk(_) => "data_disks",
         Invalid::DiskIdentity | Invalid::Identity | Invalid::Full => return None,
-    };
-    Some(setting.into())
+    })
 }
 
 /// The member that holds the given line and column of the text, such as `config.processor.sockets`.

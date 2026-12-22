@@ -16,7 +16,7 @@ mod organize;
 pub(crate) use organize::now;
 mod persistent;
 mod raw;
-pub use raw::Refusal;
+pub use raw::{Refusal, rule_setting};
 mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
@@ -64,6 +64,17 @@ pub enum Error {
     Missing(MachineId),
     #[error("{0}")]
     ManagedDisk(String),
+}
+
+impl Error {
+    /// The member of the machine the refusal is about, such as `config.name` for a name another machine has. None
+    /// when it is about no one setting.
+    pub fn setting(&self) -> Option<&'static str> {
+        match self {
+            Self::Storage(boxcraft_io::Error::Invalid(invalid)) => rule_setting(invalid),
+            _ => None,
+        }
+    }
 }
 
 pub struct Manager {

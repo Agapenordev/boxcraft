@@ -6,12 +6,16 @@ use boxcraft_engine::{
 };
 use craft_behavior::{Selection, keyed};
 use craft_theme::Variant;
+use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::list::{List, ListRow};
+use craft_ui::notices::Notice;
 use craft_ui::pickers::ComboBox;
+use craft_ui::runtime::access::Politeness;
+use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::style::TypeRole;
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -137,6 +141,104 @@ struct Links {
     open: Vec<Linked>,
 }
 
+/// A field that Save changes can refuse, named by the member of the definition it edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Field {
+    Name,
+    Guest,
+    Group,
+    Notes,
+    Cpus,
+    Sockets,
+    Memory,
+    Disk,
+    NetworkDelay,
+    SecureBoot,
+}
+
+impl Field {
+    /// The field that edits a member of the definition, such as `config.cpus`, as the engine names it. None for a
+    /// member no field of Settings edits.
+    pub(super) fn of(setting: &str) -> Option<Self> {
+        Some(match setting {
+            "config.name" => Self::Name,
+            "config.guest" => Self::Guest,
+            "config.group" => Self::Group,
+            "config.notes" => Self::Notes,
+            "config.cpus" => Self::Cpus,
+            "config.processor.sockets" => Self::Sockets,
+            "config.memory_mib" => Self::Memory,
+            "config.disk_gib" => Self::Disk,
+            "config.network_delay_ms" => Self::NetworkDelay,
+            "config.secure_boot" => Self::SecureBoot,
+            _ => return None,
+        })
+    }
+
+    fn category(self) -> Category {
+        match self {
+            Self::Name | Self::Guest | Self::Group | Self::Notes => Category::General,
+            Self::Cpus | Self::Sockets | Self::Memory => Category::System,
+            Self::Disk => Category::Storage,
+            Self::NetworkDelay => Category::Network,
+            Self::SecureBoot => Category::Security,
+        }
+    }
+}
+
+/// Why Save changes was refused, and the field it is about. One about no field is shown above Save changes.
+#[derive(Debug)]
+pub(super) struct Refused {
+    pub message: String,
+    pub field: Option<Field>,
+}
+
+impl Refused {
+    fn at(field: Field, message: impl Into<String>) -> Self {
+        Self { message: message.into(), field: Some(field) }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Self { message, field: None }
+    }
+}
+
+impl From<boxcraft_engine::Error> for Refused {
+    fn from(error: boxcraft_engine::Error) -> Self {
+        Self { field: error.setting().and_then(Field::of), message: error.to_string() }
+    }
+}
+
+/// The last refusal of Save changes, and whether its field still has to take the keyboard focus.
+#[derive(Default)]
+struct Problem {
+    refused: Option<Refused>,
+    focus: bool,
+}
+
+impl Problem {
+    /// The message to show beside `field`, if the refusal is about it.
+    fn about(&self, field: Field) -> Option<&str> {
+        self.refused.as_ref().filter(|refused| refused.field == Some(field)).map(|refused| refused.message.as_str())
+    }
+
+    /// Whether `field` takes the focus in this pass. It asks once.
+    fn focus(&mut self, field: Field) -> bool {
+        let take = self.focus && self.about(field).is_some();
+        self.focus &= !take;
+        take
+    }
+
+    /// The field was edited: its message no longer describes it.
+    fn edited(&mut self, field: Field, changed: bool) {
+        if changed && self.about(field).is_some() {
+            self.refused = None;
+        }
+    }
+}
+
 /// The category list's column. The widest label, Shared folders, fits on one line.
 const CATEGORY_LIST_WIDTH: f32 = 148.;
 
@@ -160,6 +262,7 @@ pub struct Editor {
     hint: String,
     expanded: bool,
     category: Category,
+    problem: Problem,
     links: Links,
     suggested: Definition,
     name: String,
@@ -249,6 +352,7 @@ impl Editor {
             hint: String::new(),
             expanded: true,
             category: Category::default(),
+            problem: Problem::default(),
             links: Links::default(),
             suggested: config.clone(),
             name: config.name,
@@ -295,6 +399,17 @@ impl Editor {
     /// Show the category that owns a setting.
     pub(super) fn open_on(&mut self, place: Place) {
         self.category = Category::of(place).unwrap_or_default();
+    }
+
+    /// Show why Save changes was refused: beside its field, in the category that holds it, with the focus moved
+    /// there; above Save changes when it is about no one field.
+    pub(super) fn refuse(&mut self, refused: Refused) {
+        if let Some(field) = refused.field {
+            self.category = field.category();
+            // A new machine shows every field on one page once its hardware is open.
+            self.expanded = true;
+        }
+        self.problem = Problem { refused: Some(refused), focus: true };
     }
 
     /// Take from the library what Settings shows and does not edit: the pages it links to, the disk and the two
@@ -373,12 +488,21 @@ impl Editor {
     }
 
     pub fn definition(&self) -> Result<Definition, String> {
+        self.checked().map_err(|refused| refused.message)
+    }
+
+    /// The definition the fields describe, or why it cannot be saved and the field that is about.
+    pub(super) fn checked(&self) -> Result<Definition, Refused> {
         let definition = Definition {
             name: self.name.trim().to_owned(),
             guest: self.guest.trim().to_owned(),
-            cpus: self.cpus.trim().parse().map_err(|_| "Enter a whole CPU count")?,
-            memory_mib: self.memory.trim().parse().map_err(|_| "Enter memory in whole MiB")?,
-            disk_gib: self.disk.trim().parse().map_err(|_| "Enter disk size in whole GiB")?,
+            cpus: self.cpus.trim().parse().map_err(|_| Refused::at(Field::Cpus, "Enter a whole CPU count"))?,
+            memory_mib: self
+                .memory
+                .trim()
+                .parse()
+                .map_err(|_| Refused::at(Field::Memory, "Enter memory in whole MiB"))?,
+            disk_gib: self.disk.trim().parse().map_err(|_| Refused::at(Field::Disk, "Enter disk size in whole GiB"))?,
             network: self.network,
             architecture: self.architecture,
             firmware: self.firmware,
@@ -389,7 +513,11 @@ impl Editor {
             tpm: self.tpm,
             secure_boot: self.secure_boot,
             processor: Processor {
-                sockets: self.sockets.trim().parse().map_err(|_| "Enter a whole socket count")?,
+                sockets: self
+                    .sockets
+                    .trim()
+                    .parse()
+                    .map_err(|_| Refused::at(Field::Sockets, "Enter a whole socket count"))?,
                 ..self.processor
             },
             serial: self.serial,
@@ -400,7 +528,7 @@ impl Editor {
                 .network_delay
                 .trim()
                 .parse()
-                .map_err(|_| "Enter the packet delay in whole milliseconds")?,
+                .map_err(|_| Refused::at(Field::NetworkDelay, "Enter the packet delay in whole milliseconds"))?,
             remote_display: self.remote_display,
             notes: self.notes.trim().to_owned(),
             group: self.group.trim().to_owned(),
@@ -413,7 +541,10 @@ impl Editor {
             // A choice that matches the label's default is not saved, so it follows a later change of label.
             guest_agent: self.guest_agent.filter(|&on| on != agent_by_default(self.guest.trim())),
         };
-        definition.validate().map_err(|err| err.to_string())?;
+        definition.validate().map_err(|invalid| Refused {
+            field: boxcraft_engine::rule_setting(&invalid).and_then(Field::of),
+            message: invalid.to_string(),
+        })?;
         Ok(definition)
     }
 
@@ -486,6 +617,11 @@ impl Editor {
             caption(ui, "CPU, memory and network changes apply at the next disk boot.");
         }
         ui.add_space(8.);
+        // A refusal about no one field, such as the library changing on disk, is said here, where it was asked.
+        if let Some(refused) = self.problem.refused.as_ref().filter(|refused| refused.field.is_none()) {
+            refusal(ui, &refused.message);
+            ui.add_space(8.);
+        }
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
             let install = matches!(boot, Ok(BootOffer::LiveAndInstall));
@@ -597,12 +733,17 @@ impl Editor {
     fn category_list(&mut self, ui: &mut Ui) {
         let rows = keyed(&Category::ALL, |category| *category).with_text(|category| category.label().into());
         let mut selection = Selection::single(self.category);
+        let refused = self.problem.refused.as_ref().and_then(|refused| refused.field).map(Field::category);
         List::<Category>::new("Settings category")
             .select(SelectMode::Single)
             .sizing(Sizing::FillWidth)
             .natural_height(true)
             .selection(Bind::bound(&mut selection))
-            .show_items(ui, &rows, &mut |category, _| ListRow::new(category.label()));
+            .show_items(ui, &rows, &mut |category, _| {
+                let row = ListRow::new(category.label());
+                // The words say it as well as the tint, and a screen reader reads them with the row.
+                if refused == Some(*category) { row.status_tone(Tone::Bad).detail("Not saved") } else { row }
+            });
         // A click that clears the selection keeps the category that is shown.
         if let Some(&picked) = selection.items.first() {
             self.category = picked;
@@ -676,20 +817,23 @@ impl Editor {
 
     fn general_page(&mut self, ui: &mut Ui) {
         self.general(ui);
-        field(ui, "Group", &mut self.group, "No group");
+        checked_field(ui, "Group", &mut self.group, "No group", &mut self.problem, Field::Group);
+        let notes = self.notes.clone();
         ui.horizontal(|ui| {
             field_label(ui, "Notes");
             ui.allocate_ui(egui::vec2(ui.available_width(), 96.), |ui| {
-                TextField::new("Notes", Bind::bound(&mut self.notes))
+                let field = TextField::new("Notes", Bind::bound(&mut self.notes))
                     .id_salt("Notes")
                     .placeholder("What this machine is for")
                     .lines(4)
                     .wraps()
                     .limit(2000)
-                    .sizing(Sizing::Fill)
-                    .show(ui);
+                    .sizing(Sizing::Fill);
+                take_focus(field, &mut self.problem, Field::Notes).show(ui);
             });
         });
+        self.problem.edited(Field::Notes, self.notes != notes);
+        beside(ui, &self.problem, Field::Notes);
         Checkbox::new(Bind::bound(&mut self.favorite)).label("Favorite, listed first in its group").show(ui);
         caption(
             ui,
@@ -895,6 +1039,7 @@ impl Editor {
         if !super::PERSISTENT_HOST {
             readout(ui, "Saved TPM", if self.tpm { "On" } else { "Off" });
             readout(ui, "Saved Secure Boot", self.secure_boot.label());
+            beside(ui, &self.problem, Field::SecureBoot);
             caption(
                 ui,
                 &format!(
@@ -1085,22 +1230,26 @@ impl Editor {
     }
 
     fn general(&mut self, ui: &mut Ui) {
-        field(ui, "Name", &mut self.name, "My virtual machine");
+        checked_field(ui, "Name", &mut self.name, "My virtual machine", &mut self.problem, Field::Name);
         self.guest_picker(ui);
     }
 
     fn guest_picker(&mut self, ui: &mut Ui) {
+        let guest = self.guest.clone();
         ui.horizontal(|ui| {
             field_label(ui, "Guest OS");
             ui.allocate_ui(egui::vec2(ui.available_width(), 30.), |ui| {
-                let picked = ComboBox::new("Guest OS", Bind::bound(&mut self.guest), &self.guest_options)
+                let picker = ComboBox::new("Guest OS", Bind::bound(&mut self.guest), &self.guest_options)
                     .id_salt("Guest OS")
                     .placeholder("Choose an operating system")
-                    .sizing(Sizing::Fill)
-                    .show(ui);
+                    .sizing(Sizing::Fill);
+                let picker = take_focus(picker, &mut self.problem, Field::Guest);
+                let picked = picker.show(ui);
                 self.guest_overridden |= picked.edit.response.changed() || picked.edit.submitted;
             });
         });
+        self.problem.edited(Field::Guest, self.guest != guest);
+        beside(ui, &self.problem, Field::Guest);
     }
 
     fn secure_boot(&mut self, ui: &mut Ui) {
@@ -1109,6 +1258,7 @@ impl Editor {
             || self.disk_controller == DiskController::Ide
         {
             caption(ui, "Secure Boot needs UEFI firmware on a 64-bit machine with the SATA disk controller.");
+            beside(ui, &self.problem, Field::SecureBoot);
             return;
         }
         choices(ui, "Secure Boot", &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
@@ -1129,10 +1279,13 @@ impl Editor {
         }
         if self.fixed_disk && self.secure_boot != self.secure_boot_saved {
             caption(ui, boxcraft_engine::SECURE_BOOT_CHANGE);
-            Checkbox::new(Bind::bound(&mut self.replace_variables))
-                .label("Replace this machine's UEFI variables file")
-                .show(ui);
+            let before = self.replace_variables;
+            let replace = Checkbox::new(Bind::bound(&mut self.replace_variables))
+                .label("Replace this machine's UEFI variables file");
+            take_focus(replace, &mut self.problem, Field::SecureBoot).show(ui);
+            self.problem.edited(Field::SecureBoot, self.replace_variables != before);
         }
+        beside(ui, &self.problem, Field::SecureBoot);
     }
 
     fn hardware(&mut self, ui: &mut Ui) {
@@ -1144,16 +1297,16 @@ impl Editor {
             choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
             choices(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label);
         }
-        field(ui, "Virtual CPUs", &mut self.cpus, "Count");
+        checked_field(ui, "Virtual CPUs", &mut self.cpus, "Count", &mut self.problem, Field::Cpus);
         // Only QEMU reads the processor settings. Hyper-V and Apple guests get the count alone.
         if super::PERSISTENT_HOST {
             self.processor(ui);
         }
-        field(ui, "Memory (MiB)", &mut self.memory, "MiB");
+        checked_field(ui, "Memory (MiB)", &mut self.memory, "MiB", &mut self.problem, Field::Memory);
     }
 
     fn processor(&mut self, ui: &mut Ui) {
-        field(ui, "Sockets", &mut self.sockets, "Count");
+        checked_field(ui, "Sockets", &mut self.sockets, "Count", &mut self.problem, Field::Sockets);
         let cores = match (self.cpus.trim().parse::<u16>(), self.sockets.trim().parse::<u16>()) {
             (Ok(cpus), Ok(sockets)) if sockets > 0 && cpus.is_multiple_of(sockets) => (cpus / sockets).to_string(),
             _ => "The sockets must divide the virtual CPUs evenly".into(),
@@ -1191,11 +1344,12 @@ impl Editor {
 
     fn disk_capacity(&mut self, ui: &mut Ui) {
         if !self.fixed_disk {
-            field(ui, "Planned disk (GiB)", &mut self.disk, "GiB");
+            checked_field(ui, "Planned disk (GiB)", &mut self.disk, "GiB", &mut self.problem, Field::Disk);
         } else if super::PERSISTENT_HOST {
-            field(ui, "Disk capacity (GiB)", &mut self.disk, "GiB");
+            checked_field(ui, "Disk capacity (GiB)", &mut self.disk, "GiB", &mut self.problem, Field::Disk);
         } else {
             readout(ui, "Disk capacity", &format!("{} GiB", self.disk));
+            beside(ui, &self.problem, Field::Disk);
         }
     }
 
@@ -1225,7 +1379,14 @@ impl Editor {
                 );
             }
             if self.id.is_some() && matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal) {
-                field(ui, "Hold packets (ms)", &mut self.network_delay, "ms");
+                checked_field(
+                    ui,
+                    "Hold packets (ms)",
+                    &mut self.network_delay,
+                    "ms",
+                    &mut self.problem,
+                    Field::NetworkDelay,
+                );
                 caption(
                     ui,
                     "0 is off. Otherwise QEMU holds this adapter's packets in both directions and releases them together every so many milliseconds, up to 1000. A reply from another computer takes between one and two intervals longer, and transfers slow down sharply. This is not a fixed latency, a bandwidth limit or packet loss.",
@@ -1286,9 +1447,12 @@ fn choices<T: Copy + PartialEq>(
     });
 }
 
+/// The label column of a field row.
+const FIELD_LABEL_WIDTH: f32 = 118.;
+
 fn field_label(ui: &mut Ui, label: &'static str) {
     ui.vertical(|ui| {
-        ui.set_width(118.);
+        ui.set_width(FIELD_LABEL_WIDTH);
         Text::new(label).show(ui);
     });
 }
@@ -1316,12 +1480,56 @@ fn readout(ui: &mut Ui, label: &'static str, value: &str) {
 }
 
 fn field(ui: &mut Ui, label: &'static str, value: &mut String, hint: &'static str) {
+    text_field(ui, label, value, hint, false);
+}
+
+/// A field Save changes can refuse: its refusal is shown under it, and it takes the focus once when refused.
+fn checked_field(
+    ui: &mut Ui,
+    label: &'static str,
+    value: &mut String,
+    hint: &'static str,
+    problem: &mut Problem,
+    field: Field,
+) {
+    let changed = text_field(ui, label, value, hint, problem.focus(field));
+    problem.edited(field, changed);
+    beside(ui, problem, field);
+}
+
+/// Whether the text changed in this pass.
+fn text_field(ui: &mut Ui, label: &'static str, value: &mut String, hint: &'static str, focus: bool) -> bool {
+    let before = value.clone();
     ui.horizontal(|ui| {
         field_label(ui, label);
         ui.allocate_ui(egui::vec2(ui.available_width(), 30.), |ui| {
-            TextField::new(label, Bind::bound(value)).id_salt(label).placeholder(hint).sizing(Sizing::Fill).show(ui);
+            let text =
+                TextField::new(label, Bind::bound(&mut *value)).id_salt(label).placeholder(hint).sizing(Sizing::Fill);
+            let text = if focus { text.request_focus(FocusRequest::Take) } else { text };
+            text.show(ui);
         });
     });
+    *value != before
+}
+
+/// Asks for the focus on a field's control when its refusal is new.
+fn take_focus<C: craft_ui::contract::Props>(control: C, problem: &mut Problem, field: Field) -> C {
+    if problem.focus(field) { control.request_focus(FocusRequest::Take) } else { control }
+}
+
+/// The refusal about `field`, under it and lined up with the controls.
+fn beside(ui: &mut Ui, problem: &Problem, field: Field) {
+    if let Some(message) = problem.about(field) {
+        ui.horizontal_top(|ui| {
+            ui.add_space(FIELD_LABEL_WIDTH + ui.spacing().item_spacing.x);
+            ui.vertical(|ui| refusal(ui, message));
+        });
+    }
+}
+
+/// Something Save changes refused: the theme's failure mark beside the words, read out as an alert when it appears.
+fn refusal(ui: &mut Ui, message: &str) {
+    Notice::new(Tone::Bad, message.to_owned()).announce(Politeness::Assertive).show(ui);
 }
 
 #[cfg(test)]
