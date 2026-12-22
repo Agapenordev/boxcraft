@@ -57,10 +57,9 @@ mod tests {
         manager.library.machines.iter_mut().find(|m| m.id == id).unwrap().disk = Some(disk);
         let Ok(folder) = boxcraft_io::storage::directory(&path, id) else { return };
         for part in [folder.parent().unwrap(), &folder] {
-            let mut builder = fs::DirBuilder::new();
+            fs::create_dir(part).unwrap();
             #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(part).unwrap();
+            fs::set_permissions(part, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         }
         fs::write(folder.join("spec.json"), b"{}").unwrap();
         // Linux x86-64 and an Apple silicon Mac give a QEMU disk guest its serial port.
