@@ -1,6 +1,16 @@
 //! NAT preferences persist independently from the currently selected network mode.
 use super::{Error, Forward, MachineId, Manager};
 
+/// Whether this host applies port rules. Only QEMU on Linux x86-64 does, so a client refuses to save
+/// new rules elsewhere with this reason. Clearing them stays possible everywhere.
+pub fn forwards_host() -> Result<(), &'static str> {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Ok(())
+    } else {
+        Err("Port forwarding requires a Linux x86-64 host. Rules saved elsewhere are kept and stay inactive here.")
+    }
+}
+
 impl Manager {
     /// Replace all rules after verifying the machine is idle and the library is current.
     pub fn set_forwards(&mut self, id: MachineId, forwards: Vec<Forward>) -> Result<(), Error> {
