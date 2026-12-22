@@ -33,7 +33,7 @@ use console::Running;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use boxcraft_engine::{Definition, Host, Machine, MachineId, Manager, Sort, Status, inspect, plan_install_with};
 use craft_behavior::IconId;
@@ -149,8 +149,8 @@ pub struct Desktop {
     confirm_remove: bool,
     confirm_disk_trash: Option<MachineId>,
     confirm_power: Option<Control>,
-    /// Remove this machine once its guest in this window has stopped.
-    remove_when_off: Option<MachineId>,
+    /// Remove this machine once its guest has stopped, and move its disk to Trash then if asked.
+    remove_when_off: Option<RemoveWhenOff>,
     /// Samples the selected background guest. Reset it whenever the selection changes.
     meter: activity::Meter,
     message: String,
@@ -329,15 +329,39 @@ impl Desktop {
 
     /// Finish a "Power off and remove" once the guest has stopped.
     fn remove_stopped(&mut self) {
-        let Some(id) = self.remove_when_off.take() else { return };
-        match self.manager.remove(id) {
-            Ok(kept) => {
+        let Some(pending) = self.remove_when_off.take() else { return };
+        let id = pending.id;
+        let message = if pending.trash {
+            match self.manager.remove_with_disk(id) {
+                Ok(outcome) => Ok(format!("Machine powered off and removed. {}", manager::trash_note(outcome))),
+                // QEMU can hold the disk for a moment after its guest has stopped. The engine refuses before it removes
+                // anything, so try again at the next probe, and give up with its reason once the wait is over.
+                Err(_) if pending.waited.is_none_or(|since| since.elapsed() < RELEASE_WAIT) => {
+                    self.remove_when_off =
+                        Some(RemoveWhenOff { waited: pending.waited.or(Some(Instant::now())), ..pending });
+                    self.message =
+                        "Machine powered off. Waiting for QEMU to release the disk before moving it to BoxCraft Trash."
+                            .into();
+                    return;
+                }
+                Err(error) => Err(format!(
+                    "Machine powered off, but it was not removed and its disk was not moved to BoxCraft Trash. {error}"
+                )),
+            }
+        } else {
+            self.manager
+                .remove(id)
+                .map(|kept| format!("Machine powered off and its definition removed. {}", manager::kept_note(kept)))
+                .map_err(|error| format!("Machine powered off, but it was not removed. {error}"))
+        };
+        match message {
+            Ok(message) => {
                 self.media.remove(&id);
                 self.views.remove(&id);
                 self.select(self.manager.machines().first().map(|m| m.id));
-                self.message = format!("Machine powered off and its definition removed. {}", manager::kept_note(kept));
+                self.message = message;
             }
-            Err(error) => self.message = format!("Machine powered off, but it was not removed. {error}"),
+            Err(message) => self.message = message,
         }
     }
 
@@ -1136,7 +1160,7 @@ impl Desktop {
         active.finished(ctx);
         let ended = active.id;
         self.next_probe = None;
-        if self.remove_when_off == Some(ended) {
+        if self.remove_when_off.is_some_and(|pending| pending.id == ended) {
             self.remove_stopped();
         }
     }
@@ -1253,6 +1277,18 @@ fn heading(ui: &mut Ui, value: &str) {
     Text::new(value.to_owned()).role(TypeRole::PageTitle).show(ui);
     ui.add_space(4.);
 }
+
+/// A machine to remove once its guest has stopped. With `trash` its disk moves to BoxCraft Trash, once its
+/// QEMU has exited and released it: `waited` is when the first try found the disk still held.
+#[derive(Clone, Copy)]
+struct RemoveWhenOff {
+    id: MachineId,
+    trash: bool,
+    waited: Option<Instant>,
+}
+
+/// How long a disk to be trashed may stay held after its guest has stopped before the removal is given up.
+const RELEASE_WAIT: Duration = Duration::from_secs(30);
 
 fn action(ui: &mut Ui, text: &'static str, icon: &'static str, variant: Variant) -> bool {
     Button::new(text).icon(IconId::new(icon)).variant(variant).show(ui).clicked()

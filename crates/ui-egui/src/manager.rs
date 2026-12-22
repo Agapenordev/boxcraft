@@ -1110,67 +1110,64 @@ impl Desktop {
         let firmware = live_compatibility(&cfg);
         let fw = firmware.as_ref().map_or(cfg.firmware.label(), |f| f.label());
         if self.confirm_remove {
-            use boxcraft_engine::DiskRemoval;
-            // Only a QEMU disk moves to BoxCraft's Trash. The definition of any other can still be removed.
+            let live = running.is_some() || background;
+            // Only a QEMU disk moves to BoxCraft's Trash. The definition of any other can still be removed. A running
+            // guest's disk moves once its power is off and its QEMU has released the disk.
             let can_trash = (PERSISTENT_HOST || APPLE_MANAGED_HOST)
                 && engine == Some(boxcraft_engine::DiskEngine::Qemu)
                 && attached
-                && !background
-                && running.is_none()
                 && self.job.is_none();
             let confirm_trash = self.confirm_disk_trash == Some(id);
             let mut result = None;
+            // Power off a running guest, and remove it once it has stopped.
+            let mut stop = None;
             if confirm_trash {
-                Text::new("Remove this machine and move its disk to BoxCraft Trash?").show(ui);
+                if live {
+                    Text::new("Power off, remove this machine and move its disk to BoxCraft Trash?").show(ui);
+                    caption(
+                        ui,
+                        "Power is cut first: unsaved work will be lost and the guest disk may be damaged. The disk moves once the guest's QEMU has exited and released it. If it is still held after 30 seconds, the machine is not removed and the status line says why.",
+                    );
+                } else {
+                    Text::new("Remove this machine and move its disk to BoxCraft Trash?").show(ui);
+                }
                 caption(
                     ui,
                     "The managed disk, snapshots, and EFI state move together. External ISOs are kept. Space is not freed until you empty Trash in Disks and media.",
                 );
                 ui.horizontal_wrapped(|ui| {
-                    if Button::new("Move disk to Trash")
+                    let label = if live { "Power off and move disk to Trash" } else { "Move disk to Trash" };
+                    if Button::new(label)
                         .icon(IconId::new("trash"))
                         .variant(Variant::DANGER)
                         .enabled(can_trash)
                         .show(ui)
                         .clicked()
                     {
-                        result = Some(self.manager.remove_with_disk(id).map(|outcome| match outcome {
-                            DiskRemoval::MovedToTrash { path } => {
-                                format!("Machine removed. Disk kept in BoxCraft Trash at {}.", path.display())
-                            }
-                            DiskRemoval::Kept { path, reason } => {
-                                format!("Machine removed, but the disk stayed at {}. {reason}", path.display())
-                            }
-                        }));
+                        if live {
+                            stop = Some(true);
+                        } else {
+                            result = Some(
+                                self.manager
+                                    .remove_with_disk(id)
+                                    .map(|outcome| format!("Machine removed. {}", trash_note(outcome))),
+                            );
+                        }
                     }
                     if Button::new("Back").show(ui).clicked() {
                         self.confirm_disk_trash = None;
                     }
                 });
-            } else if running.is_some() || background {
-                Text::new("Power off and remove this machine?").show(ui);
-                caption(
-                    ui,
-                    "This machine is running. Removing it cuts power first: unsaved work will be lost and the guest disk may be damaged. Files on disk and external ISOs will be kept.",
-                );
-                let mut stop = false;
-                ui.horizontal_wrapped(|ui| {
-                    stop = action(ui, "Power off and remove", "trash", Variant::DANGER);
-                    if Button::new("Cancel").show(ui).clicked() {
-                        self.confirm_remove = false;
-                    }
-                });
-                if stop {
-                    self.confirm_remove = false;
-                    match self.session.as_mut().filter(|r| r.id == id) {
-                        Some(running) => running.power_off_now(),
-                        None => self.begin(id, Request::Power(Control::PowerOff)),
-                    }
-                    self.remove_when_off = Some(id);
-                    self.message = "Powering off. The machine is removed once it has stopped.".into();
-                }
             } else {
-                Text::new("Remove this machine definition?").show(ui);
+                if live {
+                    Text::new("Power off and remove this machine?").show(ui);
+                    caption(
+                        ui,
+                        "This machine is running. Removing it cuts power first: unsaved work will be lost and the guest disk may be damaged.",
+                    );
+                } else {
+                    Text::new("Remove this machine definition?").show(ui);
+                }
                 if attached && let Ok(dir) = self.manager.disk_dir(id) {
                     let size = self.manager.disk_usage(id).map_or(String::new(), |(_, used)| {
                         format!(" and keep using {} on this computer", activity::bytes(used))
@@ -1190,16 +1187,21 @@ impl Desktop {
                     caption(ui, "Files on disk and external ISOs will be kept.");
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if action(ui, "Remove definition only", "trash", Variant::DANGER) {
-                        result = Some(
-                            self.manager
-                                .remove(id)
-                                .map(|kept| format!("Machine definition removed. {}", kept_note(kept)))
-                                .map_err(|err| err.to_string()),
-                        );
+                    let only = if live { "Power off and remove definition only" } else { "Remove definition only" };
+                    if action(ui, only, "trash", Variant::DANGER) {
+                        if live {
+                            stop = Some(false);
+                        } else {
+                            result = Some(
+                                self.manager
+                                    .remove(id)
+                                    .map(|kept| format!("Machine definition removed. {}", kept_note(kept)))
+                                    .map_err(|err| err.to_string()),
+                            );
+                        }
                     }
-                    if can_trash && Button::new("Remove and trash disk…").variant(Variant::SECONDARY).show(ui).clicked()
-                    {
+                    let trash = if live { "Power off and trash disk…" } else { "Remove and trash disk…" };
+                    if can_trash && Button::new(trash).variant(Variant::SECONDARY).show(ui).clicked() {
                         self.confirm_disk_trash = Some(id);
                     }
                     if Button::new("Cancel").show(ui).clicked() {
@@ -1207,6 +1209,21 @@ impl Desktop {
                         self.confirm_disk_trash = None;
                     }
                 });
+            }
+            if let Some(trash) = stop {
+                self.confirm_remove = false;
+                self.confirm_disk_trash = None;
+                match self.session.as_mut().filter(|r| r.id == id) {
+                    Some(running) => running.power_off_now(),
+                    None => self.begin(id, Request::Power(Control::PowerOff)),
+                }
+                self.remove_when_off = Some(crate::RemoveWhenOff { id, trash, waited: None });
+                self.message = if trash {
+                    "Powering off. The machine is removed and its disk moved to BoxCraft Trash once it has stopped."
+                } else {
+                    "Powering off. The machine is removed once it has stopped."
+                }
+                .into();
             }
             if let Some(result) = result {
                 match result {
@@ -1797,6 +1814,18 @@ impl Desktop {
             self.execute(command);
         }
         command.is_some()
+    }
+}
+
+/// Where a removed machine's disk went, for the status line.
+pub(super) fn trash_note(outcome: boxcraft_engine::DiskRemoval) -> String {
+    match outcome {
+        boxcraft_engine::DiskRemoval::MovedToTrash { path } => {
+            format!("Disk kept in BoxCraft Trash at {}.", path.display())
+        }
+        boxcraft_engine::DiskRemoval::Kept { path, reason } => {
+            format!("The disk stayed at {}. {reason}", path.display())
+        }
     }
 }
 
