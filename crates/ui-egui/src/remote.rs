@@ -4,13 +4,16 @@ use super::{caption, heading, section};
 use boxcraft_engine::{Machine, MachineId};
 use boxcraft_provider::pve::{NOT_OFFERED, Node, NodeMachine, State, VmId};
 use boxcraft_provider::{
-    BackendStatus, Destination, HostReport, MachineStatus, Remote, RemoteControl, detect, machine_status,
+    BackendStatus, Destination, Failure, HostReport, MachineStatus, Remote, RemoteControl, detect, failure,
+    machine_status,
 };
+use craft_behavior::IconId;
+use craft_theme::variant::Tone;
 use craft_theme::{TypeRole, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
-use craft_ui::display::Text;
+use craft_ui::contract::{Bind, Politeness, Props as _, Show as _, Sizing, announce};
+use craft_ui::display::{Icon, Text};
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::text::TextField;
 use egui::{Context, ScrollArea, Ui};
@@ -18,6 +21,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const STATUS_MAX_AGE: Duration = Duration::from_secs(15);
+const SETUP: &str = "https://github.com/storytold/boxcraft/blob/main/docs/REMOTE.md#set-up-the-host";
 
 #[derive(Default)]
 pub(super) struct Page {
@@ -29,6 +33,10 @@ pub(super) struct Page {
     node: Option<NodeHost>,
     pending: Option<Pending>,
     error: Option<String>,
+    /// The error last read out, so each new one is announced once.
+    announced: Option<String>,
+    /// The error is a host without a provider: offer the setup guide.
+    offer_setup: bool,
     notice: Option<String>,
 }
 
@@ -70,6 +78,11 @@ enum Reply {
     Node(NodeHost),
     NodeChecked(NodeMachine, Instant),
     Controlled(String),
+    /// Connecting found a host BoxCraft cannot use. `setup` when it only lacks the provider.
+    Unusable {
+        message: String,
+        setup: bool,
+    },
 }
 
 fn control_label(control: RemoteControl) -> &'static str {
@@ -97,6 +110,8 @@ impl Page {
         self.connected = None;
         self.node = None;
         self.error = None;
+        self.announced = None;
+        self.offer_setup = false;
         self.notice = None;
         self.generation = self.generation.wrapping_add(1);
         // The bounded request can finish in the background but cannot update a reopened page.
@@ -107,6 +122,7 @@ impl Page {
             return;
         }
         self.error = None;
+        self.offer_setup = false;
         self.notice = None;
         let ctx = ctx.clone();
         let (send, reply) = mpsc::channel();
@@ -145,6 +161,10 @@ impl Page {
                 }
             }
             Ok(Reply::Controlled(message)) => self.notice = Some(message),
+            Ok(Reply::Unusable { message, setup }) => {
+                self.error = Some(message);
+                self.offer_setup = setup;
+            }
             Err(error) => self.error = Some(error),
         }
     }
@@ -160,12 +180,15 @@ impl Page {
             }
         };
         self.start(ctx, move || {
-            Ok(match detect(&destination, None).map_err(|error| error.to_string())? {
-                Remote::Provider(report, machines) => {
+            Ok(match detect(&destination, None) {
+                Ok(Remote::Provider(report, machines)) => {
                     Reply::Connected(Connected { destination, report, machines, checked: None })
                 }
-                Remote::Node(node, machines) => {
+                Ok(Remote::Node(node, machines)) => {
                     Reply::Node(NodeHost { node, machines, checked: None, allow_power: false })
+                }
+                Err(error) => {
+                    Reply::Unusable { setup: failure(&*error) == Some(Failure::NoProvider), message: error.to_string() }
                 }
             })
         });
@@ -279,6 +302,7 @@ impl Page {
                     self.connected = None;
                     self.node = None;
                     self.error = None;
+                    self.offer_setup = false;
                     self.notice = None;
                 }
                 caption(ui, "Configure SSH and verify the host key before connecting.");
@@ -298,9 +322,26 @@ impl Page {
                 } else if busy {
                     caption(ui, "Waiting for the SSH host… Returning to this computer does not cancel a request.");
                 }
+                if self.error != self.announced {
+                    if let Some(error) = &self.error {
+                        announce(ui.ctx(), format!("Error: {error}"), Politeness::Assertive);
+                    }
+                    self.announced = self.error.clone();
+                }
                 if let Some(error) = &self.error {
-                    Text::new(format!("Remote request failed: {error}")).show(ui);
-                    caption(ui, "For connection errors, the CLI can show SSH diagnostics.");
+                    ui.add_space(6.);
+                    ui.horizontal_top(|ui| {
+                        Icon::new(IconId::new("x_circle").into()).tone(Tone::Bad).show(ui);
+                        ui.vertical(|ui| Text::new(error.clone()).role(TypeRole::BodyStrong).show(ui));
+                    });
+                    if self.offer_setup
+                        && Button::new("Open the setup guide").variant(Variant::SECONDARY).show(ui).clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(SETUP));
+                    }
+                    if let Some(command) = diagnostics_command(&self.alias) {
+                        caption(ui, &format!("To see what SSH reported, run: {command}"));
+                    }
                 }
                 if let Some(notice) = &self.notice {
                     Text::new(notice.clone()).show(ui);
@@ -320,6 +361,12 @@ impl Page {
             });
         });
     }
+}
+
+/// The CLI command that repeats the connection and prints what SSH and the remote shell reported.
+fn diagnostics_command(alias: &str) -> Option<String> {
+    let destination: Destination = alias.trim().parse().ok()?;
+    Some(format!("boxcraft-cli remote {} --diagnostics host", destination.as_str()))
 }
 
 fn node_control_label(control: RemoteControl) -> &'static str {
