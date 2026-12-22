@@ -1783,28 +1783,85 @@ impl Desktop {
 #[cfg(target_os = "macos")]
 impl Desktop {
     pub(super) fn install_native_menu(ctx: &Context) -> Option<craft_menu::NativeMenu> {
-        craft_menu::mac::install(ctx, &native_layout(ToolbarState { available: true, ..Default::default() }).bar)
+        craft_menu::mac::install(ctx, &native_layout(ToolbarState { available: true, ..Default::default() }, None).bar)
     }
 
     pub(super) fn poll_native_menu(&mut self, ctx: &Context) {
         let blocked = self.native_menu_blocked();
-        let state = self.toolbar_state(!blocked);
+        let (state, console) = self.native_state(blocked);
         let Some(menu) = &mut self.native_menu else { return };
         menu.set_gate(craft_menu::Gate::default().modal(blocked));
         menu.poll(ctx);
         let clicks = menu.take_clicks(ctx);
-        let _ = menu.sync_with(&state, || native_layout(state));
+        let _ = menu.sync_with(&(state, &console), || native_layout(state, console.as_deref()));
 
         // At most one app command per pass: opening a dialog or setup must not allow a
         // second queued click to run against the previous state.
-        if let Some(command) = clicks.into_iter().find_map(|command| native_command(&command.id, blocked, state)) {
-            self.execute(command);
+        if let Some(pick) =
+            clicks.into_iter().find_map(|command| native_pick(&command.id, blocked, state, console.as_deref()))
+        {
+            self.run_native(pick);
         }
     }
 
+    /// A dialog, a job or the remote host page holds the menu bar. A console does not: while one
+    /// shows, the bar carries its menus.
     fn native_menu_blocked(&self) -> bool {
-        let in_console = self.session.as_ref().is_some_and(|r| r.visible);
-        self.remote.is_open() || self.busy() || self.dialogs.is_open() || self.dialogs.queued() != 0 || in_console
+        self.remote.is_open() || self.busy() || self.dialogs.is_open() || self.dialogs.queued() != 0
+    }
+
+    /// What the menu bar shows: the selected machine's state, or while a console shows, its menus and
+    /// the app's own items, which are on when Console → Manager is.
+    fn native_state(&self, blocked: bool) -> (ToolbarState, Option<crate::viewer::Menus>) {
+        let Some(running) = self.session.as_ref().filter(|running| running.visible) else {
+            return (self.toolbar_state(!blocked), None);
+        };
+        let options = running.options();
+        let menus = match self.views.get(&running.id) {
+            Some(view) => view.entries(options),
+            None => crate::viewer::View::default().entries(options),
+        };
+        let leave = !blocked && crate::commands::Command::Manager.enabled(options);
+        (ToolbarState { available: leave, ..Default::default() }, Some(menus))
+    }
+
+    fn run_native(&mut self, pick: NativePick) {
+        match pick {
+            NativePick::App(command) => self.execute(command),
+            NativePick::Console(id) => {
+                if let Some(running) = &mut self.session {
+                    running.choose(&id);
+                }
+            }
+            NativePick::Leave(command) => {
+                // Back to the manager as Console → Manager goes, where the command shows its page or dialog.
+                if let Some(running) = &mut self.session {
+                    running.choose(crate::commands::Command::Manager.native_id());
+                }
+                self.execute(command);
+            }
+        }
+    }
+
+    /// While a console shows and the guest does not have input, the keys of the menu bar's app items,
+    /// which the manager page reads from its toolbar.
+    pub(super) fn console_app_keys(&mut self, ctx: &Context) {
+        let blocked = self.native_menu_blocked();
+        let Some(running) = self.session.as_ref().filter(|running| running.visible) else { return };
+        if blocked || running.options().captured || craft_ui::menu::bar::is_open(ctx) {
+            return;
+        }
+        let (state, _) = self.native_state(blocked);
+        let keyed = [Command::New, Command::Download, Command::Inspect, Command::AddExisting, Command::Preferences];
+        let pressed = keyed.into_iter().find(|command| {
+            state.available
+                && command
+                    .shortcut()
+                    .is_some_and(|chord| ctx.input_mut(|i| i.consume_shortcut(&chord.to_egui_shortcut())))
+        });
+        if let Some(command) = pressed {
+            self.run_native(NativePick::Leave(command));
+        }
     }
 
     /// For the offscreen walk, which cannot click the system menu bar: run what this native menu
@@ -1812,11 +1869,44 @@ impl Desktop {
     #[cfg(test)]
     pub(super) fn choose_native_menu_item(&mut self, id: &str) -> bool {
         let blocked = self.native_menu_blocked();
-        let command = native_command(id, blocked, self.toolbar_state(!blocked));
-        if let Some(command) = command {
-            self.execute(command);
+        let (state, console) = self.native_state(blocked);
+        let pick = native_pick(id, blocked, state, console.as_deref());
+        let found = pick.is_some();
+        if let Some(pick) = pick {
+            self.run_native(pick);
         }
-        command.is_some()
+        found
+    }
+}
+
+/// What a system menu item runs.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+enum NativePick {
+    App(Command),
+    /// An item of the shown console's menus, by its id.
+    Console(String),
+    /// An app item chosen while a console shows: leave the console, then run it.
+    Leave(Command),
+}
+
+/// The item `id` runs, if it is on. While a console shows, its menus take the place of the Machine
+/// menu and the app's items leave the console first.
+#[cfg(target_os = "macos")]
+fn native_pick(
+    id: &str,
+    blocked: bool,
+    state: ToolbarState,
+    console: Option<&[(&'static str, Vec<crate::viewer::Entry>)]>,
+) -> Option<NativePick> {
+    let Some(menus) = console else { return native_command(id, blocked, state).map(NativePick::App) };
+    if blocked {
+        return None;
+    }
+    match menus.iter().flat_map(|(_, items)| items).find(|item| item.id == id) {
+        Some(item) => item.enabled.then(|| NativePick::Console(id.to_owned())),
+        // The state has no machine, so only the app's own items run, while the console can be left.
+        None => native_command(id, !state.available, state).map(NativePick::Leave),
     }
 }
 
@@ -1856,7 +1946,11 @@ fn native_command(id: &str, blocked: bool, state: ToolbarState) -> Option<Comman
 }
 
 #[cfg(target_os = "macos")]
-fn native_layout(state: ToolbarState) -> craft_menu::Layout {
+fn native_layout(
+    state: ToolbarState,
+    console: Option<&[(&'static str, Vec<crate::viewer::Entry>)]>,
+) -> craft_menu::Layout {
+    use crate::viewer::{Choice, Mark};
     use craft_menu::{Item, ItemRole, LayoutOptions, Menu, MenuBar, MenuRole, Node, mac_layout};
     let keyed = |item: Item, command: Command| match command.shortcut() {
         Some(chord) => item.shortcut(chord),
@@ -1864,7 +1958,7 @@ fn native_layout(state: ToolbarState) -> craft_menu::Layout {
     };
     let item = |id, title| Item::new(id, title).enabled(state.available).into();
     let file = |id, title, command| keyed(Item::new(id, title).enabled(state.available), command).into();
-    let bar = MenuBar::new(vec![
+    let mut menus = vec![
         Menu::new(
             "BoxCraft",
             vec![
@@ -1891,7 +1985,43 @@ fn native_layout(state: ToolbarState) -> craft_menu::Layout {
             ],
         )
         .role(MenuRole::File),
-        Menu::new("Machine", {
+        Menu::new(
+            "Help",
+            vec![
+                item("boxcraft.help", "Keyboard Shortcuts"),
+                item("boxcraft.updates", "Check for Updates…"),
+                item("boxcraft.support", "Support Bundle…"),
+            ],
+        )
+        .role(MenuRole::Help),
+    ];
+    // A console's menus take the Machine menu's place while it shows, with its own keys.
+    let middle = match console {
+        Some(console) => console
+            .iter()
+            .map(|(title, items)| {
+                let nodes = items
+                    .iter()
+                    .map(|entry| {
+                        let mut item = Item::new(&*entry.id, entry.label).enabled(entry.enabled);
+                        item = match entry.mark {
+                            Mark::None => item,
+                            Mark::Check(on) => item.check(on),
+                            Mark::Radio(on) => item.radio(on),
+                        };
+                        if let Choice::Host(command) = entry.choice
+                            && let Some(chord) = command.chord()
+                        {
+                            item = item.shortcut(chord);
+                        }
+                        item.into()
+                    })
+                    .collect();
+                let menu = Menu::new(title.replace('&', ""), nodes);
+                if *title == "View" { menu.role(MenuRole::View) } else { menu }
+            })
+            .collect(),
+        None => vec![Menu::new("Machine", {
             let mut nodes = Vec::new();
             let mut last = None;
             for (id, label, command, enabled) in state.machine_items() {
@@ -1905,18 +2035,11 @@ fn native_layout(state: ToolbarState) -> craft_menu::Layout {
                 nodes.push(keyed(Item::new(id, label).enabled(enabled), command).into());
             }
             nodes
-        }),
-        Menu::new(
-            "Help",
-            vec![
-                item("boxcraft.help", "Keyboard Shortcuts"),
-                item("boxcraft.updates", "Check for Updates…"),
-                item("boxcraft.support", "Support Bundle…"),
-            ],
-        )
-        .role(MenuRole::Help),
-    ]);
-    mac_layout(&bar, &LayoutOptions::new("BoxCraft"))
+        })],
+    };
+    let at = menus.len() - 1;
+    menus.splice(at..at, middle);
+    mac_layout(&MenuBar::new(menus), &LayoutOptions::new("BoxCraft"))
 }
 
 /// The host folders the guest may mount, each with its access, and the button that changes them.
@@ -1969,7 +2092,7 @@ fn group(ui: &mut Ui, name: &'static str, icon: &'static str, items: &[(&str, &s
 fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
     use craft_menu::{Builtin, MenuRole};
 
-    let idle = native_layout(ToolbarState { available: true, ..Default::default() });
+    let idle = native_layout(ToolbarState { available: true, ..Default::default() }, None);
     let app = idle.bar.menus.first().expect("app menu");
     assert_eq!(app.title, "BoxCraft");
     assert_eq!(app.role, MenuRole::App);
@@ -2006,17 +2129,62 @@ fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
     assert!(items.iter().any(|item| item.command.id == "boxcraft.console" && !item.enabled));
 
     assert!(idle.bar.menus.iter().any(|menu| menu.title == "Machine"));
-    let started =
-        native_layout(ToolbarState { available: true, idle: true, media: true, start: true, ..Default::default() });
+    let started = native_layout(
+        ToolbarState { available: true, idle: true, media: true, start: true, ..Default::default() },
+        None,
+    );
     for command in ["boxcraft.settings", "boxcraft.media", "boxcraft.eject", "boxcraft.remove", "boxcraft.start-live"] {
         assert!(started.bar.items().iter().any(|item| item.command.id == command && item.enabled), "{command}");
         assert!(items.iter().any(|item| item.command.id == command && !item.enabled), "{command}");
     }
 
-    let blocked = native_layout(ToolbarState::default());
+    let blocked = native_layout(ToolbarState::default(), None);
     assert!(blocked.bar.items().iter().any(|item| item.command.id == "boxcraft.download" && !item.enabled));
-    let available = native_layout(ToolbarState { available: true, console: true, ..Default::default() });
+    let available = native_layout(ToolbarState { available: true, console: true, ..Default::default() }, None);
     assert!(available.bar.items().iter().any(|item| item.command.id == "boxcraft.console" && item.enabled));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn a_shown_console_puts_its_own_commands_in_the_system_menu() {
+    use crate::commands::Options;
+    use crate::viewer::View;
+
+    let running = Options { active: true, frame: true, suspend: true, ..Default::default() };
+    let leave = |options: Options| ToolbarState {
+        available: crate::commands::Command::Manager.enabled(options),
+        ..Default::default()
+    };
+    for options in [running, Options { blocked: true, ..running }, Options { paused: true, active: false, ..running }] {
+        let menus = View::default().entries(options);
+        let state = leave(options);
+        let layout = native_layout(state, Some(&menus));
+        // The console's menus replace the Machine menu, and the app's own items stay.
+        assert!(layout.bar.menus.iter().all(|menu| menu.title != "Machine"));
+        let items = layout.bar.items();
+        assert!(items.iter().any(|item| item.command.id == "boxcraft.about"));
+        for entry in menus.iter().flat_map(|(_, entries)| entries) {
+            // Each item is on in the system menu exactly when it is in the console's own menus, and runs it.
+            let item = items.iter().find(|item| item.command.id == entry.id).expect("console item");
+            assert_eq!(item.enabled, entry.enabled, "{}", entry.id);
+            let pick = native_pick(&entry.id, false, state, Some(&menus));
+            assert_eq!(pick.is_some(), entry.enabled, "{}", entry.id);
+            assert!(pick.is_none_or(|pick| matches!(pick, NativePick::Console(_))), "{}", entry.id);
+            // A dialog or job holds the bar.
+            assert_eq!(native_pick(&entry.id, true, state, Some(&menus)), None);
+        }
+        // An app item leaves the console first, and only when the console lets it go.
+        let preferences = native_pick("boxcraft.preferences", false, state, Some(&menus));
+        assert_eq!(preferences.is_some(), !options.blocked);
+        assert!(preferences.is_none_or(|pick| pick == NativePick::Leave(Command::Preferences)));
+        // No machine page command runs behind the console.
+        assert_eq!(native_pick("boxcraft.settings", false, state, Some(&menus)), None);
+    }
+    // Suspend, Pause and Power off reach the shown guest under the ids the Machine menu gives them.
+    let menus = View::default().entries(running);
+    for id in ["boxcraft.suspend", "boxcraft.pause", "boxcraft.power-off"] {
+        assert_eq!(native_pick(id, false, leave(running), Some(&menus)), Some(NativePick::Console(id.into())));
+    }
 }
 
 #[test]

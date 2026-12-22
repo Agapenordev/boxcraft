@@ -1175,6 +1175,8 @@ impl Desktop {
         {
             r.visible = true;
         }
+        #[cfg(target_os = "macos")]
+        self.console_app_keys(ui.ctx());
         if let Some(running) = &mut self.session
             && running.visible
         {

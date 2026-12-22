@@ -60,6 +60,11 @@ pub(super) struct Running {
     typing: Option<Typing>,
     /// The guest monitor being shown, counted from 0, once the session reports more than one.
     monitor: Option<usize>,
+    /// What the console's commands and menus could do when it was last drawn, for the system menu bar.
+    #[cfg(target_os = "macos")]
+    options: Options,
+    /// The id of an item of the console's menus chosen in the system menu bar, run at the next draw.
+    chosen: Option<String>,
 }
 
 /// Host clipboard text on its way to the guest as key presses.
@@ -179,6 +184,9 @@ impl Running {
             guest_text: None,
             sync_time: false,
             monitor: None,
+            #[cfg(target_os = "macos")]
+            options: Options::default(),
+            chosen: None,
         }
     }
     /// Apply a Devices menu request, then refresh what the header says about a traffic capture.
@@ -415,6 +423,17 @@ impl Running {
             Ok(path) => format!("Saved {}", path.display()),
             Err(e) => e.to_string(),
         };
+    }
+    /// What the console's commands and menus could do when it was last drawn.
+    #[cfg(target_os = "macos")]
+    pub fn options(&self) -> Options {
+        self.options
+    }
+    /// Run this item of the console's menus at the next draw, as a click on it there would, if it is
+    /// on then.
+    #[cfg(target_os = "macos")]
+    pub fn choose(&mut self, id: &str) {
+        self.chosen = Some(id.to_owned());
     }
     /// Show a line under the display.
     pub fn note(&mut self, text: String) {
@@ -677,6 +696,10 @@ impl Running {
             type_text: cfg!(target_os = "windows") && self.session.console().is_some() && !self.session.installing(),
             monitor: self.monitor,
         };
+        #[cfg(target_os = "macos")]
+        {
+            self.options = options;
+        }
         let mut block_input = self.menu_open;
         let mut command = None;
         if !self.menu_open {
@@ -692,6 +715,18 @@ impl Running {
             } else {
                 command = commands::take_shortcut(ui.ctx(), options);
             }
+        }
+        // An item chosen in the system menu bar runs as the same item of the in-window menus.
+        if let Some(id) = self.chosen.take()
+            && let Some(choice) = view
+                .entries(options)
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .find(|item| item.id == id && item.enabled)
+        {
+            block_input = true;
+            self.release();
+            self.menu_choice(choice.choice, view, &mut command, library, ui.ctx());
         }
         Panel::top("session_header").resizable(false).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
