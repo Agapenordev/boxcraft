@@ -12,6 +12,11 @@ mod autosnap;
 pub mod credits;
 mod describe;
 pub use describe::{Place, Setting, describe};
+mod macos;
+pub use macos::{
+    MACOS, MACOS_DISK_GIB, MACOS_HOST, MACOS_LICENSE, MACOS_MIN_DISK_GIB, MACOS_SETUP_NOTE, MacAccount, RestoreImage,
+    download_macos, is_macos, macos_download_size, macos_image, macos_refusal, suggest_macos, validate_mac_account,
+};
 mod media_library;
 pub use media_library::{
     CatalogMatch, MediaInventory, MediaItem, MediaKind, MediaPlace, MediaRemoved, MediaTotals, MediaUse, TrashOutcome,

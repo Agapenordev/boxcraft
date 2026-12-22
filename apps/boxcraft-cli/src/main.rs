@@ -258,6 +258,46 @@ enum Command {
         #[arg(long)]
         no_virtio_drivers: bool,
     },
+    /// Describe Apple's latest macOS restore image for this Mac with Apple silicon, or a local .ipsw: its
+    /// version, its download size and the least a guest needs. Nothing is downloaded.
+    MacosImage {
+        #[arg(long)]
+        ipsw: Option<PathBuf>,
+    },
+    /// Download Apple's latest macOS restore image for this Mac into a folder, from Apple's servers.
+    /// macos-image says how large it is first.
+    MacosDownload { directory: PathBuf },
+    /// Install macOS on a machine labelled macOS, onto a new Apple Virtualization disk (a Mac with Apple
+    /// silicon). The guest gets Apple's paravirtualized GPU with Metal. Without --user, start the machine
+    /// afterwards and finish Setup Assistant, which shows Apple's licence, in the desktop's console.
+    InstallMacos {
+        id: MachineId,
+        /// A local restore image (.ipsw).
+        #[arg(long, required_unless_present = "download", conflicts_with = "download")]
+        ipsw: Option<PathBuf>,
+        /// Download Apple's latest restore image for this Mac into this folder first.
+        #[arg(long, value_name = "DIR")]
+        download: Option<PathBuf>,
+        /// Unattended setup, for a macOS 27 or later guest on a macOS 27 or later Mac: the account name the
+        /// first boot makes. Reads the password as one line from a pipe and starts the guest in the background.
+        #[arg(long, requires_all = ["full_name", "password_stdin", "accept_license"])]
+        user: Option<String>,
+        /// Unattended setup: the account's full name.
+        #[arg(long, requires = "user")]
+        full_name: Option<String>,
+        #[arg(long, requires = "user")]
+        password_stdin: bool,
+        /// Unattended setup: log in to the account automatically at startup.
+        #[arg(long, requires = "user")]
+        autologin: bool,
+        /// Unattended setup: turn on Remote Login (SSH) in the guest.
+        #[arg(long, requires = "user")]
+        remote_login: bool,
+        /// Unattended setup: you accept Apple's software licence agreement for macOS, which Setup Assistant
+        /// would otherwise show you on the first boot.
+        #[arg(long, requires = "user")]
+        accept_license: bool,
+    },
     /// Start every powered-off machine marked with --autostart true, in the background, one after another (Linux
     /// x86-64 disk guests). BoxCraft has no service that runs before login: call this from your own login script.
     /// A machine that fails to start is listed under `failed` and the others still start.
@@ -510,6 +550,10 @@ enum Command {
         /// Start with the hardware and OS suggested for this installer.
         #[arg(long)]
         iso: Option<PathBuf>,
+        /// A macOS guest (a Mac with Apple silicon): start with what Apple's latest restore image for this Mac
+        /// needs. Asks Apple's framework about the image and downloads nothing.
+        #[arg(long, conflicts_with = "iso")]
+        macos: bool,
         #[command(flatten)]
         options: Options,
     },
@@ -954,6 +998,98 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::Catalog { osinfo_dir: None, .. } => json!(boxcraft_engine::catalog::IMAGES),
         Command::Catalog { osinfo_dir: Some(dir), .. } => json!(boxcraft_engine::osinfo::browse(&dir)?),
+        Command::MacosImage { ipsw } => {
+            let image = boxcraft_engine::macos_image(ipsw.as_deref())?;
+            let size = boxcraft_engine::macos_download_size(&image)?;
+            let suggested = boxcraft_engine::suggest_macos(&image, preferred.new_machine());
+            json!({
+                "version": image.version,
+                "build": image.build,
+                "url": image.url,
+                "download_bytes": size,
+                "supported": image.supported,
+                "minimum_cpus": image.cpus,
+                "minimum_memory_mib": image.memory.div_ceil(1 << 20),
+                "suggested": {"cpus": suggested.cpus, "memory_mib": suggested.memory_mib, "disk_gib": suggested.disk_gib},
+                "licence": "Apple's software. It is downloaded from Apple at your request and is never bundled or shared by BoxCraft.",
+            })
+        }
+        Command::MacosDownload { directory } => json!({"ipsw": macos_download(&directory)?}),
+        Command::InstallMacos {
+            id,
+            ipsw,
+            download,
+            user,
+            full_name,
+            password_stdin,
+            autologin,
+            remote_login,
+            accept_license,
+        } => {
+            let mut manager = open()?;
+            // Read the password before anything long starts, so a missing pipe fails at once.
+            let password = match &user {
+                Some(_) => {
+                    if !password_stdin || std::io::stdin().is_terminal() {
+                        return Err("Supply one password line through a pipe with --password-stdin".into());
+                    }
+                    let mut text = Zeroizing::new(String::new());
+                    std::io::stdin().lock().take(131).read_to_string(&mut text)?;
+                    let line = Zeroizing::new(text.lines().next().unwrap_or_default().to_owned());
+                    if text.lines().count() != 1 || line.contains('\r') || line.chars().count() > 128 {
+                        return Err("Supply exactly one password line of at most 128 characters".into());
+                    }
+                    Some(line)
+                }
+                None => None,
+            };
+            let account = match (&user, &full_name, &password) {
+                (Some(user), Some(full_name), Some(password)) => {
+                    Some(boxcraft_engine::MacAccount { user, full_name, password, autologin, remote_login })
+                }
+                _ => None,
+            };
+            if let Some(account) = &account {
+                boxcraft_engine::validate_mac_account(account)?;
+                if !accept_license {
+                    return Err(format!("{} Pass --accept-license.", boxcraft_engine::MACOS_LICENSE).into());
+                }
+            }
+            if let Some(refusal) = boxcraft_engine::macos_refusal(&manager.get(id)?.config, None) {
+                return Err(refusal.into());
+            }
+            let ipsw = match (ipsw, download) {
+                (Some(ipsw), _) => ipsw,
+                (None, Some(directory)) => macos_download(&directory)?,
+                (None, None) => return Err("Pass --ipsw or --download".into()),
+            };
+            let image = boxcraft_engine::macos_image(Some(&ipsw))?;
+            if let Some(refusal) = boxcraft_engine::macos_refusal(&manager.get(id)?.config, Some(&image)) {
+                return Err(refusal.into());
+            }
+            eprintln!("Installing macOS {} ({}) from {}", image.version, image.build, ipsw.display());
+            let mut shown = None;
+            manager.install_macos(id, &ipsw, &mut |percent| {
+                if shown != Some(percent) && percent % 5 == 0 {
+                    eprintln!("Installing macOS: {percent}%");
+                }
+                shown = Some(percent);
+                true
+            })?;
+            let started = match &account {
+                Some(account) => {
+                    let mut session = manager.start_macos_setup(id, account, accept_license, false)?;
+                    session.release_console();
+                    eprintln!("Started the first boot with unattended setup. Watch it in the BoxCraft desktop.");
+                    true
+                }
+                None => {
+                    eprintln!("Start the machine and finish Setup Assistant in the BoxCraft desktop's console.");
+                    false
+                }
+            };
+            json!({"id": id, "installed": true, "version": image.version, "build": image.build, "ipsw": ipsw, "started": started, "unattended": account.is_some()})
+        }
         Command::Download { id, directory } => {
             json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
         }
@@ -1406,13 +1542,17 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let guest = &config.guest;
             json!({"id":id,"guest":guest,"packages":boxcraft_engine::GUEST_PACKAGES,"install":boxcraft_engine::guest_tools(guest),"network_driver":boxcraft_engine::network_driver(id, config),"scope":boxcraft_engine::GUEST_TOOLS_SCOPE})
         }
-        Command::Create { name, iso, options } => {
+        Command::Create { name, iso, macos, options } => {
             let mut manager = open()?;
             // Without media or --guest nothing says what will run, so the label claims no system.
             // The preferences say what a new machine starts with. An installer's own suggestions and any option win.
             let new = preferred.new_machine();
             let plan = iso.as_deref().map(|iso| plan_install_with(iso, &new)).transpose()?;
-            let defaults = plan.map_or_else(|| Definition { guest: "Other".into(), ..new }, |plan| plan.config);
+            let defaults = if macos {
+                boxcraft_engine::suggest_macos(&boxcraft_engine::macos_image(None)?, new)
+            } else {
+                plan.map_or_else(|| Definition { guest: "Other".into(), ..new }, |plan| plan.config)
+            };
             let id = manager.create(options.apply(defaults, Some(name)))?;
             let machine = manager.get(id)?;
             // A definition allocates nothing, so it is saved. `disk` refuses until the capacity fits.
@@ -1696,4 +1836,29 @@ fn execute() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// Download Apple's latest restore image for this Mac into `directory`, saying its size first.
+fn macos_download(directory: &std::path::Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let image = boxcraft_engine::macos_image(None)?;
+    if !image.supported {
+        return Err(format!("This Mac cannot run macOS {} ({}).", image.version, image.build).into());
+    }
+    let size = boxcraft_engine::macos_download_size(&image)?.unwrap_or_default();
+    eprintln!(
+        "Downloading macOS {} ({}) from Apple: {:.1} GB into {}",
+        image.version,
+        image.build,
+        size as f64 / 1e9,
+        directory.display()
+    );
+    let mut last = u64::MAX;
+    Ok(boxcraft_engine::download_macos(&image, directory, &mut |phase, done, total| {
+        let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+        if percent != last && percent % 5 == 0 {
+            eprintln!("{phase}: {percent}%");
+            last = percent;
+        }
+        true
+    })?)
 }

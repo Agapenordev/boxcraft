@@ -477,7 +477,9 @@ pub fn boot_apple_disk(
     efi: &Path,
     lock: std::fs::File,
     embedded: bool,
+    guest: &super::AppleGuest<'_>,
 ) -> Result<LiveSession, String> {
+    use super::AppleGuest;
     use boxcraft_model::Network;
     use std::process::Stdio;
     config.validate().map_err(|e| e.to_string())?;
@@ -485,6 +487,15 @@ pub fn boot_apple_disk(
     crate::memory_free(config, crate::memory().available_mib)?;
     crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
+    let mac = !matches!(guest, AppleGuest::Generic);
+    if mac && iso.is_some() {
+        return Err("A macOS guest starts from its disk only. Remove the installer disc.".into());
+    }
+    // Unattended setup's answers go to the helper on its console socket, never in a file or the environment.
+    let answers = match guest {
+        AppleGuest::Setup(account) => Some(serde_json::to_string(account).map_err(|e| e.to_string())?),
+        _ => None,
+    };
     let nat = match config.network {
         Network::Disconnected => false,
         Network::Nat => true,
@@ -500,7 +511,11 @@ pub fn boot_apple_disk(
         .env("BOXCRAFT_EFI", efi)
         .env("BOXCRAFT_NAT", if nat { "1" } else { "0" })
         // The helper shares the Mac clipboard both ways or not at all, and only in BoxCraft's console.
-        .env("BOXCRAFT_CLIPBOARD", if config.clipboard.both() { "1" } else { "0" })
+        // A macOS guest has no agent to share it with.
+        .env("BOXCRAFT_CLIPBOARD", if config.clipboard.both() && !mac { "1" } else { "0" })
+        .env("BOXCRAFT_PLATFORM", if mac { "mac" } else { "generic" })
+        .env("BOXCRAFT_SOUND", if mac && config.sound { "1" } else { "0" })
+        .env("BOXCRAFT_PROVISION", if answers.is_some() { "1" } else { "0" })
         .env_remove("BOXCRAFT_ISO")
         .stdin(Stdio::from(lock))
         .stdout(Stdio::null());
@@ -519,10 +534,26 @@ pub fn boot_apple_disk(
         };
     }
     if embedded {
-        let mut session = super::vz::spawn(cmd)?;
+        let mut session = super::vz::spawn_with(cmd, answers.as_deref())?;
         session.disk = Some(nat);
         return Ok(session);
     }
+    // A detached guest reads the answers from a socket of its own, which closes once they are written.
+    let answering = match &answers {
+        Some(answers) => {
+            use std::io::Write;
+            let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+            cmd.stdout(std::os::fd::OwnedFd::from(theirs));
+            Some(move |child: &mut std::process::Child| {
+                let written = writeln!(ours, "{answers}");
+                if written.is_err() {
+                    let _ = child.kill();
+                }
+                written.map_err(|e| format!("Cannot reach the Apple VM helper ({e})"))
+            })
+        }
+        None => None,
+    };
     let dir = efi.parent().ok_or("Unexpected Apple EFI storage")?;
     // The guest outlives this process, so its messages go to a file and not to our terminal.
     let log = dir.join("helper.log");
@@ -531,6 +562,11 @@ pub fn boot_apple_disk(
         .open(&log)
         .map_err(|e| format!("Cannot write {} ({e})", log.display()))?;
     let mut child = cmd.stderr(errors).spawn().map_err(|e| format!("Cannot start the Apple VM helper ({e})"))?;
+    // Only the helper may hold its end of the answers' socket.
+    drop(cmd);
+    if let Some(mut answer) = answering {
+        answer(&mut child)?;
+    }
     // The helper answers once the guest runs.
     let started = std::time::Instant::now();
     while started.elapsed().as_secs() < 20 {

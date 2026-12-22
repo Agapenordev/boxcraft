@@ -4,7 +4,7 @@ use boxcraft_engine::{
     MachineId, Network, NetworkCard, Place, Processor, SecureBoot, Serial, Setting, SetupPlan, Status,
     agent_by_default, describe, live_compatibility,
 };
-use craft_behavior::{Selection, keyed};
+use craft_behavior::{IconId, Selection, keyed};
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
@@ -36,6 +36,7 @@ const GUEST_OS: &[&str] = &[
     "Linux",
     "FreeBSD",
     "FreeDOS",
+    "macOS",
     "Other",
 ];
 
@@ -146,6 +147,9 @@ const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. 
 pub struct Editor {
     pub id: Option<MachineId>,
     pub iso: Option<PathBuf>,
+    /// A new macOS guest: what Apple's framework said about its restore image, asked off the frame loop.
+    macos: Option<crate::macos::MacosPlan>,
+    macos_job: Option<std::sync::mpsc::Receiver<Result<crate::macos::MacosPlan, String>>>,
     /// The image in drive A: and whether the guest may write to it. Linux disk guests only.
     pub floppy: Option<(PathBuf, bool)>,
     iso_boot_modes: Option<(bool, bool)>,
@@ -237,6 +241,8 @@ enum BootOffer {
     None,
     Live,
     LiveAndInstall,
+    /// Install only, as for macOS.
+    Install,
 }
 
 impl Editor {
@@ -244,6 +250,8 @@ impl Editor {
         Self {
             id,
             iso: None,
+            macos: None,
+            macos_job: None,
             floppy: None,
             iso_boot_modes: None,
             fixed_disk: false,
@@ -381,6 +389,44 @@ impl Editor {
         );
     }
 
+    /// Ask Apple's framework about the latest macOS restore image for this Mac, or about a local `.ipsw`.
+    /// The answer fills in the page as an installer's suggestions do.
+    pub fn choose_macos(&mut self, ipsw: Option<PathBuf>) {
+        self.hint = "Asking Apple's framework about the macOS restore image…".into();
+        self.macos_job = Some(crate::macos::fetch_macos(ipsw));
+    }
+
+    /// Take what a macOS restore image needs, keeping what the user changed, as [`Self::suggest`] does.
+    fn suggest_macos(&mut self, plan: crate::macos::MacosPlan) {
+        let old = self.suggested.clone();
+        let next = boxcraft_engine::suggest_macos(&plan.image, old.clone());
+        if self.name.is_empty() || self.name == old.name {
+            self.name.clone_from(&next.name);
+        }
+        self.guest.clone_from(&next.guest);
+        self.guest_overridden = false;
+        for (field, old, new) in [
+            (&mut self.cpus, old.cpus.to_string(), next.cpus.to_string()),
+            (&mut self.memory, old.memory_mib.to_string(), next.memory_mib.to_string()),
+            (&mut self.disk, old.disk_gib.to_string(), next.disk_gib.to_string()),
+        ] {
+            if *field == old {
+                *field = new;
+            }
+        }
+        self.architecture = next.architecture;
+        self.firmware = next.firmware;
+        self.network = next.network;
+        self.tpm = false;
+        self.secure_boot = SecureBoot::Off;
+        self.expanded = false;
+        self.hint = plan.summary();
+        self.iso = plan.ipsw.clone();
+        self.iso_boot_modes = None;
+        self.suggested = next;
+        self.macos = Some(plan);
+    }
+
     pub fn definition(&self) -> Result<Definition, String> {
         let definition = Definition {
             name: self.name.trim().to_owned(),
@@ -428,6 +474,19 @@ impl Editor {
     }
 
     fn boot_offer(&self, status: &Status, session_open: bool) -> Result<BootOffer, String> {
+        // A macOS guest is installed from its restore image and never previewed.
+        if self.id.is_none()
+            && let Some(plan) = &self.macos
+        {
+            if session_open {
+                return Err("Finish or detach the current session before starting another.".into());
+            }
+            let config = self.definition()?;
+            return match boxcraft_engine::macos_refusal(&config, Some(&plan.image)) {
+                Some(refusal) => Err(refusal),
+                None => Ok(BootOffer::Install),
+            };
+        }
         if self.id.is_some() || self.iso.is_none() {
             return Ok(BootOffer::None);
         }
@@ -502,6 +561,9 @@ impl Editor {
                         "This preview boots the ISO without a writable disk or network. Changes are discarded at power off."
                     }
                     Ok(BootOffer::None) => "Choose or download an ISO to start the machine from here.",
+                    Ok(BootOffer::Install) => {
+                        "Review the macOS install next: Apple's restore image, the new disk and how setup is finished."
+                    }
                     Err(reason) => reason,
                 },
             );
@@ -511,7 +573,7 @@ impl Editor {
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
-            let install = matches!(boot, Ok(BootOffer::LiveAndInstall));
+            let install = matches!(boot, Ok(BootOffer::LiveAndInstall | BootOffer::Install));
             if install && action(ui, "Create and Install…", "drive", Variant::PRIMARY) {
                 event = Some(Event::Save(Some(AfterSave::ReviewInstall)));
             }
@@ -547,8 +609,34 @@ impl Editor {
     }
 
     fn setup(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+        if let Some(job) = &self.macos_job {
+            match job.try_recv() {
+                Ok(Ok(plan)) => {
+                    self.macos_job = None;
+                    self.suggest_macos(plan);
+                }
+                Ok(Err(why)) => {
+                    self.macos_job = None;
+                    self.hint = why;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.macos_job = None;
+                    self.hint = "Apple's framework did not answer.".into();
+                }
+            }
+        }
         heading(ui, "New virtual machine");
-        caption(ui, "Choose an installer for suggested settings, or fill in the details yourself.");
+        caption(
+            ui,
+            if super::APPLE_MANAGED_HOST {
+                "Choose an installer or a macOS restore image for suggested settings, or fill in the details yourself."
+            } else {
+                "Choose an installer for suggested settings, or fill in the details yourself."
+            },
+        );
         ui.add_space(12.);
         ui.horizontal(|ui| {
             if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
@@ -556,6 +644,17 @@ impl Editor {
             }
             if action(ui, "Download ISO", "arrow_line_down", Variant::GHOST) {
                 *event = Some(Event::Catalog);
+            }
+            // Apple's framework runs macOS on a Mac with Apple silicon only.
+            if super::APPLE_MANAGED_HOST
+                && Button::new("macOS from Apple")
+                    .icon(IconId::new("monitor"))
+                    .variant(Variant::GHOST)
+                    .enabled(self.macos_job.is_none())
+                    .show(ui)
+                    .clicked()
+            {
+                self.choose_macos(None);
             }
             if let Some(iso) = &self.iso {
                 Text::new(iso.file_name().unwrap_or_default().to_string_lossy().into_owned()).show(ui);

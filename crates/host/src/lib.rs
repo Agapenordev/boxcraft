@@ -8,6 +8,7 @@ mod gl;
 mod hyperv;
 mod keys;
 mod live;
+mod macos;
 pub mod pointer;
 pub use console::{Console, Control, Frame, Notice};
 pub use devices::{
@@ -25,6 +26,9 @@ pub use live::boot_headless;
 #[cfg(target_os = "windows")]
 pub use live::boot_hyperv_disk;
 pub use live::{boot_with_devices, compatibility};
+pub use macos::{AppleGuest, MacAccount, RestoreImage};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use macos::{install_macos, restore_image};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[path = "native.rs"]
 mod platform;
