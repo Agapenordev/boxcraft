@@ -367,12 +367,12 @@ impl Editor {
             Some((false, true)) => " · UEFI",
             _ => "",
         };
-        self.hint = format!(
-            "{} · {}{modes}\n{}",
-            plan.source,
-            plan.architecture.unwrap_or("Architecture unknown"),
-            plan.guidance
-        );
+        let architecture = plan
+            .architecture
+            .and_then(|a| a.parse::<boxcraft_engine::Architecture>().ok().map(|a| a.label()))
+            .or(plan.architecture)
+            .unwrap_or("Architecture unknown");
+        self.hint = format!("{} · {architecture}{modes}\n{}", plan.source, plan.guidance);
     }
 
     pub fn definition(&self) -> Result<Definition, String> {
@@ -1369,7 +1369,7 @@ mod tests {
     fn plan(guest: &str, cpus: u16) -> SetupPlan {
         SetupPlan {
             config: Definition { name: guest.into(), guest: guest.into(), cpus, ..Definition::default() },
-            source: "ISO filename",
+            source: "Recognised from its file name",
             volume: None,
             boot: None,
             architecture: None,
