@@ -320,6 +320,40 @@ fn virtual_cpus_past_the_host_count_are_refused_on_create_and_edit_and_kept_when
 }
 
 #[test]
+fn memory_past_what_the_host_has_is_refused_on_create_and_edit_and_kept_when_already_saved() {
+    let total = boxcraft_engine::host_memory().total_mib.and_then(|mib| u32::try_from(mib).ok());
+    let Some(total) = total.filter(|&mib| mib < 16_777_216) else {
+        return;
+    };
+    let (dir, over) = (tempfile::tempdir().unwrap(), total + 1);
+    let path = dir.path().join("library.json");
+    let mut manager = Manager::open(Some(path.clone())).unwrap();
+    let names = |refused: String| {
+        assert!(refused.contains(&format!("has {total} MiB")) && refused.contains(&format!("not {over}")), "{refused}");
+    };
+    names(manager.create(Definition { memory_mib: over, ..sample("Big") }).unwrap_err().to_string());
+    assert!(manager.machines().is_empty());
+    let id = manager.create(Definition { memory_mib: total, ..sample("Lab") }).unwrap();
+    names(manager.update(id, Definition { memory_mib: over, ..sample("Lab") }).unwrap_err().to_string());
+    let mut edited: serde_json::Value = serde_json::from_str(&manager.raw_config(id).unwrap()).unwrap();
+    edited["config"]["memory_mib"] = over.into();
+    let refusal = manager.check_raw_config(id, &edited.to_string()).unwrap_err();
+    assert_eq!(refusal.setting.as_deref(), Some("config.memory_mib"));
+    names(refusal.message);
+    assert_eq!(manager.get(id).unwrap().config.memory_mib, total);
+
+    // A library from a computer with more memory still opens, lists and takes other edits.
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["library"]["machines"][0]["config"]["memory_mib"] = over.into();
+    fs::write(&path, saved.to_string()).unwrap();
+    manager.reload().unwrap();
+    assert_eq!(manager.get(id).unwrap().config.memory_mib, over);
+    manager.update(id, Definition { memory_mib: over, ..sample("Renamed") }).unwrap();
+    assert_eq!(manager.get(id).unwrap().config.name, "Renamed");
+    manager.update(id, Definition { memory_mib: total, ..sample("Renamed") }).unwrap();
+}
+
+#[test]
 fn arm64_with_bios_is_refused_when_made_or_edited_yet_a_saved_one_still_opens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.json");
