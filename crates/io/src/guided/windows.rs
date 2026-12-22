@@ -285,10 +285,16 @@ pub fn autounattend(answers: &Answers, target: Target, drivers: bool) -> Result<
         r#"reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f"#
             .to_owned(),
     ];
-    if !drivers.is_empty() {
+    // Windows on Arm has no driver for the board's serial port, so with the disc's VirtIO serial
+    // driver the line also goes to the port guided setup adds for it (`boxcraft.install`, named in
+    // boxcraft-host). A port that is not there only fails its own write.
+    let port = if drivers.is_empty() {
+        String::new()
+    } else {
         first_logon.extend(guest_agent_commands());
-    }
-    first_logon.push(format!(r#"cmd /c "echo {MARKER}&gt;COM1 &amp; shutdown /s /t 0""#));
+        format!(r"(echo {MARKER}&gt;\\.\Global\boxcraft.install) &amp; ")
+    };
+    first_logon.push(format!(r#"cmd /c "{port}echo {MARKER}&gt;COM1 &amp; shutdown /s /t 0""#));
     let first_logon: String = first_logon
         .iter()
         .enumerate()
@@ -535,9 +541,13 @@ mod tests {
         // The first sign-in installs the guest agent from the disc before the last command powers off.
         let (agent, last) = (arm.find("sc create QEMU-GA").unwrap(), arm.find("shutdown /s").unwrap());
         assert!(oobe < agent && agent < last && arm.contains(GUEST_AGENT));
+        // The end of setup goes to the VirtIO serial port too, before the machine powers off.
+        let port = arm.find(r"\\.\Global\boxcraft.install").unwrap();
+        assert!(agent < port && port < last);
         assert!(arm.contains("msiexec /a") && !arm.contains("msiexec /i"), "only extracted, never run");
         let without = autounattend(&answers(), Target::Arm { tpm: true }, false).unwrap();
         assert!(!without.contains("pnputil") && !without.contains("NetKVM") && !without.contains("QEMU-GA"));
+        assert!(!without.contains("boxcraft.install"));
         // The review names the disc and where it comes from only when it is used.
         let told = notice(Target::Arm { tpm: true }, Some(false));
         assert!(told.contains(crate::catalog::virtio_win().url) && told.contains("SHA-256 is checked"));
