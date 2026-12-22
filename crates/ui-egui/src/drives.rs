@@ -299,7 +299,7 @@ fn run(
                 Some(ipsw) => ipsw,
                 None => {
                     let mut last = String::new();
-                    boxcraft_engine::download_macos(&image, &directory, &mut |phase, done, total| {
+                    manager.download_macos_install(id, &image, &directory, &mut |phase, done, total| {
                         let step = match done.saturating_mul(100).checked_div(total) {
                             Some(percent) => {
                                 format!("Downloading macOS {} from Apple: {phase} ({percent}%)", image.version)
@@ -498,7 +498,7 @@ impl Desktop {
             Some(Page::Forwarding(rules)) => rules.show(ui, m),
             Some(Page::Shares(folders)) => folders.show(ui, m),
             Some(Page::Install(review)) => review.show(ui, m, self.manager.path(), self.manager.disk_engine(id)),
-            Some(Page::InstallMacos(review)) => review.show(ui, m, self.manager.path()),
+            Some(Page::InstallMacos(review)) => review.show(ui, m, &self.manager),
             Some(Page::Captures(list, confirm)) => captures_view(ui, list, confirm, &m.config.name),
             Some(Page::Snapshots(view)) => view.show(ui, m),
             Some(Page::Clone(name)) => clone_view(ui, name, m, &self.manager),
