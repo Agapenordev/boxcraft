@@ -232,7 +232,7 @@ pub fn memory_exists(config: &boxcraft_model::Definition) -> Result<(), String> 
 fn memory_within(memory_mib: u32, total: Option<u64>) -> Result<(), String> {
     match total {
         Some(total) if u64::from(memory_mib) > total => Err(format!(
-            "This computer has {total} MiB of memory, so a machine here can have at most {total} MiB, not {memory_mib}. Lower Memory in Settings → Hardware (edit --memory-mib)."
+            "This computer has {total} MiB of memory, so a machine here can have at most {total} MiB, not {memory_mib}. Lower Memory in Settings → System (edit --memory-mib)."
         )),
         _ => Ok(()),
     }
@@ -244,7 +244,7 @@ fn memory_within(memory_mib: u32, total: Option<u64>) -> Result<(), String> {
 pub(crate) fn memory_free(config: &boxcraft_model::Definition, available: Option<u64>) -> Result<(), String> {
     match available {
         Some(available) if !config.overcommit && u64::from(config.memory_mib) > available => Err(format!(
-            "This machine is set to {} MiB of memory and this computer has {available} MiB available. Starting it could push the computer into swap or make the kernel stop programs. Lower the memory in Settings → Hardware, close other programs, or allow starting without enough free memory there (edit --overcommit true).",
+            "This machine is set to {} MiB of memory and this computer has {available} MiB available. Starting it could push the computer into swap or make the kernel stop programs. Lower the memory in Settings → System, close other programs, or allow starting without enough free memory there (edit --overcommit true).",
             config.memory_mib
         )),
         _ => Ok(()),
