@@ -68,6 +68,22 @@ const INSTALL_LOG: &str = "install.log";
 pub const INSTALL_PORT: &str = "boxcraft.install";
 const INSTALL_PORT_LOG: &str = "install-port.log";
 
+/// The guest's OS as its agent names it. Windows 11 keeps "Windows 10" in the registry name the agent
+/// reports as `pretty-name`, and gives its own number as `version-id`, so that number wins.
+fn os_name(os: &Value, clean: impl Fn(&Value) -> String) -> String {
+    let pretty = clean(&os["pretty-name"]);
+    if pretty.is_empty() {
+        return format!("{} {}", clean(&os["name"]), clean(&os["version"])).trim().to_owned();
+    }
+    let windows = clean(&os["id"]) == "mswindows";
+    match clean(&os["version-id"]) {
+        version if windows && version != "10" && pretty.contains("Windows 10") => {
+            pretty.replacen("Windows 10", &format!("Windows {version}"), 1)
+        }
+        _ => pretty,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Instance {
     #[serde(skip)]
@@ -874,11 +890,7 @@ fn info(stream: &mut Monitor) -> Result<crate::GuestInfo, String> {
     let clean = |value: &Value| -> String {
         value.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(120).collect()
     };
-    let os = ask(stream, "guest-get-osinfo")?;
-    let os = match clean(&os["pretty-name"]) {
-        name if name.is_empty() => format!("{} {}", clean(&os["name"]), clean(&os["version"])).trim().to_owned(),
-        name => name,
-    };
+    let os = os_name(&ask(stream, "guest-get-osinfo")?, clean);
     let hostname = clean(&ask(stream, "guest-get-host-name")?["host-name"]);
     let interfaces = ask(stream, "guest-network-get-interfaces")?;
     let addresses = interfaces
@@ -2906,4 +2918,17 @@ fn a_completion_line_on_the_install_port_counts_as_a_finished_install() {
     assert!(run.installed());
     fs::write(root.path().join(INSTALL_PORT_LOG), "BOXCRAFT_INSTALLED_NOT").unwrap();
     assert!(!run.installed());
+
+fn a_windows_guest_is_named_by_its_version_not_its_registry_name() {
+    let clean = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    // As a Windows 11 guest's agent answered (qemu-ga 0.1.302, build 26300).
+    let eleven = json!({"name":"Microsoft Windows","version":"Microsoft Windows 11","pretty-name":"Windows 10 Pro",
+        "version-id":"11","id":"mswindows","kernel-release":"26300"});
+    assert_eq!(os_name(&eleven, clean), "Windows 11 Pro");
+    let ten = json!({"pretty-name":"Windows 10 Pro","version-id":"10","id":"mswindows"});
+    assert_eq!(os_name(&ten, clean), "Windows 10 Pro");
+    // Other guests keep their own name, and one without it is named from its parts.
+    let linux = json!({"pretty-name":"Windows 10 lookalike","version-id":"11","id":"fedora"});
+    assert_eq!(os_name(&linux, clean), "Windows 10 lookalike");
+    assert_eq!(os_name(&json!({"name":"Alpine Linux","version":"3.25"}), clean), "Alpine Linux 3.25");
 }
