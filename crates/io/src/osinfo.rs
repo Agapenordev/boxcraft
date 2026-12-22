@@ -75,7 +75,7 @@ pub fn browse(directory: &Path) -> Result<Vec<Reference>, String> {
             let source = source.map_err(|e| e.to_string())?;
             count(&mut entries)?;
             if !source.file_type().map_err(|e| e.to_string())?.is_file()
-                || !source.path().extension().is_some_and(|ext| ext == "xml")
+                || source.path().extension().is_none_or(|ext| ext != "xml")
             {
                 continue;
             }

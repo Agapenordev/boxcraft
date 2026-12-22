@@ -23,6 +23,8 @@ impl Manager {
     }
 
     /// The disk belongs to the host's own engine, Apple's framework or Hyper-V, and not to QEMU.
+    // Hosts without a QEMU or native engine (Linux aarch64, FreeBSD) never ask.
+    #[cfg(any(qemu_host, target_os = "windows"))]
     pub(crate) fn native_disk(&self, id: MachineId) -> bool {
         self.disk_engine(id).is_some_and(|engine| engine != crate::DiskEngine::Qemu)
     }
