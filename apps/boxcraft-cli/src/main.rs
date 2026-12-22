@@ -867,6 +867,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             } else {
                 manager.start_foreground(id, installer.as_deref(), &devices)?
             };
+            let notice = session.notice();
             // A Hyper-V guest ends with its session, so stay until VMConnect closes or it powers off.
             // QEMU for Windows cannot detach either: its guest ends with this command.
             if cfg!(target_os = "windows") {
@@ -889,7 +890,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 (false, Some(_)) => "installer",
                 (false, None) => "disk",
             };
-            json!({"id":id,"state":manager.machine_state(id)?,"boot":boot})
+            let mut result = json!({"id":id,"state":manager.machine_state(id)?,"boot":boot});
+            if let Some(notice) = notice {
+                eprintln!("{notice}");
+                result["notice"] = json!(notice);
+            }
+            result
         }
         Command::Install {
             id,
