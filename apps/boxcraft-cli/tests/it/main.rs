@@ -132,6 +132,19 @@ fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
     assert_eq!(inventory["machines"][0]["id"], id);
     assert_eq!(reply["isError"], true);
     assert!(!reply.to_string().contains("Hidden"));
+    assert!(
+        !cli()
+            .args(["mcp", "--allow-input", "--allow-library-input", "--machine", &id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    // Input for the whole library needs no machine and leaves every machine in view.
+    let (tools, inventory, _) = request(&["--allow-library-input"]);
+    assert!(tools.iter().any(|item| item == "send_key"));
+    assert!(!tools.iter().any(|item| item == "power"));
+    assert_eq!(inventory["machines"].as_array().unwrap().len(), 2);
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
