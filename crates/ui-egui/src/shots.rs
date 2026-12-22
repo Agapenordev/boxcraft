@@ -179,6 +179,29 @@ fn walk_the_desktop_offscreen() {
                 fixture.key(key, egui::Modifiers::NONE);
                 fixture.settle();
             }
+            // A key with modifiers, such as `chord cmd+N` or `chord shift+Tab`.
+            "chord" => {
+                let mut modifiers = egui::Modifiers::NONE;
+                let parts: Vec<&str> = rest.split('+').collect();
+                for part in &parts[..parts.len() - 1] {
+                    match *part {
+                        "cmd" => modifiers |= egui::Modifiers::COMMAND,
+                        "ctrl" => modifiers |= egui::Modifiers::CTRL,
+                        "alt" => modifiers |= egui::Modifiers::ALT,
+                        "shift" => modifiers |= egui::Modifiers::SHIFT,
+                        other => panic!("modifier {other}"),
+                    }
+                }
+                let key = egui::Key::from_name(parts[parts.len() - 1]).expect("key name");
+                fixture.key(key, modifiers);
+                fixture.settle();
+            }
+            // Log the node that has keyboard focus, as a screen reader is told: `FOCUS <tag>: <role> <name>`.
+            "focus" => {
+                let tree = fixture.tree();
+                let key = craft_ui::testing::access::focused_key(tree);
+                log += &format!("FOCUS {rest}: {:?} {:?}\n", tree.role_of(key), tree.name_of(key));
+            }
             "size" => {
                 let mut xy = rest.split(' ').map(|n| n.parse::<f32>().expect("number"));
                 fixture.window(egui::vec2(xy.next().expect("w"), xy.next().expect("h")));
