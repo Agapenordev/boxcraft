@@ -962,8 +962,9 @@ mod unsupported {
             false
         }
         #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
-        pub fn machine_state(&self, _: MachineId) -> Result<String, String> {
-            unavailable()
+        pub fn machine_state(&self, id: MachineId) -> Result<String, String> {
+            self.get(id).map_err(|e| e.to_string())?;
+            Ok("off".into())
         }
         #[cfg(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64")))]
         pub fn is_running(&self, id: MachineId) -> bool {
