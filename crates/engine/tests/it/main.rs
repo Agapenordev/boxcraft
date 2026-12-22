@@ -107,7 +107,7 @@ fn every_catalog_image_is_recognised_under_its_own_name_and_openbsd_by_its_label
         fs::write(&path, []).unwrap();
         let plan = plan_install(&path).unwrap();
         assert_ne!(plan.config.guest, "Other", "{}", image.id);
-        assert!(!plan.config.name.is_empty() && plan.source != "Manual setup", "{}", image.id);
+        assert!(!plan.config.name.is_empty() && !plan.source.starts_with("Not recognised"), "{}", image.id);
         // A filename that names no architecture may leave it open, but must not suggest the wrong one.
         assert!(plan.architecture.is_none() || plan.config.architecture == image.arch, "{}", image.id);
     }
@@ -123,7 +123,7 @@ fn every_catalog_image_is_recognised_under_its_own_name_and_openbsd_by_its_label
         descriptor[40..40 + label.len()].copy_from_slice(label);
         fs::write(&path, &image).unwrap();
         let plan = plan_install(&path).unwrap();
-        assert_eq!((plan.config.guest.as_str(), plan.source), ("OpenBSD", "ISO volume label"));
+        assert_eq!((plan.config.guest.as_str(), plan.source), ("OpenBSD", "Recognised from its volume label"));
         assert_eq!(plan.config.architecture, architecture);
         assert!(!plan.config.name.is_empty());
         plan.config.validate().unwrap();
@@ -158,7 +158,7 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
         let other_media = (mac && !mac_guided) || (cfg!(all(target_os = "linux", target_arch = "x86_64")) && !guided);
         assert_eq!(plan.guidance.contains("cannot install Windows 11"), !guided && !mac_guided && !other_media);
         assert_eq!(plan.guidance.contains("media only"), other_media);
-        assert_eq!(plan.guidance.contains("or `boxcraft-cli install`) can install"), mac_guided);
+        assert_eq!(plan.guidance.contains("or boxcraft-cli install) can install"), mac_guided);
         assert_eq!(plan.guidance.contains("skip that check"), mac_guided);
         assert_eq!(plan.guidance.contains("guided setup can install"), guided && !secure);
         assert_eq!(plan.guidance.contains("Windows Setup runs its own checks"), secure);
@@ -176,7 +176,7 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
     assert_eq!(plan.config.guest, "Windows 11");
     // The volume label decides, not the filename: only an Apple silicon Mac installs this Arm64 image.
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    assert_eq!(plan.guidance.contains("or `boxcraft-cli install`) can install"), mac);
+    assert_eq!(plan.guidance.contains("or boxcraft-cli install) can install"), mac);
     assert!(!plan.guidance.contains("guided setup can install"));
     assert_eq!(fs::read(&path).unwrap(), image);
 
