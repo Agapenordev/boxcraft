@@ -57,6 +57,9 @@ pub struct Boot<'a> {
     pub optical: Option<&'a Path>,
     /// Boot the disc once before the disk. Otherwise the disc is only inserted.
     pub installer: bool,
+    /// The installer disc is one whose UEFI loader waits a few seconds for a key. The start keeps a
+    /// serial log so that `Instance::press_key_for_manual_disc` can tell when the firmware starts it.
+    pub disc_prompt: bool,
     /// The image in drive A: and whether the guest may write to it. A floppy boots before the disk and the disc.
     pub floppy: Option<(&'a Path, bool)>,
     pub setup: Option<Setup<'a>>,
@@ -416,6 +419,26 @@ fn arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
     out.status.success().then(|| out.stdout.split(u8::is_ascii_whitespace).map(<[u8]>::to_vec).collect())
 }
 
+/// Whether the firmware's serial output says it has started an optical or USB installer drive.
+/// A start from the disk, the network or the firmware's own shell is not one.
+fn starts_disc(log: &[u8]) -> bool {
+    log.split(|b| *b == b'\n').any(|line| {
+        let line = String::from_utf8_lossy(line);
+        // The Arm board's disc for Windows is a USB drive, which the firmware names a USB hard drive.
+        line.contains("BdsDxe: starting") && ["DVD", "CD", "USB"].iter().any(|drive| line.contains(drive))
+    })
+}
+
+/// The serial port of this start. A machine without one gets the capped log for a start that has
+/// to see the firmware start the disc. A machine with its own port keeps it.
+fn serial_port(plan: &Boot<'_>) -> boxcraft_model::Serial {
+    use boxcraft_model::Serial;
+    match plan.config.serial {
+        Serial::Off if plan.disc_prompt && plan.setup.is_none() && cfg!(unix) => Serial::Log,
+        port => port,
+    }
+}
+
 impl Instance {
     pub fn load(dir: &Path, id: MachineId) -> Result<Self, String> {
         let path = dir.join("runtime.json");
@@ -446,20 +469,20 @@ impl Instance {
     /// for the disc's and press Enter then. Only the first start gets the key: after Setup's
     /// restarts the prompt must run out so the disk boots.
     pub fn press_key_for_disc(&self) -> Result<(), String> {
-        let log = self.dir.join("install.log");
+        self.press_key_after_firmware("install.log")
+    }
+    /// The same for a manual installer start, which has the serial log `Boot::disc_prompt` asked for.
+    pub fn press_key_for_manual_disc(&self) -> Result<(), String> {
+        self.press_key_after_firmware(serial::NAME)
+    }
+    fn press_key_after_firmware(&self, name: &str) -> Result<(), String> {
+        let log = self.dir.join(name);
         let started = std::time::Instant::now();
-        let attempt = |data: &[u8]| {
-            data.split(|b| *b == b'\n').any(|line| {
-                let line = String::from_utf8_lossy(line);
-                // The Arm board's disc for Windows is a USB drive, which the firmware names a USB hard drive.
-                line.contains("BdsDxe: starting") && ["DVD", "CD", "USB"].iter().any(|drive| line.contains(drive))
-            })
-        };
         loop {
             let mut data = Vec::new();
             if regular(&log).is_ok()
                 && File::open(&log).is_ok_and(|file| file.take(65536).read_to_end(&mut data).is_ok())
-                && attempt(&data)
+                && starts_disc(&data)
             {
                 break;
             }
@@ -904,6 +927,7 @@ impl Instance {
             disk: None,
             emulated: false,
             hypervisor: false,
+            notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
         })
@@ -1262,6 +1286,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         return Err(BRIDGED.into());
     }
     cfg.validate().map_err(text)?;
+    crate::memory_exists(cfg)?;
     crate::qemu_disk(cfg)?;
     if cfg.tpm && !guided {
         crate::tpm_for(cfg)?;
@@ -1274,6 +1299,10 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
             return Err(
                 "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into()
             );
+        }
+        // Windows has no free memory check yet.
+        if cfg!(target_os = "macos") {
+            crate::memory_free(cfg, crate::memory().available_mib)?;
         }
         return Ok(());
     }
@@ -1291,32 +1320,19 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
             || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| Path::new(&dir).join("pulse/native").exists());
         sound_backend(&String::from_utf8_lossy(&[out.stdout, out.stderr].concat()), server)?;
     }
-    memory_fits(cfg, fs::read_to_string("/proc/meminfo").ok().as_deref())
+    crate::memory_free(cfg, crate::memory().available_mib)
 }
 
 // The stats need the guest's driver. Polling costs the guest one small virtqueue message every five seconds.
 const BALLOON: [&str; 2] = ["-device", "virtio-balloon-pci,id=balloon0,guest-stats-polling-interval=5"];
 const BALLOON_PATH: &str = "/machine/peripheral/balloon0";
 
-/// Refuse a guest larger than the memory the host kernel says it can hand out without swapping.
-/// An unreadable `/proc/meminfo` refuses nothing.
-fn memory_fits(cfg: &Definition, meminfo: Option<&str>) -> Result<(), String> {
-    let available = meminfo
-        .and_then(|text| text.lines().find_map(|line| line.strip_prefix("MemAvailable:")))
-        .and_then(|rest| rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
-        .map(|kib| kib / 1024);
-    match available {
-        Some(available) if !cfg.overcommit && u64::from(cfg.memory_mib) > available => Err(format!(
-            "This machine is set to {} MiB of memory and this computer has {available} MiB available. Starting it could push the computer into swap or make the kernel stop programs. Lower the memory in Settings → System, close other programs, or allow starting without enough free memory there (edit --overcommit true).",
-            cfg.memory_mib
-        )),
-        _ => Ok(()),
-    }
-}
-
 #[test]
 fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     let meminfo = "MemTotal:       16000000 kB\nMemFree:          100000 kB\nMemAvailable:    4194304 kB\n";
+    let memory_fits = |cfg: &Definition, text: Option<&str>| {
+        crate::memory_free(cfg, text.and_then(|text| crate::meminfo(text).available_mib))
+    };
     let guest = |memory_mib, overcommit| Definition { memory_mib, overcommit, ..Default::default() };
     assert_eq!(memory_fits(&guest(4096, false), Some(meminfo)), Ok(()));
     let refused = memory_fits(&guest(4097, false), Some(meminfo)).unwrap_err();
@@ -1325,6 +1341,7 @@ fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     // Without a readable figure nothing is refused.
     assert_eq!(memory_fits(&guest(4097, false), None), Ok(()));
     assert_eq!(memory_fits(&guest(4097, false), Some("MemAvailable: lots\n")), Ok(()));
+    assert_eq!(crate::meminfo(meminfo).total_mib, Some(15625));
 }
 
 // Playback only: the codec has no input and `in.voices=0` keeps QEMU from opening a capture stream.
@@ -1439,7 +1456,12 @@ pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
 /// Until the state is loaded and deleted the guest does not run, so a failure leaves both as they were.
 pub fn resume(plan: Boot<'_>) -> Result<LiveSession, String> {
     let saved = suspend::Saved::load(plan.dir)?;
-    let plan = Boot { optical: saved.launch.optical.as_deref(), installer: saved.launch.installer, ..plan };
+    let plan = Boot {
+        optical: saved.launch.optical.as_deref(),
+        installer: saved.launch.installer,
+        disc_prompt: saved.launch.disc_prompt,
+        ..plan
+    };
     begin(plan, Some(&saved))
 }
 
@@ -1718,6 +1740,18 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
     let arm = cfg.architecture.resolved() == Architecture::Aarch64;
     let windows_arm = windows_arm(cfg);
     let (mut cmd, accel, cpu, smp) = accelerated(cfg);
+    // A 3D display draws offscreen on a host GPU and still reaches the console over the display socket.
+    let gl = crate::gl::launch_args(cfg)?;
+    let mut machine = String::from(match (arm, cfg.legacy_pc(), cfg.secure_boot.is_off()) {
+        (true, ..) => "virt",
+        (false, true, _) => "pc",
+        (false, false, true) => "q35",
+        // A Secure Boot build keeps its variables behind system management mode.
+        (false, false, false) => "q35,smm=on",
+    });
+    if gl.as_ref().is_some_and(|gl| gl.memory.is_some()) {
+        machine.push_str(&format!(",memory-backend={}", crate::gl::MEMORY_ID));
+    }
     // A disk boot gets the closed remote display, ahead of BoxCraft's own display: QEMU's
     // display-update acts on the display created first. Guided setup never has one.
     if plan.setup.is_none() {
@@ -1743,13 +1777,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-accel",
         accel,
         "-machine",
-        match (arm, ide, cfg.secure_boot.is_off()) {
-            (true, ..) => "virt",
-            (false, true, _) => "pc",
-            (false, false, true) => "q35",
-            // A Secure Boot build keeps its variables behind system management mode.
-            (false, false, false) => "q35,smm=on",
-        },
+        &machine,
         "-cpu",
         &cpu,
         "-smp",
@@ -1757,14 +1785,15 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-m",
         &format!("{}M", cfg.memory_mib),
         "-display",
-        "none",
+        gl.as_ref().map_or("none", |gl| gl.display.as_str()),
         "-device",
-        match (arm, two_monitors(plan)) {
+        match (arm, two_monitors(plan), &gl) {
+            (_, _, Some(gl)) => gl.device.as_str(),
             // Windows Setup brings no VirtIO graphics driver. Guided setup adds it for the starts from disk.
-            (true, _) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb",
-            (true, _) => super::emulation::arm_display(cfg),
-            (false, true) => TWO_HEADS,
-            (false, false) => super::live::display_device(cfg),
+            (true, ..) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb",
+            (true, ..) => super::emulation::arm_display(cfg),
+            (false, true, _) => TWO_HEADS,
+            (false, false, _) => super::live::display_device(cfg),
         },
         "-qmp",
         "unix:monitor,server=on,wait=off",
@@ -1773,6 +1802,9 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-vnc",
         "unix:display",
     ]);
+    if let Some(memory) = gl.as_ref().and_then(|gl| gl.memory.as_deref()) {
+        cmd.args(["-object", memory]);
+    }
     // The clipboard port sits on the agent's controller, so a guest that shares the clipboard keeps the channel.
     if cfg.agent_channel() || !run.clipboard.is_off() {
         cmd.args(AGENT);
@@ -1889,7 +1921,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         cmd.args(["-nic", "none"]);
     }
     if plan.setup.is_none() {
-        cmd.args(serial::args(cfg.serial));
+        cmd.args(serial::args(serial_port(plan)));
         for (index, share) in plan.shares.iter().enumerate() {
             cmd.arg("-virtfs").arg(virtfs(share, index)?);
         }
@@ -1920,6 +1952,9 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         }
     } else if !plan.devices.is_empty() {
         plan.devices.validate(&crate::devices())?;
+        if plan.devices.gpu.is_some() {
+            crate::devices::locked_memory_fits(Path::new("/"), cfg.memory_mib)?;
+        }
         add_devices(&mut cmd, plan.devices)?;
     }
     Ok(cmd)
@@ -1983,7 +2018,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         checked_path(plan.dir, INSTALL_PORT_LOG, false).map_err(text)?;
     }
     let _guard = register(&run)?;
-    let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, cfg.serial)? };
+    let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {
         start_tpm(plan.dir)?;
     }
@@ -2126,6 +2161,7 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             setup: None,
             key: None,
             floppy: None,
+            disc_prompt: false,
         };
         let run = Instance {
             dir: dir.into(),
@@ -2187,6 +2223,7 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
         devices: &devices,
         optical: None,
         installer: false,
+        disc_prompt: false,
         setup,
         key: None,
         floppy: None,
@@ -2216,6 +2253,35 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
     let vga = Definition { display: boxcraft_model::DisplayAdapter::Vga, ..two.clone() };
     assert!(!two_monitors(&boot(&vga, None)));
     assert!(checked_path(dir, SECOND_DISPLAY, true).is_ok());
+}
+
+/// Off Linux a 3D display is refused before QEMU is built, with the reason, never started as 2D.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_3d_display_is_refused_off_linux_instead_of_starting_without_it() {
+    for display in [boxcraft_model::DisplayAdapter::Virgl, boxcraft_model::DisplayAdapter::Venus] {
+        let config = Definition { name: "GL".into(), display, ..Default::default() };
+        let (dir, devices) = (Path::new("/nonexistent"), Passthrough::default());
+        let plan = Boot {
+            id: MachineId::nil(),
+            config: &config,
+            dir,
+            image: dir,
+            data: &[],
+            forwards: &[],
+            shares: &[],
+            efi: None,
+            devices: &devices,
+            optical: None,
+            installer: false,
+            setup: None,
+            key: None,
+            floppy: None,
+            disc_prompt: false,
+        };
+        let refused = preview(&plan).unwrap_err();
+        assert!(refused.contains("Linux host") && refused.contains("Choose VirtIO"), "{refused}");
+    }
 }
 
 // QEMU relays clipboard text between its display server and a spice-vdagent in the guest over
@@ -2315,6 +2381,7 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
         devices: &devices,
         optical: None,
         installer: false,
+        disc_prompt: false,
         floppy: None,
         setup,
     };
@@ -2581,6 +2648,12 @@ fn forwarding_only_listens_on_loopback() {
     // Bridged stays saved intent: nothing here may reach a privileged helper.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
+    // A definition saved on a computer with more memory is refused before anything is looked up or started.
+    let total = crate::memory().total_mib.and_then(|mib| u32::try_from(mib).ok()).filter(|&mib| mib < 16_777_216);
+    if let Some(total) = total {
+        let big = Definition { name: "Lab".into(), memory_mib: total + 1, overcommit: true, ..Default::default() };
+        assert!(preflight(&big, false).unwrap_err().contains(&format!("has {total} MiB")));
+    }
 }
 
 #[cfg(unix)]
@@ -2841,6 +2914,7 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
             devices: &Passthrough::default(),
             optical: Some(&iso),
             installer: true,
+            disc_prompt: false,
             floppy: None,
             setup: Some(setup),
         };
@@ -2890,6 +2964,7 @@ fn data_disks_fill_the_free_drive_slots_and_a_saved_disc_is_inserted_without_boo
             devices: &Passthrough::default(),
             optical: Some(&iso),
             installer,
+            disc_prompt: false,
             floppy: None,
             setup: None,
         };
@@ -2999,6 +3074,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             devices: &devices,
             optical: None,
             installer: false,
+            disc_prompt: false,
             floppy: None,
             setup,
         };
@@ -3088,6 +3164,7 @@ fn a_floppy_is_drive_a_boots_first_and_is_write_protected_unless_asked() {
             devices: &Passthrough::default(),
             optical,
             installer: optical.is_some(),
+            disc_prompt: false,
             floppy,
             setup: None,
             key: None,
@@ -3151,6 +3228,7 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
         devices: &devices,
         optical: Some(&iso),
         installer,
+        disc_prompt: false,
         floppy: None,
         setup: None,
     };
@@ -3286,6 +3364,23 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     // QEMU for Windows has no image locks and cannot detach.
     assert_eq!(has(&installer, r#""locking":"on""#), cfg!(unix));
     assert_eq!(has(&installer, "-daemonize"), cfg!(unix));
+    // A manual start from a disc that waits for a key keeps a capped serial log to see the firmware
+    // start it, on a machine with no serial port of its own. Other starts get no port they did not ask for.
+    let waiting = Boot { disc_prompt: true, ..plan(true) };
+    let cmd = command(&waiting, &run).unwrap();
+    assert_eq!(cmd.get_args().any(|arg| arg == "chardev:serial0"), cfg!(unix));
+    assert!(!has(&installer, "serial0"));
+    assert_eq!(unavailable_here(&waiting, &run), Ok(()));
+    // The key follows the firmware starting the disc, and nothing else it starts.
+    assert!(starts_disc(b"BdsDxe: loading Boot0001\r\nBdsDxe: starting Boot0001 \"UEFI QEMU DVD-ROM\"\r\n"));
+    assert!(starts_disc(b"BdsDxe: starting Boot0002 \"UEFI QEMU USB HARDDRIVE\" from PciRoot(0x0)\r\n"));
+    for other in [
+        &b"BdsDxe: loading Boot0001 \"UEFI QEMU DVD-ROM\"\r\n"[..],
+        b"BdsDxe: starting Boot0003 \"UEFI NVMe disk\"\n",
+        b"",
+    ] {
+        assert!(!starts_disc(other));
+    }
     // What has only been checked on Linux is refused by name before QEMU starts, never left out.
     assert_eq!(unavailable_here(&plan(true), &run), Ok(()));
     let balloon: Instance = serde_json::from_value(
