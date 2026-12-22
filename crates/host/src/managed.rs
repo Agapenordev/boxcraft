@@ -269,6 +269,105 @@ fn execute_limited(reader: &mut Monitor, body: Value, limit: u64) -> io::Result<
     }
 }
 
+// The USB keyboard QEMU gives a guest holds 16 key events and hands the guest one each time it
+// polls, every 8 ms, or 10 ms on a full-speed port. An event that finds it full is dropped, and a
+// dropped release leaves the key held, so the guest repeats it. One event per 12 ms keeps it from
+// filling. QMP's send-key cannot be paced this way: it queues each key behind its hold time in
+// QEMU's own key queue, which falls further behind with every key and drops events once it holds
+// 1,024, so a long text lost a release about 1,000 characters in.
+const KEY_EVENT_GAP: Duration = Duration::from_millis(12);
+
+/// Type `keys` (a QEMU key and whether Shift is held) one character at a time, `gap` apart per key event.
+/// Each character's presses and releases go in one command, so a press never reaches QEMU without its
+/// release and no pause between them can start the guest's key repeat. A failure part-way is an error
+/// that says how many characters were typed.
+fn type_keys(stream: &mut Monitor, keys: &[(&str, bool)], gap: Duration) -> Result<usize, String> {
+    let key = |code: &str, down: bool| json!({"type":"key","data":{"down":down,"key":{"type":"qcode","data":code}}});
+    let mut due = std::time::Instant::now();
+    for (typed, (code, shift)) in keys.iter().enumerate() {
+        let mut events = Vec::new();
+        if *shift {
+            events.push(key("shift", true));
+        }
+        events.extend([key(code, true), key(code, false)]);
+        if *shift {
+            events.push(key("shift", false));
+        }
+        std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+        // The gap runs from when each character was due, so a late wake-up is made up on the next one,
+        // but from now after a longer stall, so the keyboard never gets more than a few events at once.
+        let now = std::time::Instant::now();
+        due = if now > due + gap * 4 { now } else { due } + gap * events.len() as u32;
+        let sent = execute(stream, json!({"execute":"input-send-event","arguments":{"events":events}}));
+        if let Err(e) = sent {
+            // An unanswered command may still have pressed the keys. Releasing a key that is up does nothing.
+            let up: Vec<_> = events.iter().filter(|e| e["data"]["down"] == false).cloned().collect();
+            let _ = execute(stream, json!({"execute":"input-send-event","arguments":{"events":up}}));
+            let reason = if is_timeout(&e) { SLOW.to_owned() } else { e.to_string() };
+            return Err(format!("Typing stopped after {typed} of {} characters. {reason}", keys.len()));
+        }
+    }
+    // Return once the guest has had time to take the last keys, so the next input does not overtake them.
+    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+    Ok(keys.len())
+}
+
+#[test]
+fn each_typed_character_is_pressed_and_released_in_one_command_and_a_failure_says_how_far_it_got() {
+    let pair = || {
+        let (host, guest) = UnixStream::pair().unwrap();
+        host.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        (BufReader::new(host), BufReader::new(guest))
+    };
+    // The fake refuses the fourth command it is sent.
+    let fake = |mut guest: Monitor| {
+        std::thread::spawn(move || {
+            let mut calls = Vec::new();
+            while let Ok(call) = read_message(&mut guest) {
+                let answer = if calls.len() == 3 {
+                    json!({"error":{"class":"GenericError","desc":"refused"}})
+                } else {
+                    json!({"return":{}})
+                };
+                calls.push(call);
+                writeln!(guest.get_mut(), "{answer}").unwrap();
+            }
+            calls
+        })
+    };
+    let keys = crate::keys::typed_qcodes("aA!").unwrap();
+    let (mut host, guest) = pair();
+    let seen = fake(guest);
+    assert_eq!(type_keys(&mut host, &keys, Duration::ZERO), Ok(keys.len()));
+    drop(host);
+    let calls = seen.join().unwrap();
+    assert_eq!(calls.len(), keys.len());
+    for call in &calls {
+        assert_eq!(call["execute"], "input-send-event");
+        // Every key that goes down in a command comes up in the same command, after it went down.
+        let mut held = Vec::new();
+        for event in call["arguments"]["events"].as_array().unwrap() {
+            let code = event["data"]["key"]["data"].as_str().unwrap();
+            if event["data"]["down"] == true {
+                held.push(code);
+            } else {
+                assert!(held.contains(&code));
+                held.retain(|c| *c != code);
+            }
+        }
+        assert!(held.is_empty() && !call["arguments"]["events"].as_array().unwrap().is_empty());
+    }
+    // A refusal part-way is an error naming how many characters were typed, and the keys are released.
+    let keys = crate::keys::typed_qcodes("abcde").unwrap();
+    let (mut host, guest) = pair();
+    let seen = fake(guest);
+    let err = type_keys(&mut host, &keys, Duration::ZERO).unwrap_err();
+    assert!(err.contains("after 3 of 5") && err.contains("refused"), "{err}");
+    drop(host);
+    let last = seen.join().unwrap().pop().unwrap();
+    assert!(last["arguments"]["events"].as_array().unwrap().iter().all(|e| e["data"]["down"] == false));
+}
+
 #[cfg(target_os = "linux")]
 fn arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
     let args = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
@@ -421,25 +520,13 @@ impl Instance {
     }
     /// Type `text` on a US keyboard, one key after another. Returns how many characters went out.
     pub fn type_text(&self, typed: &str) -> Result<usize, String> {
-        // Each key is released before the next goes down, so a doubled letter is two presses.
-        const HOLD_MS: u64 = 30;
         let keys = crate::keys::typed_qcodes(typed)?;
         let _guard = lock(&self.dir, "command.lock")?;
         let mut stream = self.monitor("commands").map_err(text)?;
         if request(&mut stream, "query-status").map_err(text)?["status"] != "running" {
             return Err("Guest input requires a running VM".into());
         }
-        for (code, shift) in &keys {
-            let mut held = Vec::new();
-            if *shift {
-                held.push(json!({"type":"qcode","data":"shift"}));
-            }
-            held.push(json!({"type":"qcode","data":code}));
-            execute(&mut stream, json!({"execute":"send-key","arguments":{"keys":held,"hold-time":HOLD_MS}}))
-                .map_err(text)?;
-            std::thread::sleep(Duration::from_millis(HOLD_MS + 20));
-        }
-        Ok(keys.len())
+        type_keys(&mut stream, &keys, KEY_EVENT_GAP)
     }
     /// Replay a pointer gesture on a display `width` by `height` pixels: a click, a drag or the wheel.
     /// Needs the absolute pointer device every QEMU machine BoxCraft starts with a tablet has.
