@@ -946,7 +946,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                     return Err("--no-virtio-drivers applies to an Arm64 machine only. This machine's network adapter needs no added driver.".into());
                 }
                 let drivers = wanted && !no_virtio_drivers;
-                eprintln!("{}", windows::notice(target, drivers));
+                let bundled = boxcraft_engine::bundled_drivers().is_some();
+                eprintln!("{}", windows::notice(target, drivers.then_some(bundled)));
                 if wanted && !drivers {
                     eprintln!(
                         "The VirtIO driver disc is left out, as asked. Windows will have no network until its VirtIO network driver is added: see `boxcraft-cli guest-tools {id}`."
@@ -966,9 +967,10 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 } else {
                     None
                 };
-                let _session = manager.install_windows(id, &iso, &answers, disc.as_deref())?;
+                let _session = manager.install_windows(id, &iso, &answers, disc.as_ref())?;
+                let drivers = disc.as_ref().map(boxcraft_engine::DriverDisc::describe);
                 return Ok(Some(
-                    json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":"Windows 11, unverified media","virtio_drivers":disc}),
+                    json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":"Windows 11, unverified media","virtio_drivers":drivers}),
                 ));
             }
             if edition.is_some() || product_key_stdin || accept_license || unverified_media || no_virtio_drivers {

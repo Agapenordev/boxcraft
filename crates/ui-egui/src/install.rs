@@ -276,7 +276,7 @@ impl Review {
                 .show(ui);
             caption(ui, "Left unticked, Setup shows the terms in the console and waits for you.");
             // The review names the driver disc when a machine with a VirtIO adapter is installed here.
-            Text::new(windows::notice(windows_target(cfg), false)).show(ui);
+            Text::new(windows::notice(windows_target(cfg), None)).show(ui);
             section(ui, "Installer file");
             if answers.digest.is_none() {
                 match answers.pending.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
