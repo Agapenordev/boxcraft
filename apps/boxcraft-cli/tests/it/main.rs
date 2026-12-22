@@ -317,8 +317,10 @@ fn disk_engine_is_refused_by_name_where_it_cannot_run_the_machine() {
         Command::new(env!("CARGO_BIN_EXE_boxcraft-cli")).arg("--library").arg(&path).args(args).output().unwrap()
     };
     let create = |name: &str, architecture: &str| {
+        // A small disk, so a runner short of space still makes the one asked for by name.
         let made: Value =
-            serde_json::from_slice(&cli(&["create", name, "--architecture", architecture]).stdout).unwrap();
+            serde_json::from_slice(&cli(&["create", name, "--architecture", architecture, "--disk-gib", "2"]).stdout)
+                .unwrap();
         made["id"].as_str().unwrap().to_owned()
     };
     let x86 = create("Old PC", "x86");
