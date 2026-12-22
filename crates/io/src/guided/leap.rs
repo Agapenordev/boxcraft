@@ -1,5 +1,6 @@
 //! openSUSE Leap 16.1 offline installer: an Agama profile on a separate OEMDRV disc.
 use super::{Agent, Recipe, Stage, Staged, seed_iso};
+use boxcraft_model::Architecture;
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe = Recipe {
@@ -7,6 +8,7 @@ pub static RECIPE: Recipe = Recipe {
     release: "16.1 x86-64 offline installer",
     image: "leap-161-offline",
     sha256: "91970c13c3e1dd825c6d6166a97e4576e66eae0731465db08b6910b2e4d33da1",
+    arch: Architecture::X86_64,
     cpus: 2,
     memory_mib: 4096,
     disk_gib: 20,

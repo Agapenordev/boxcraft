@@ -1,6 +1,7 @@
 //! FreeBSD 15.2 disc1: bsdinstall runs /etc/installerconfig, added to the private
 //! copy of the disc, which boots with its own loader.
 use super::{Agent, Recipe, Stage, Staged, agent, disc_with, seed_iso};
+use boxcraft_model::Architecture;
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe =
@@ -13,6 +14,7 @@ pub(super) const fn recipe(release: &'static str, image: &'static str, sha256: &
         release,
         image,
         sha256,
+        arch: Architecture::X86_64,
         cpus: 1,
         memory_mib: 1024,
         disk_gib: 8,

@@ -237,7 +237,16 @@ fn guided_setup_asks_for_each_consent_before_anything_is_reported_or_created() {
         no_virtio_drivers: false,
     };
     let iso = dir.path().join("candidate.iso");
-    for recipe in boxcraft_engine::guided::RECIPES.iter().filter(|recipe| recipe.online.is_some()) {
+    // A recipe this computer cannot run is refused before any consent is asked or notice shown,
+    // with the image of the same system it takes.
+    for recipe in boxcraft_engine::guided::RECIPES {
+        let Some(why) = recipe.host_refusal() else { continue };
+        fs::File::create(&iso).unwrap().set_len(recipe.media().unwrap().iso_size).unwrap();
+        let refused = manager.guided_install(id, &request(&iso), &mut |_| panic!("must not start")).err().unwrap();
+        assert_eq!(refused, Refusal::Other(why));
+    }
+    let runs_here = |recipe: &&&boxcraft_engine::guided::Recipe| recipe.host_refusal().is_none();
+    for recipe in boxcraft_engine::guided::RECIPES.iter().filter(|recipe| recipe.online.is_some()).filter(runs_here) {
         let image = boxcraft_engine::catalog::IMAGES.iter().find(|image| image.id == recipe.image).unwrap();
         fs::File::create(&iso).unwrap().set_len(image.iso_size).unwrap();
         let refused = manager.guided_install(id, &request(&iso), &mut |_| panic!("must not start")).err().unwrap();

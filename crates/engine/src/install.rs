@@ -136,6 +136,11 @@ impl Manager {
         {
             return Err(Refusal::WindowsOnly);
         }
+        // An x86-64 image on a Mac, or an Arm64 one on a PC, is refused with the image to use, before
+        // anything is said about its install.
+        if let Some(refusal) = recipe.and_then(guided::Recipe::host_refusal) {
+            return Err(Refusal::Other(refusal));
+        }
         if let Some(notice) = recipe.and_then(|recipe| recipe.online_notice()).filter(|_| !request.online) {
             return Err(Refusal::Online { notice });
         }

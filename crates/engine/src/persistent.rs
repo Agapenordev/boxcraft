@@ -641,7 +641,7 @@ mod qemu {
             online: bool,
             progress: &mut dyn FnMut(&str) -> bool,
         ) -> Result<LiveSession, String> {
-            if !cfg!(target_os = "linux") {
+            if !cfg!(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))) {
                 return Err(LINUX_ONLY.into());
             }
             let machine = self.get(id).map_err(|e| e.to_string())?;
@@ -649,13 +649,24 @@ mod qemu {
                 return Err("Guided installation requires a new disk. Existing disks cannot be selected.".into());
             }
             let recipe = guided::recipe_for(iso).ok_or_else(guided::media_error)?;
+            // An x86-64 image on a Mac, or an Arm64 one on a PC, is refused with the image to use.
+            if let Some(refusal) = recipe.host_refusal() {
+                return Err(refusal);
+            }
             // `online` is the user's consent, never a request. An offline recipe stays offline.
             if let Some(notice) = recipe.online_notice().filter(|_| !online) {
                 return Err(format!("{notice} Confirm the network install to continue, or choose manual install."));
             }
             let cfg = &machine.config;
-            if cfg.architecture.resolved() != Architecture::X86_64
-                || crate::compatibility(cfg)? != Firmware::Bios
+            // The Arm board starts with UEFI. A machine labelled Windows gets the devices Windows has
+            // drivers for, which are not the ones the answer file names.
+            let (firmware, windows_board) = match recipe.arch {
+                Architecture::Aarch64 => (Firmware::Uefi, cfg.guest.starts_with("Windows")),
+                _ => (Firmware::Bios, false),
+            };
+            if cfg.architecture.resolved() != recipe.arch
+                || crate::compatibility(cfg)? != firmware
+                || windows_board
                 || cfg.cpus < recipe.cpus
                 || cfg.memory_mib < recipe.memory_mib
                 || cfg.disk_gib < recipe.disk_gib
@@ -663,11 +674,14 @@ mod qemu {
                 return Err(recipe.requirements());
             }
             managed::preflight(cfg, true)?;
+            // Only QEMU starts setup this way. Ask before anything is staged, so a refusal leaves nothing behind.
+            crate::storage::new_disk(cfg, crate::EngineChoice::Qemu)
+                .map_err(|why| format!("Guided setup needs a QEMU disk. {why}"))?;
             let prepared = guided::prepare(recipe, iso, account, progress)?;
             if !progress("Creating a new private disk…") {
                 return Err("Cancelled before disk allocation".into());
             }
-            self.allocate_disk(id)?;
+            self.allocate_disk_on(id, crate::EngineChoice::Qemu)?;
             if !progress(&format!("Starting {} setup…", recipe.os)) {
                 return Err("Setup cancelled. The new empty disk was kept.".into());
             }
