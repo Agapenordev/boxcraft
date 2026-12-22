@@ -37,11 +37,11 @@ const GROUPS: [(Place, &str, &str); 9] = [
 ];
 
 /// The button that opens a setting's own page, where this host has that page for this machine.
-fn own_page(place: Place, disk: bool) -> Option<&'static str> {
+fn own_page(place: Place, disk: bool, remote: bool) -> Option<&'static str> {
     match place {
         Place::Forwarding if PERSISTENT_HOST => Some("Port forwarding…"),
         Place::Shares if SHARES_HOST => Some("Shared folders…"),
-        Place::RemoteDisplay if PERSISTENT_HOST && disk => Some("Remote display…"),
+        Place::RemoteDisplay if remote && disk => Some("Remote display…"),
         _ => None,
     }
 }
@@ -165,11 +165,14 @@ impl Raw {
         let shown = self.draft.as_ref().unwrap_or(&saved);
         let changed = changes(&saved, shown);
         let edited = self.text != self.saved;
-        let offered: Vec<&str> =
-            [("config.serial", manager.serial_port(machine.id)), ("data_disks", manager.data_disks(machine.id))]
-                .into_iter()
-                .filter_map(|(key, here)| here.ok().map(|()| key))
-                .collect();
+        let offered: Vec<&str> = [
+            ("config.serial", manager.serial_port(machine.id)),
+            ("data_disks", manager.data_disks(machine.id)),
+            ("config.remote_display", manager.remote_display_offered(machine.id)),
+        ]
+        .into_iter()
+        .filter_map(|(key, here)| here.ok().map(|()| key))
+        .collect();
         let mut result = Response::None;
         heading(ui, &format!("Configuration   ·   {}", machine.config.name));
         caption(
@@ -228,7 +231,7 @@ impl Raw {
                     continue;
                 }
                 rows(ui, place, true);
-                if let Some(button) = own_page(place, machine.disk.is_some()) {
+                if let Some(button) = own_page(place, machine.disk.is_some(), offered.contains(&"config.remote_display")) {
                     let label = label_width(ui);
                     ui.horizontal(|ui| {
                         // Under the value, where the row's own text is.

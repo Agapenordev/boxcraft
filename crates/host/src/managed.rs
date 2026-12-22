@@ -1368,7 +1368,8 @@ pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
         (cfg.monitors == 2 && super::live::display_device(cfg) == "virtio-vga", "monitors", "A second monitor"),
         (!cfg.clipboard.is_off(), "clipboard", "Clipboard sharing"),
         (cfg.balloon, "balloon", "The memory balloon"),
-        (cfg.remote_display.is_some(), "remote_display", "The remote display"),
+        // QEMU's VNC server listens on a Mac too. QEMU for Windows has not been checked.
+        (cfg.remote_display.is_some() && !cfg!(target_os = "macos"), "remote_display", "The remote display"),
         // A Mac has the FIFO and the Unix socket the port writes to. QEMU for Windows has not been checked.
         (cfg.serial != Default::default() && !cfg!(target_os = "macos"), "serial", "A serial port"),
         (cfg.network == Network::Internal, "network", "The Internal network"),
