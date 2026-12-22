@@ -1397,7 +1397,8 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
         (plan.key.is_some(), "Disk encryption"),
         (!plan.shares.is_empty() && !guided, "Shared folders"),
         (!plan.devices.is_empty(), "Device passthrough"),
-        (run.floppy, "A floppy drive"),
+        // A Mac has the PC's floppy controller. QEMU for Windows has not been checked.
+        (run.floppy && !cfg!(target_os = "macos"), "A floppy drive"),
         // Guided setup starts without most saved settings. These it keeps.
         (guided && wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
         (guided && run.network && cfg.network == Network::Internal, "The Internal network"),

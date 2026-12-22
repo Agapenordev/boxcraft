@@ -137,10 +137,11 @@ impl Manager {
     /// only when `writable`. A guest that is running with a floppy drive gets the change at once:
     /// the result says whether it did. Only the size of the image is read.
     pub fn set_floppy(&self, id: MachineId, floppy: Option<(&Path, bool)>) -> Result<bool, String> {
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            return Err("A floppy drive requires a Linux x86-64 host".into());
-        }
         self.get(id).map_err(|e| e.to_string())?;
+        // Taking the disk out works everywhere.
+        if floppy.is_some() {
+            self.floppy_drive(id)?;
+        }
         // Another client may have added machines since this one loaded the library.
         let current = boxcraft_io::load(&self.path).map_err(|e| e.to_string())?;
         media::set_floppy(&self.path, id, floppy, |known| current.machines.iter().any(|m| m.id == known))
@@ -151,10 +152,10 @@ impl Manager {
     /// Save a regular .iso file for the next starts from disk, or clear it with `None`.
     /// A start from disk inserts the disc and still boots the disk.
     pub fn set_optical(&self, id: MachineId, iso: Option<&Path>) -> Result<(), String> {
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            return Err("A saved optical disc requires a Linux x86-64 host".into());
-        }
         self.get(id).map_err(|e| e.to_string())?;
+        if iso.is_some() {
+            self.kept_disc(id)?;
+        }
         // Another client may have added machines since this one loaded the library.
         let current = boxcraft_io::load(&self.path).map_err(|e| e.to_string())?;
         media::set_optical(&self.path, id, iso, |known| current.machines.iter().any(|m| m.id == known))
@@ -665,7 +666,13 @@ mod tests {
         let iso = dir.path().join("tools.iso");
         std::fs::write(&iso, b"disc").unwrap();
         assert_eq!(manager.optical(id).unwrap(), None);
-        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        // Linux x86-64 and an Apple silicon Mac keep it for a disk QEMU runs, which this machine would get.
+        let kept = cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ));
+        assert_eq!(manager.kept_disc(id).is_ok(), kept);
+        if kept {
             assert!(manager.set_optical(id, Some(&dir.path().join("missing.iso"))).is_err());
             manager.set_optical(id, Some(&iso)).unwrap();
             // A new client finds the disc again.
