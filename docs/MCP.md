@@ -56,7 +56,7 @@ The pointer tools count pixels from the top left of the display at its own size,
 
 | Tool | Arguments | Effect |
 | --- | --- | --- |
-| `create_machine` | Required `name`. Optional `guest`, `cpus`, `memory_mib`, `disk_gib`, `architecture`, `firmware` | Save a definition with NAT networking. Disk allocation and boot are separate |
+| `create_machine` | Required `name`. Optional `guest`, `cpus`, `memory_mib`, `disk_gib`, `architecture`, `firmware` | Save a definition with NAT networking. `cpus` above the host's CPU count is refused with that count in the message. Disk allocation and boot are separate |
 | `allocate_disk` | `id` | Allocate a new empty managed disk for a diskless definition |
 | `start_machine` | `id` | Boot an existing managed disk with the saved network settings and no passthrough |
 | `power` | `id`, `action` | Request `pause`, `resume` or `shutdown`. `suspend` [saves a running QEMU disk guest to disk](STORAGE.md#suspend-a-guest-to-disk) and stops it: `start_machine` resumes it and a confirmed `off` discards the saved state. Forced `off` and `reset` require `"confirm": true`. Poll `machine_status` for the result |

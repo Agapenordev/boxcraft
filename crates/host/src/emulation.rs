@@ -82,6 +82,7 @@ pub(crate) fn console(config: &Definition, iso: &Path) -> Result<LiveSession, St
 /// The checked command. `headless` leaves the display to the caller's private sockets.
 pub(crate) fn prepare(config: &Definition, iso: &Path, qemu: &Path, headless: bool) -> Result<Command, String> {
     config.validate().map_err(|error| error.to_string())?;
+    crate::cpus_fit(config)?;
     crate::no_secure_boot(config)?;
     let (machine, cpu) = match (config.architecture.resolved(), config.firmware) {
         (Architecture::X86, Firmware::Auto | Firmware::Bios) => ("pc", "qemu32"),

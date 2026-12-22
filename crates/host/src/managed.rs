@@ -1102,6 +1102,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         return Err(BRIDGED.into());
     }
     cfg.validate().map_err(text)?;
+    crate::cpus_fit(cfg)?;
     crate::qemu_disk(cfg)?;
     if cfg.tpm && !guided {
         crate::tpm_for(cfg)?;
@@ -2143,6 +2144,11 @@ fn forwarding_only_listens_on_loopback() {
     // Bridged stays saved intent: nothing here may reach a privileged helper.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
+    // A definition saved on a computer with more CPUs is refused before anything is looked up or started.
+    if let Some(host) = crate::cpu_count().and_then(|n| u16::try_from(n).ok()).filter(|&n| n < 1024) {
+        let big = Definition { name: "Lab".into(), cpus: host + 1, ..Default::default() };
+        assert!(preflight(&big, false).unwrap_err().contains(&format!("has {host} CPU")));
+    }
 }
 
 #[cfg(unix)]

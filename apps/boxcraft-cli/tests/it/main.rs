@@ -15,7 +15,7 @@ fn cli_and_read_only_rpc_share_inventory() {
     assert!(create.status.success());
     let machine: Value = serde_json::from_slice(&create.stdout).unwrap();
     let id = machine["id"].as_str().unwrap();
-    assert!(cli().args(["edit", id, "--cpus", "4"]).output().unwrap().status.success());
+    assert!(cli().args(["edit", id, "--cpus", "2"]).output().unwrap().status.success());
     assert!(!cli().args(["create", "sandbox"]).output().unwrap().status.success());
 
     let mut server = cli().arg("rpc").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -35,7 +35,7 @@ fn cli_and_read_only_rpc_share_inventory() {
     let replies: Vec<Value> =
         std::str::from_utf8(&output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(replies.len(), 3);
-    assert_eq!(replies[0]["result"][0]["config"]["cpus"], 4);
+    assert_eq!(replies[0]["result"][0]["config"]["cpus"], 2);
     assert_eq!(replies[0]["result"][0]["config"]["network"], "host-only");
     assert_eq!(replies[1]["error"]["code"], -32601);
     assert_eq!(replies[2]["error"]["code"], -32700);
@@ -54,14 +54,14 @@ fn installer_suggestions_respect_overrides_and_do_not_store_paths() {
         .arg(&path)
         .args(["create", "lab", "--iso"])
         .arg(&iso)
-        .args(["--cpus", "6"])
+        .args(["--cpus", "1"])
         .output()
         .unwrap();
     assert!(result.status.success());
     let machine: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(machine["config"]["name"], "lab");
     assert_eq!(machine["config"]["guest"], "Ubuntu Server");
-    assert_eq!(machine["config"]["cpus"], 6);
+    assert_eq!(machine["config"]["cpus"], 1);
     assert!(!std::fs::read_to_string(&path).unwrap().contains(".iso"));
 }
 
