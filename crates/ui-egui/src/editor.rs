@@ -600,10 +600,10 @@ impl Editor {
                 ui.set_width(CATEGORY_LIST_WIDTH);
                 self.category_list(ui);
             });
-            ui.add_space(10.);
+            ui.add_space(super::gaps(ui).item);
             ui.vertical(|ui| {
                 Text::new(self.category.label()).role(TypeRole::Title).show(ui);
-                ui.add_space(6.);
+                ui.add_space(super::gaps(ui).inline);
                 self.category_page(ui, event);
             });
         });
@@ -785,7 +785,7 @@ impl Editor {
         self.hardware(ui);
         // Only a QEMU disk boot on Linux has the balloon and the host memory check, and only QEMU reads the clock.
         if !super::PERSISTENT_HOST {
-            ui.add_space(14.);
+            ui.add_space(super::gaps(ui).section);
             caption(
                 ui,
                 &format!(

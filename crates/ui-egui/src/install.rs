@@ -540,7 +540,7 @@ impl Review {
         {
             caption(ui, "Network is disconnected. For a network installer, select NAT in machine settings.");
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if !existing {
             self.engine_picker(ui, machine);
         }

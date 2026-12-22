@@ -356,6 +356,7 @@ and what remains.
 cargo fmt --all --check
 cargo xtask layers
 cargo xtask parity
+cargo xtask widgets
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```

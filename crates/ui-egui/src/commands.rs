@@ -242,7 +242,7 @@ pub(super) fn toolbar(ui: &mut Ui, options: Options) -> Option<Command> {
                 continue;
             }
             if cmd == Shutdown {
-                ui.separator();
+                Divider::vertical().show(ui);
             }
             let compact = width
                 < match cmd {

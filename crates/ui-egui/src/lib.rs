@@ -40,14 +40,14 @@ use craft_theme::variant::Tone;
 use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair, TypeRole, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft_ui::display::{Badge, Elide, Icon, Shade, Text};
+use craft_ui::display::{Badge, Divider, Elide, Icon, Shade, Text};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::notices::Notice;
 use craft_ui::runtime::access::Politeness;
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::sections::Section;
 use craft_ui::shell::{SuiteFollow, app::ShellApp};
-use craft_ui::text::TextField;
+use craft_ui::text::{SelectableText, TextField};
 use editor::{AfterSave, Editor, Event};
 use egui::{Context, Panel, ScrollArea, Ui};
 
@@ -69,6 +69,10 @@ const HYPERV_MANAGED_HOST: bool = cfg!(all(target_os = "windows", target_arch = 
 // Hyper-V has neither.
 const SHARES_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST;
 const MANAGED_DISK_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST || HYPERV_MANAGED_HOST;
+/// The preview of a machine with no picture: an unlit screen. It stands where the guest's own pixels do, so it is
+/// content like them and stays dark in every theme.
+#[expect(clippy::disallowed_methods, reason = "guest display content, not chrome: no theme token names it")]
+const UNLIT_SCREEN: egui::Color32 = egui::Color32::from_gray(13);
 /// What this host's managed disk is, as shown beside its capacity.
 const DISK_FORMAT: &str = if HYPERV_MANAGED_HOST {
     "VHDX"
@@ -394,6 +398,9 @@ impl Desktop {
             .into_iter()
             .filter(|m| m.config.name.to_lowercase().contains(&query) || m.config.guest.to_lowercase().contains(&query))
             .collect();
+        // The status dot takes the theme's status inks, so it follows every theme.
+        let tokens = craft_ui::runtime::env::Env::of(ui).tokens.clone();
+        let dot = |tone: Tone| craft_ui::style::DataColor::new(craft_ui::style::rgba_color(tone.ink(tokens.tokens())));
         ScrollArea::vertical().show(ui, |ui| {
             let mut row = |ui: &mut Ui, machine: &Machine| {
                 let cfg = &machine.config;
@@ -414,10 +421,8 @@ impl Desktop {
                             .icon({
                                 let icon = guest_icons::icon(&cfg.guest);
                                 match status {
-                                    "Running" | "In background" => {
-                                        icon.badge(egui::Color32::from_rgb(102, 151, 56).into())
-                                    }
-                                    "Working" | "Paused" => icon.badge(egui::Color32::from_rgb(214, 148, 65).into()),
+                                    "Running" | "In background" => icon.badge(dot(Tone::Good)),
+                                    "Working" | "Paused" => icon.badge(dot(Tone::Warn)),
                                     _ => icon,
                                 }
                             })
@@ -744,7 +749,7 @@ impl Desktop {
             return;
         }
         for (group, rows) in manager::shortcuts() {
-            ui.add_space(10.);
+            ui.add_space(gaps(ui).item);
             section(ui, group);
             // The keys column is the same width in every group, in control heights, so the groups line up.
             const COLUMNS: &[craft_behavior::ColumnWidth] =
@@ -769,7 +774,7 @@ impl Desktop {
         match &self.host.qemu {
             Some(qemu) => {
                 Text::new(format!("In use: {}", qemu.summary())).show(ui);
-                ui.add(egui::Label::new(egui::RichText::new(qemu.path.display().to_string()).monospace()).wrap());
+                SelectableText::new("QEMU path", &qemu.path.display().to_string()).mono().multiline().show(ui);
             }
             None => {
                 Text::new("In use: no QEMU was found.").show(ui);
@@ -784,7 +789,7 @@ impl Desktop {
             }
         }
         section(ui, "Source code");
-        ui.label(egui::RichText::new(&bundle.source_offer).monospace());
+        SelectableText::new("Source code offer", &bundle.source_offer).mono().multiline().show(ui);
         section(ui, "Licence texts");
         ui.horizontal_wrapped(|ui| {
             for name in &bundle.licenses {
@@ -795,9 +800,9 @@ impl Desktop {
             }
         });
         if let Some((name, text)) = open {
-            ui.separator();
+            Divider::horizontal().show(ui);
             Text::new(name.clone()).show(ui);
-            ui.label(egui::RichText::new(text.as_str()).monospace());
+            SelectableText::new(format!("{name} licence text"), text.as_str()).mono().multiline().show(ui);
         }
     }
 
@@ -820,9 +825,9 @@ impl Desktop {
             save = bundle.is_some() && action(ui, "Save bundle…", "save", Variant::SECONDARY);
             whole = scope.is_some() && action(ui, "Include whole library", "folder", Variant::SECONDARY);
         });
-        ui.separator();
+        Divider::horizontal().show(ui);
         if bundle.is_some() {
-            ui.label(egui::RichText::new(text).monospace());
+            SelectableText::new("Support bundle contents", text).mono().multiline().show(ui);
         } else {
             problem(ui, text);
         }
@@ -884,7 +889,7 @@ impl Desktop {
                 None => self.host.backend.to_string(),
             };
             caption(ui, &engines);
-            ui.add_space(6.);
+            ui.add_space(gaps(ui).inline);
             ui.horizontal_wrapped(|ui| {
                 if action(ui, "Back", "arrow_left_fixed", Variant::GHOST) {
                     self.about = false;
@@ -1178,13 +1183,14 @@ impl Desktop {
                 let session_open = !BACKGROUND_HOST && self.session.is_some();
                 let status = &self.host.status;
                 Panel::bottom("editor actions").resizable(false).show(ui, |ui| {
-                    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| {
+                    let footer = egui::Margin::symmetric(PAGE_MARGIN, gaps(ui).item.round() as i8);
+                    egui::Frame::NONE.inner_margin(footer).show(ui, |ui| {
                         self.editor_action = ui.push_id(editor.id, |ui| editor.actions(ui, status, session_open)).inner;
                     });
                 });
             }
             ScrollArea::vertical().show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(18).show(ui, |ui| self.body(ui));
+                egui::Frame::NONE.inner_margin(PAGE_MARGIN).show(ui, |ui| self.body(ui));
             });
         });
         self.dialogs.show_pending::<eframe::Frame>(None);
@@ -1193,6 +1199,15 @@ impl Desktop {
 
 /// Below this height the sidebar's host panel shrinks to one line, when the host has nothing to fix.
 const SHORT_SIDEBAR: f32 = 600.;
+
+/// The room around a page's content, in logical pixels: the scrolling body and the settings footer share it, so the
+/// footer's buttons line up with the fields above them.
+const PAGE_MARGIN: i8 = 18;
+
+/// The theme's gaps between elements, so spacing follows the size set the person chose.
+fn gaps(ui: &Ui) -> craft_theme::Gaps {
+    craft_ui::runtime::env::Env::of(ui).tokens.space.gap
+}
 
 fn caption(ui: &mut Ui, value: &str) {
     Text::new(value.to_owned()).shade(Shade::Muted).show(ui);
