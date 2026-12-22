@@ -735,13 +735,13 @@ impl Desktop {
         }
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), editor::Refused> {
         let Some(editor) = &self.editor else { return Ok(()) };
-        let mut config = editor.definition()?;
+        let mut config = editor.checked()?;
         let mut grow = None;
         let id = if let Some(id) = editor.id {
             // An attached disk fixes the saved capacity. Save the rest, then grow it off the frame loop.
-            let saved = &self.manager.get(id).map_err(|err| err.to_string())?.config;
+            let saved = &self.manager.get(id)?.config;
             let (current, secure) = (saved.disk_gib, saved.secure_boot);
             if editor.fixed_disk && config.disk_gib != current {
                 grow = Some(std::mem::replace(&mut config.disk_gib, current));
@@ -750,17 +750,20 @@ impl Desktop {
             let mut secure_boot = None;
             if editor.fixed_disk && config.secure_boot != secure {
                 if !editor.replace_variables {
-                    return Err("Tick \"Replace this machine's UEFI variables file\" under Secure Boot to change it, or set Secure Boot back.".into());
+                    return Err(editor::Refused {
+                        message: "Tick \"Replace this machine's UEFI variables file\" under Secure Boot to change it, or set Secure Boot back.".into(),
+                        field: Some(editor::Field::SecureBoot),
+                    });
                 }
                 secure_boot = Some(std::mem::replace(&mut config.secure_boot, secure));
             }
-            self.manager.update(id, config).map_err(|err| err.to_string())?;
+            self.manager.update(id, config)?;
             if let Some(mode) = secure_boot {
                 self.manager.set_secure_boot(id, mode, true)?;
             }
             id
         } else {
-            self.manager.create(config).map_err(|err| err.to_string())?
+            self.manager.create(config)?
         };
         let iso = editor.iso.clone();
         let floppy = (editor.fixed_disk && PERSISTENT_HOST).then(|| editor.floppy.clone());
@@ -997,7 +1000,13 @@ impl Desktop {
                     }
                 }
                 Some(Event::Save(follow_up)) => match self.save() {
-                    Err(err) => self.message = err,
+                    // Said beside the field it is about, and again in the status line.
+                    Err(refused) => {
+                        self.message.clone_from(&refused.message);
+                        if let Some(editor) = &mut self.editor {
+                            editor.refuse(refused);
+                        }
+                    }
                     Ok(()) => match follow_up {
                         Some(AfterSave::Start) => self.start_selected_live(),
                         Some(AfterSave::ReviewInstall) => {

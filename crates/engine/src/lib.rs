@@ -32,7 +32,7 @@ pub use preferences::{
     Preferences, Updates as UpdatePreferences, default_library, library_choice,
 };
 mod raw;
-pub use raw::Refusal;
+pub use raw::{Refusal, rule_setting};
 mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
@@ -108,6 +108,17 @@ pub enum Error {
     /// A setting this computer cannot give a guest, which the definition's own limits allow.
     #[error("{0}")]
     Host(String),
+}
+
+impl Error {
+    /// The member of the machine the refusal is about, such as `config.name` for a name another machine has. None
+    /// when it is about no one setting.
+    pub fn setting(&self) -> Option<&'static str> {
+        match self {
+            Self::Storage(boxcraft_io::Error::Invalid(invalid)) => rule_setting(invalid),
+            _ => None,
+        }
+    }
 }
 
 pub struct Manager {
