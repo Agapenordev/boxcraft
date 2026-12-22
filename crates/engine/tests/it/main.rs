@@ -285,6 +285,41 @@ fn type_text_into_a_running_guest() {
 }
 
 #[test]
+fn virtual_cpus_past_the_host_count_are_refused_on_create_and_edit_and_kept_when_already_saved() {
+    let Some(host) =
+        boxcraft_engine::Host::probe().parallelism.and_then(|n| u16::try_from(n).ok()).filter(|&n| n < 1024)
+    else {
+        return;
+    };
+    let (dir, over) = (tempfile::tempdir().unwrap(), host + 1);
+    let path = dir.path().join("library.json");
+    let mut manager = Manager::open(Some(path.clone())).unwrap();
+    let names = |refused: String| {
+        assert!(refused.contains(&format!("has {host} CPU")) && refused.contains(&format!("not {over}")), "{refused}");
+    };
+    names(manager.create(Definition { cpus: over, ..sample("Big") }).unwrap_err().to_string());
+    assert!(manager.machines().is_empty());
+    let id = manager.create(Definition { cpus: host, ..sample("Lab") }).unwrap();
+    names(manager.update(id, Definition { cpus: over, ..sample("Lab") }).unwrap_err().to_string());
+    let raw = manager.raw_config(id).unwrap();
+    let edited = raw.replacen(&format!("\"cpus\": {host}"), &format!("\"cpus\": {over}"), 1);
+    let refusal = manager.check_raw_config(id, &edited).unwrap_err();
+    assert_eq!(refusal.setting.as_deref(), Some("config.cpus"));
+    names(refusal.message);
+    assert_eq!(manager.get(id).unwrap().config.cpus, host);
+
+    // A library from a computer with more CPUs still opens, lists and takes other edits.
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["library"]["machines"][0]["config"]["cpus"] = over.into();
+    fs::write(&path, saved.to_string()).unwrap();
+    manager.reload().unwrap();
+    assert_eq!(manager.get(id).unwrap().config.cpus, over);
+    manager.update(id, Definition { cpus: over, ..sample("Renamed") }).unwrap();
+    assert_eq!(manager.get(id).unwrap().config.name, "Renamed");
+    manager.update(id, Definition { cpus: host, ..sample("Renamed") }).unwrap();
+}
+
+#[test]
 fn memory_past_what_the_host_has_is_refused_on_create_and_edit_and_kept_when_already_saved() {
     let total = boxcraft_engine::host_memory().total_mib.and_then(|mib| u32::try_from(mib).ok());
     let Some(total) = total.filter(|&mib| mib < 16_777_216) else {

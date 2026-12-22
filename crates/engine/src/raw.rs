@@ -187,6 +187,9 @@ impl Manager {
         if self.is_running(id) {
             return Err(Refusal::plain("Shut down the machine before editing its configuration"));
         }
+        if edited.config.cpus != current.config.cpus {
+            boxcraft_host::cpus_fit(&edited.config).map_err(|message| fixed("config.cpus", &message))?;
+        }
         if edited.config.memory_mib != current.config.memory_mib {
             boxcraft_host::memory_exists(&edited.config).map_err(|message| fixed("config.memory_mib", &message))?;
         }
@@ -352,8 +355,8 @@ mod tests {
             // Saving gives the same answer, and the check alone never writes.
             assert_eq!(manager.set_raw_config(id, &edited).unwrap_err(), refusal.message);
         }
-        let accepted = manager.check_raw_config(id, &raw.replacen("\"cpus\": 1", "\"cpus\": 4", 1)).unwrap();
-        assert_eq!(accepted.config.cpus, 4);
+        let accepted = manager.check_raw_config(id, &raw.replacen("\"cpus\": 1", "\"cpus\": 2", 1)).unwrap();
+        assert_eq!(accepted.config.cpus, 2);
         assert_eq!(manager.get(id).unwrap().config.cpus, 1);
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
