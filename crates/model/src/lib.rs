@@ -51,10 +51,11 @@ impl std::str::FromStr for Network {
 }
 
 macro_rules! choices {
-    ($name:ident, $first:ident, $($variant:ident => $label:literal),+) => {
+    ($name:ident, $first:ident, $($variant:ident => $label:literal $(| $alias:literal)*),+) => {
+        /// Each choice is also read from its `|` aliases, in the command line and in saved or automated JSON.
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(rename_all = "lowercase")]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($(#[serde(alias = $alias)])* $variant),+ }
         impl Default for $name { fn default() -> Self {Self::$first} }
         impl $name {
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
@@ -63,8 +64,13 @@ macro_rules! choices {
         impl std::str::FromStr for $name {
             type Err = String;
             fn from_str(value:&str)->Result<Self,String>{
-                $(if value.eq_ignore_ascii_case(stringify!($variant)){return Ok(Self::$variant)})+
-                Err(format!("Choose one of {}",[ $(stringify!($variant).to_ascii_lowercase()),+ ].join(", ")))
+                $(if value.eq_ignore_ascii_case(stringify!($variant)) $(|| value.eq_ignore_ascii_case($alias))* {return Ok(Self::$variant)})+
+                let listed: Vec<String> = vec![$({
+                    let aliases: &[&str] = &[$($alias),*];
+                    let name = stringify!($variant).to_ascii_lowercase();
+                    if aliases.is_empty() { name } else { format!("{name} (also {})", aliases.join(", ")) }
+                }),+];
+                Err(format!("Choose one of {}", listed.join(", ")))
             }
         }
     }
@@ -97,7 +103,8 @@ choices!(NetworkCard, E1000, E1000 => "Intel e1000", Pcnet => "AMD PCnet");
 choices!(DiskController, Sata, Sata => "SATA", Ide => "IDE");
 // "Added" keeps the order machines were saved in, so an untouched list looks as it always did.
 choices!(Sort, Added, Added => "Date added", Name => "Name", Started => "Last started");
-choices!(Architecture, Native, Native => "Native", X86 => "x86 (32-bit)", X86_64 => "x86-64", Aarch64 => "Arm64");
+// The names people read in the desktop and the docs, and the usual ones elsewhere, also select an architecture.
+choices!(Architecture, Native, Native => "Native", X86 => "x86 (32-bit)", X86_64 => "x86-64" | "x86-64" | "amd64", Aarch64 => "Arm64" | "arm64");
 
 impl DisplayAdapter {
     pub fn is_auto(&self) -> bool {
@@ -711,6 +718,29 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_architecture_names_people_see_select_the_same_architecture_as_the_stored_ones() {
+        for (spellings, expected) in [
+            (&["x86_64", "X86_64", "x86-64", "X86-64", "amd64", "AMD64"][..], Architecture::X86_64),
+            (&["aarch64", "AArch64", "arm64", "Arm64", "ARM64"][..], Architecture::Aarch64),
+        ] {
+            for spelling in spellings {
+                assert_eq!(spelling.parse::<Architecture>(), Ok(expected), "{spelling}");
+                let json = format!("\"{}\"", spelling.to_ascii_lowercase());
+                assert_eq!(serde_json::from_str::<Architecture>(&json).expect(&json), expected, "{json}");
+            }
+        }
+        assert_eq!("native".parse(), Ok(Architecture::Native));
+        assert_eq!("x86".parse(), Ok(Architecture::X86));
+        // What is saved stays the stored spelling.
+        assert_eq!(serde_json::to_string(&Architecture::X86_64).unwrap(), "\"x86_64\"");
+        assert_eq!(serde_json::to_string(&Architecture::Aarch64).unwrap(), "\"aarch64\"");
+        let error = "riscv".parse::<Architecture>().unwrap_err();
+        for shown in ["x86-64", "arm64", "x86_64", "aarch64"] {
+            assert!(error.contains(shown), "{error}");
+        }
+    }
 
     #[test]
     fn an_automatic_display_is_absent_and_a_chosen_one_round_trips() {

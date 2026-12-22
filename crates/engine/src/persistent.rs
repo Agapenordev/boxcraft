@@ -26,6 +26,25 @@ impl Manager {
     pub(crate) fn native_disk(&self, id: MachineId) -> bool {
         self.disk_engine(id).is_some_and(|engine| engine != crate::DiskEngine::Qemu)
     }
+
+    /// Whether a start from this machine's disk gives the guest its serial port here, and if not, why. Only QEMU
+    /// has one, for the disks it runs on Linux x86-64 and on an Apple silicon Mac.
+    pub fn serial_port(&self, id: MachineId) -> Result<(), String> {
+        const HOST: bool = cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ));
+        if HOST && self.runs_on_qemu(id) {
+            return Ok(());
+        }
+        Err(match self.disk_engine(id) {
+            Some(crate::DiskEngine::Apple) => "Apple's Virtualization framework runs this machine's disk, and BoxCraft gives a guest there no serial port. A machine whose disk QEMU runs, such as one made with boxcraft-cli, has one.",
+            Some(crate::DiskEngine::HyperV) => "Hyper-V runs this machine's disk, and BoxCraft gives a guest there no serial port.",
+            _ if HOST => "This machine has no disk yet, and a disk made here belongs to Apple's Virtualization framework, which BoxCraft gives no serial port. Create its disk with boxcraft-cli to have one.",
+            _ => "A serial port for a QEMU disk guest needs a Linux x86-64 host or an Apple silicon Mac.",
+        }
+        .into())
+    }
 }
 
 /// Live ISO sessions that QEMU runs headless, for the CLI and for Reconnect in the desktop.
@@ -174,6 +193,7 @@ mod qemu {
             if machine.disk.is_none() {
                 return Err("No disk attached".into());
             }
+            self.serial_port(id)?;
             let text = managed::serial::read(&self.disk_dir(id)?)?;
             if text.is_empty() && machine.config.serial != crate::Serial::Log {
                 return Err(
@@ -188,6 +208,7 @@ mod qemu {
             if machine.disk.is_none() || machine.config.serial != crate::Serial::Socket {
                 return Err("Set this machine's serial port to Socket and start it from disk.".into());
             }
+            self.serial_port(id)?;
             Ok(managed::serial::socket(&self.disk_dir(id)?))
         }
         /// The machine folder of a disk guest and its session, which may have ended.
@@ -533,7 +554,7 @@ mod qemu {
             if self.native_disk(id) {
                 return Err("On Windows a Hyper-V disk guest runs only while its console is open. Start it from the desktop, or with boxcraft-cli start, which waits for it.".into());
             }
-            self.launch(id, iso, devices, None, None)
+            self.launch_manual(id, iso, devices, None)
         }
         /// Start an encrypted disk. The passphrase reaches QEMU on its standard input only, and
         /// a wrong one starts nothing.
@@ -544,7 +565,39 @@ mod qemu {
             devices: &Passthrough,
             passphrase: &str,
         ) -> Result<LiveSession, String> {
-            self.launch(id, iso, devices, None, Some(passphrase))
+            self.launch_manual(id, iso, devices, Some(passphrase))
+        }
+        /// Whether a manual start from this installer has to answer the disc's key prompt: Microsoft's
+        /// UEFI disc loader waits about five seconds for a key and then gives up. The firmware's
+        /// serial output says when, so a machine whose serial port is a socket, which one client
+        /// reads, is left alone, as is every other disc.
+        fn disc_prompt(&self, id: MachineId, iso: &Path) -> bool {
+            cfg!(unix)
+                && self.get(id).is_ok_and(|machine| {
+                    let cfg = &machine.config;
+                    cfg.serial != crate::Serial::Socket
+                        && crate::compatibility(cfg).is_ok_and(|firmware| firmware == Firmware::Uefi)
+                })
+                && guided::windows::waits_for_key(iso)
+        }
+        /// A start without guided setup. With an installer disc that waits for a key, the key is
+        /// pressed once the firmware starts the disc, as guided Windows setup does.
+        fn launch_manual(
+            &self,
+            id: MachineId,
+            iso: Option<&Path>,
+            devices: &Passthrough,
+            passphrase: Option<&str>,
+        ) -> Result<LiveSession, String> {
+            let disc_prompt = !self.is_suspended(id) && iso.is_some_and(|iso| self.disc_prompt(id, iso));
+            let session = self.launch(id, iso, devices, None, passphrase, disc_prompt)?;
+            if disc_prompt && let Err(error) = self.instance(id)?.press_key_for_manual_disc() {
+                // The guest runs and its disk is untouched, so it is left for the user to answer.
+                return Err(format!(
+                    "Guest launched. Reconnect to the console. {error} Restart the guest and press a key while the prompt shows."
+                ));
+            }
+            Ok(session)
         }
         fn launch(
             &self,
@@ -553,6 +606,7 @@ mod qemu {
             devices: &Passthrough,
             setup: Option<Setup<'_>>,
             passphrase: Option<&str>,
+            disc_prompt: bool,
         ) -> Result<LiveSession, String> {
             if self.is_running(id) {
                 return Err("This machine is running. Reconnect to it instead.".into());
@@ -611,6 +665,7 @@ mod qemu {
                 devices,
                 optical: optical.or(saved.as_deref()),
                 installer,
+                disc_prompt,
                 floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
                 setup,
             });
@@ -695,7 +750,7 @@ mod qemu {
                 online: recipe.online.is_some(),
                 tpm: false,
             };
-            self.launch(id, Some(&prepared.iso), &Passthrough::default(), Some(setup), None)
+            self.launch(id, Some(&prepared.iso), &Passthrough::default(), Some(setup), None, false)
         }
         /// The machine guided Windows setup would run on, which says which of Setup's checks the
         /// answer file skips, or why this machine cannot take it. Nothing is created or started.
@@ -825,7 +880,7 @@ mod qemu {
                 online: false,
                 tpm,
             };
-            let session = self.launch(id, Some(iso), &Passthrough::default(), Some(setup), None)?;
+            let session = self.launch(id, Some(iso), &Passthrough::default(), Some(setup), None, false)?;
             if target != Target::Bios
                 && let Err(error) = self.instance(id)?.press_key_for_disc()
             {
@@ -866,7 +921,7 @@ mod unsupported {
             unavailable()
         }
         pub fn serial_log(&self, _: MachineId) -> Result<String, String> {
-            Err("A guest serial port requires a Linux x86-64 host.".into())
+            Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
         pub fn captures_dir(&self, _: MachineId) -> Result<std::path::PathBuf, String> {
             Err(NO_CAPTURE.into())
@@ -881,7 +936,7 @@ mod unsupported {
             Err(NO_CAPTURE.into())
         }
         pub fn serial_socket(&self, _: MachineId) -> Result<std::path::PathBuf, String> {
-            Err("A guest serial port requires a Linux x86-64 host.".into())
+            Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
         #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
         pub fn is_running(&self, _: MachineId) -> bool {
@@ -996,7 +1051,7 @@ mod unsupported {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
         pub fn sync_time(&self, _: MachineId) -> Result<(), String> {
-            Err("Setting a guest's clock requires a Linux x86-64 host.".into())
+            Err("Setting a guest's clock requires a Linux x86-64 or Apple silicon host.".into())
         }
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),

@@ -57,6 +57,9 @@ pub struct Boot<'a> {
     pub optical: Option<&'a Path>,
     /// Boot the disc once before the disk. Otherwise the disc is only inserted.
     pub installer: bool,
+    /// The installer disc is one whose UEFI loader waits a few seconds for a key. The start keeps a
+    /// serial log so that `Instance::press_key_for_manual_disc` can tell when the firmware starts it.
+    pub disc_prompt: bool,
     /// The image in drive A: and whether the guest may write to it. A floppy boots before the disk and the disc.
     pub floppy: Option<(&'a Path, bool)>,
     pub setup: Option<Setup<'a>>,
@@ -381,6 +384,26 @@ fn arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
     out.status.success().then(|| out.stdout.split(u8::is_ascii_whitespace).map(<[u8]>::to_vec).collect())
 }
 
+/// Whether the firmware's serial output says it has started an optical or USB installer drive.
+/// A start from the disk, the network or the firmware's own shell is not one.
+fn starts_disc(log: &[u8]) -> bool {
+    log.split(|b| *b == b'\n').any(|line| {
+        let line = String::from_utf8_lossy(line);
+        // The Arm board's disc for Windows is a USB drive, which the firmware names a USB hard drive.
+        line.contains("BdsDxe: starting") && ["DVD", "CD", "USB"].iter().any(|drive| line.contains(drive))
+    })
+}
+
+/// The serial port of this start. A machine without one gets the capped log for a start that has
+/// to see the firmware start the disc. A machine with its own port keeps it.
+fn serial_port(plan: &Boot<'_>) -> boxcraft_model::Serial {
+    use boxcraft_model::Serial;
+    match plan.config.serial {
+        Serial::Off if plan.disc_prompt && plan.setup.is_none() && cfg!(unix) => Serial::Log,
+        port => port,
+    }
+}
+
 impl Instance {
     pub fn load(dir: &Path, id: MachineId) -> Result<Self, String> {
         let path = dir.join("runtime.json");
@@ -411,20 +434,20 @@ impl Instance {
     /// for the disc's and press Enter then. Only the first start gets the key: after Setup's
     /// restarts the prompt must run out so the disk boots.
     pub fn press_key_for_disc(&self) -> Result<(), String> {
-        let log = self.dir.join("install.log");
+        self.press_key_after_firmware("install.log")
+    }
+    /// The same for a manual installer start, which has the serial log `Boot::disc_prompt` asked for.
+    pub fn press_key_for_manual_disc(&self) -> Result<(), String> {
+        self.press_key_after_firmware(serial::NAME)
+    }
+    fn press_key_after_firmware(&self, name: &str) -> Result<(), String> {
+        let log = self.dir.join(name);
         let started = std::time::Instant::now();
-        let attempt = |data: &[u8]| {
-            data.split(|b| *b == b'\n').any(|line| {
-                let line = String::from_utf8_lossy(line);
-                // The Arm board's disc for Windows is a USB drive, which the firmware names a USB hard drive.
-                line.contains("BdsDxe: starting") && ["DVD", "CD", "USB"].iter().any(|drive| line.contains(drive))
-            })
-        };
         loop {
             let mut data = Vec::new();
             if regular(&log).is_ok()
                 && File::open(&log).is_ok_and(|file| file.take(65536).read_to_end(&mut data).is_ok())
-                && attempt(&data)
+                && starts_disc(&data)
             {
                 break;
             }
@@ -856,6 +879,7 @@ impl Instance {
             disk: None,
             emulated: false,
             hypervisor: false,
+            notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
         })
@@ -1214,6 +1238,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         return Err(BRIDGED.into());
     }
     cfg.validate().map_err(text)?;
+    crate::cpus_fit(cfg)?;
     crate::memory_exists(cfg)?;
     crate::qemu_disk(cfg)?;
     if cfg.tpm && !guided {
@@ -1221,18 +1246,21 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     }
     crate::secure_boot_available(cfg.secure_boot)?;
     super::live::nested_allowed(cfg)?;
-    // Off Linux, `qemu_disk` has checked the accelerator, and sound has no checked backend yet.
+    // Off Linux, `qemu_disk` has checked the accelerator. What the saved settings ask for that this host
+    // cannot give is refused here as `create` and `edit` refuse it. A manual installer start is told apart
+    // by `unavailable_here`, which has the plan.
     if !cfg!(target_os = "linux") {
-        if cfg.sound && !guided {
-            return Err(
-                "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into()
-            );
-        }
         // Windows has no free memory check yet.
         if cfg!(target_os = "macos") {
             crate::memory_free(cfg, crate::memory().available_mib)?;
         }
-        return Ok(());
+        if guided {
+            return Ok(());
+        }
+        return match unsupported(cfg).into_iter().find(|(setting, _)| *setting != "monitors") {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        };
     }
     match Host::probe().status {
         Status::Available { max_vcpus, .. } if usize::from(cfg.cpus) <= max_vcpus => {}
@@ -1384,7 +1412,12 @@ pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
 /// Until the state is loaded and deleted the guest does not run, so a failure leaves both as they were.
 pub fn resume(plan: Boot<'_>) -> Result<LiveSession, String> {
     let saved = suspend::Saved::load(plan.dir)?;
-    let plan = Boot { optical: saved.launch.optical.as_deref(), installer: saved.launch.installer, ..plan };
+    let plan = Boot {
+        optical: saved.launch.optical.as_deref(),
+        installer: saved.launch.installer,
+        disc_prompt: saved.launch.disc_prompt,
+        ..plan
+    };
     begin(plan, Some(&saved))
 }
 
@@ -1454,25 +1487,68 @@ fn accelerated(cfg: &Definition) -> (Command, &'static str, String, String) {
     engine
 }
 
+/// The saved settings a start from a QEMU disk refuses on this host, each with the member of the definition
+/// it is about and the reason. `create`, `edit` and the raw configuration refuse them with the same reason
+/// before they are saved, and every start refuses them again. Empty on Linux x86-64, where QEMU has them
+/// all. What a start finds missing on the host, such as swtpm, is not here: installing it fixes the start.
+pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
+    let mut refused = Vec::new();
+    if cfg.tpm
+        && let Err(why) = crate::tpm_offered(cfg.architecture)
+    {
+        refused.push(("tpm", why));
+    }
+    if cfg!(target_os = "linux") {
+        return refused;
+    }
+    // Sound has no checked backend off Linux yet.
+    if cfg.sound {
+        refused.push((
+            "sound",
+            "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into(),
+        ));
+    }
+    let linux_only = [
+        (cfg.monitors == 2 && super::live::display_device(cfg) == "virtio-vga", "monitors", "A second monitor"),
+        // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
+        (!cfg.clipboard.is_off() && !cfg!(target_os = "macos"), "clipboard", "Clipboard sharing"),
+        (cfg.balloon, "balloon", "The memory balloon"),
+        (cfg.remote_display.is_some(), "remote_display", "The remote display"),
+        // A Mac has the FIFO and the Unix socket the port writes to. QEMU for Windows has not been checked.
+        (cfg.serial != Default::default() && !cfg!(target_os = "macos"), "serial", "A serial port"),
+        (cfg.network == Network::Internal, "network", "The Internal network"),
+        (cfg.network_delay_ms > 0, "network_delay_ms", "A network delay"),
+    ];
+    refused.extend(
+        linux_only
+            .into_iter()
+            .filter(|(wanted, ..)| *wanted)
+            .map(|(_, setting, what)| (setting, linux_only_here(what))),
+    );
+    refused
+}
+
+fn linux_only_here(what: &str) -> String {
+    format!(
+        "{what} for a QEMU disk guest {} a Linux x86-64 host so far. Turn it off in this machine's settings to start it here.",
+        if what == SHARES { "need" } else { "needs" }
+    )
+}
+
 /// What a QEMU disk guest has on Linux only so far. Each is refused by name instead of being left out.
 /// QEMU for macOS serves 9p folders as it does on Linux. QEMU for Windows has no such backend.
 fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
     let cfg = plan.config;
+    let guided = plan.setup.is_some();
     let refused = [
         (plan.key.is_some(), "Disk encryption"),
-        (!plan.shares.is_empty() && plan.setup.is_none() && cfg!(not(target_os = "macos")), SHARES),
+        (!plan.shares.is_empty() && !guided && cfg!(not(target_os = "macos")), SHARES),
         (!plan.devices.is_empty(), "Device passthrough"),
         (run.floppy, "A floppy drive"),
-        (two_monitors(plan), "A second monitor"),
-        // An Arm64 guest on a Mac gets one from swtpm. `preflight` has checked that it is there.
-        (wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
-        // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
-        (!run.clipboard.is_off() && !cfg!(target_os = "macos"), "Clipboard sharing"),
-        (run.balloon, "The memory balloon"),
-        (cfg.remote_display.is_some() && plan.setup.is_none(), "The remote display"),
-        (cfg.serial != Default::default() && plan.setup.is_none(), "A serial port"),
-        (run.network && cfg.network == Network::Internal, "The Internal network"),
-        (cfg.network_delay_ms > 0, "A network delay"),
+        // Guided setup starts without most saved settings. These it keeps.
+        (guided && wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
+        (guided && run.network && cfg.network == Network::Internal, "The Internal network"),
+        (guided && cfg.network_delay_ms > 0, "A network delay"),
         // Guided setup here is on the Arm board: Windows from its disc, or Linux from the installer's
         // kernel. Windows boots no kernel handed to QEMU.
         (
@@ -1482,11 +1558,15 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
             "Guided setup",
         ),
     ];
-    match refused.iter().find(|(wanted, _)| *wanted) {
-        Some((_, what)) => Err(format!(
-            "{what} for a QEMU disk guest {} a Linux x86-64 host so far. Turn it off in this machine's settings to start it here.",
-            if *what == SHARES { "need" } else { "needs" }
-        )),
+    if let Some((_, what)) = refused.iter().find(|(wanted, _)| *wanted) {
+        return Err(linux_only_here(what));
+    }
+    if guided {
+        return Ok(());
+    }
+    // The saved settings, as `create` and `edit` check them. A manual installer start shows one monitor.
+    match unsupported(cfg).into_iter().find(|(setting, _)| *setting != "monitors" || two_monitors(plan)) {
+        Some((_, why)) => Err(why),
         None => Ok(()),
     }
 }
@@ -1704,7 +1784,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         cmd.args(["-nic", "none"]);
     }
     if plan.setup.is_none() {
-        cmd.args(serial::args(cfg.serial));
+        cmd.args(serial::args(serial_port(plan)));
         for (index, share) in plan.shares.iter().enumerate() {
             cmd.arg("-virtfs").arg(virtfs(share, index)?);
         }
@@ -1801,7 +1881,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         checked_path(plan.dir, INSTALL_PORT_LOG, false).map_err(text)?;
     }
     let _guard = register(&run)?;
-    let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, cfg.serial)? };
+    let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {
         start_tpm(plan.dir)?;
     }
@@ -1933,6 +2013,7 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
         devices: &devices,
         optical: None,
         installer: false,
+        disc_prompt: false,
         setup,
         key: None,
         floppy: None,
@@ -1986,6 +2067,7 @@ fn a_3d_display_is_refused_off_linux_instead_of_starting_without_it() {
             setup: None,
             key: None,
             floppy: None,
+            disc_prompt: false,
         };
         let refused = preview(&plan).unwrap_err();
         assert!(refused.contains("Linux host") && refused.contains("Choose VirtIO"), "{refused}");
@@ -2089,6 +2171,7 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
         devices: &devices,
         optical: None,
         installer: false,
+        disc_prompt: false,
         floppy: None,
         setup,
     };
@@ -2355,6 +2438,11 @@ fn forwarding_only_listens_on_loopback() {
     // Bridged stays saved intent: nothing here may reach a privileged helper.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
+    // A definition saved on a computer with more CPUs is refused before anything is looked up or started.
+    if let Some(host) = crate::cpu_count().and_then(|n| u16::try_from(n).ok()).filter(|&n| n < 1024) {
+        let big = Definition { name: "Lab".into(), cpus: host + 1, ..Default::default() };
+        assert!(preflight(&big, false).unwrap_err().contains(&format!("has {host} CPU")));
+    }
     // A definition saved on a computer with more memory is refused before anything is looked up or started.
     let total = crate::memory().total_mib.and_then(|mib| u32::try_from(mib).ok()).filter(|&mib| mib < 16_777_216);
     if let Some(total) = total {
@@ -2621,6 +2709,7 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
             devices: &Passthrough::default(),
             optical: Some(&iso),
             installer: true,
+            disc_prompt: false,
             floppy: None,
             setup: Some(setup),
         };
@@ -2670,6 +2759,7 @@ fn data_disks_fill_the_free_drive_slots_and_a_saved_disc_is_inserted_without_boo
             devices: &Passthrough::default(),
             optical: Some(&iso),
             installer,
+            disc_prompt: false,
             floppy: None,
             setup: None,
         };
@@ -2779,6 +2869,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             devices: &devices,
             optical: None,
             installer: false,
+            disc_prompt: false,
             floppy: None,
             setup,
         };
@@ -2868,6 +2959,7 @@ fn a_floppy_is_drive_a_boots_first_and_is_write_protected_unless_asked() {
             devices: &Passthrough::default(),
             optical,
             installer: optical.is_some(),
+            disc_prompt: false,
             floppy,
             setup: None,
             key: None,
@@ -2931,6 +3023,7 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
         devices: &devices,
         optical: Some(&iso),
         installer,
+        disc_prompt: false,
         floppy: None,
         setup: None,
     };
@@ -3066,22 +3159,58 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     // QEMU for Windows has no image locks and cannot detach.
     assert_eq!(has(&installer, r#""locking":"on""#), cfg!(unix));
     assert_eq!(has(&installer, "-daemonize"), cfg!(unix));
+    // A manual start from a disc that waits for a key keeps a capped serial log to see the firmware
+    // start it, on a machine with no serial port of its own. Other starts get no port they did not ask for.
+    let waiting = Boot { disc_prompt: true, ..plan(true) };
+    let cmd = command(&waiting, &run).unwrap();
+    assert_eq!(cmd.get_args().any(|arg| arg == "chardev:serial0"), cfg!(unix));
+    assert!(!has(&installer, "serial0"));
+    assert_eq!(unavailable_here(&waiting, &run), Ok(()));
+    // The key follows the firmware starting the disc, and nothing else it starts.
+    assert!(starts_disc(b"BdsDxe: loading Boot0001\r\nBdsDxe: starting Boot0001 \"UEFI QEMU DVD-ROM\"\r\n"));
+    assert!(starts_disc(b"BdsDxe: starting Boot0002 \"UEFI QEMU USB HARDDRIVE\" from PciRoot(0x0)\r\n"));
+    for other in [
+        &b"BdsDxe: loading Boot0001 \"UEFI QEMU DVD-ROM\"\r\n"[..],
+        b"BdsDxe: starting Boot0003 \"UEFI NVMe disk\"\n",
+        b"",
+    ] {
+        assert!(!starts_disc(other));
+    }
     // What has only been checked on Linux is refused by name before QEMU starts, never left out.
     assert_eq!(unavailable_here(&plan(true), &run), Ok(()));
-    let balloon: Instance = serde_json::from_value(
-        json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":true,"balloon":true}),
-    )
-    .unwrap();
-    assert!(
-        unavailable_here(&plan(true), &balloon).unwrap_err().starts_with("The memory balloon for a QEMU disk guest")
-    );
+    // Off Linux, a start from disk refuses each saved setting with the reason `create` and `edit` give for it.
+    // Linux has them all and never asks.
+    // A Mac has the serial port too.
+    for (config, what, refused) in [
+        (
+            Definition { balloon: true, ..config.clone() },
+            "The memory balloon for a QEMU disk guest",
+            cfg!(not(target_os = "linux")),
+        ),
+        (Definition { sound: true, ..config.clone() }, "Sound for a QEMU disk guest", cfg!(not(target_os = "linux"))),
+        (
+            Definition { serial: boxcraft_model::Serial::Log, ..config.clone() },
+            "A serial port for a QEMU disk guest",
+            cfg!(not(any(target_os = "linux", target_os = "macos"))),
+        ),
+    ] {
+        let saved = unsupported(&config).into_iter().next().map(|(_, why)| why);
+        assert_eq!(saved.as_ref().is_some_and(|why| why.starts_with(what)), refused, "{saved:?}");
+        assert_eq!(saved.is_some(), refused, "{saved:?}");
+        assert_eq!(unavailable_here(&Boot { config: &config, ..plan(false) }, &run).err(), saved);
+    }
     // A Mac's QEMU relays clipboard text over the console's display connection, as on Linux, and
     // the guest gets the agent port for it. One direction is enough.
     let sharing: Instance = serde_json::from_value(json!({
         "id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":false,"clipboard":{"to_host":true}
     }))
     .unwrap();
-    assert_eq!(unavailable_here(&plan(true), &sharing).is_ok(), cfg!(target_os = "macos"));
+    // The start reads the saved setting, which a disk start copies into the instance. Linux never asks.
+    let shared_clipboard = Definition { clipboard: sharing.clipboard, ..config.clone() };
+    assert_eq!(
+        unavailable_here(&Boot { config: &shared_clipboard, ..plan(true) }, &sharing).is_ok(),
+        cfg!(any(target_os = "macos", target_os = "linux"))
+    );
     let args: Vec<_> =
         command(&plan(true), &sharing).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
     assert!(has(&args, "virtserialport,chardev=vdagent,name=com.redhat.spice.0"), "{args:?}");
