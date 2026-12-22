@@ -1522,7 +1522,7 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
         // An Arm64 guest on a Mac gets one from swtpm. `preflight` has checked that it is there.
         (wants_tpm(plan) && !LinuxOnly::Tpm.offered(cfg), LinuxOnly::Tpm.name()),
         // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
-        (!run.clipboard.is_off() && !LinuxOnly::Clipboard.offered(cfg), LinuxOnly::Clipboard.name()),
+        (!run.clipboard.is_off() && !cfg!(target_os = "macos"), LinuxOnly::Clipboard.name()),
         (run.balloon, LinuxOnly::Balloon.name()),
         (LinuxOnly::RemoteDisplay.asked(cfg) && plan.setup.is_none(), LinuxOnly::RemoteDisplay.name()),
         (LinuxOnly::Serial.asked(cfg) && plan.setup.is_none(), LinuxOnly::Serial.name()),
@@ -2142,7 +2142,7 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
         };
         assert!(feature.asked(config) && !feature.asked(&x86()), "{feature:?}");
         // A Mac's QEMU shares the clipboard, so it starts with it.
-        if feature.offered(config) {
+        if *feature == LinuxOnly::Clipboard && cfg!(target_os = "macos") {
             assert_eq!(unavailable_here(&plan, &run), Ok(()), "{feature:?}");
             continue;
         }
