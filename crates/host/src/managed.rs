@@ -57,6 +57,9 @@ pub struct Boot<'a> {
     pub optical: Option<&'a Path>,
     /// Boot the disc once before the disk. Otherwise the disc is only inserted.
     pub installer: bool,
+    /// The installer disc is one whose UEFI loader waits a few seconds for a key. The start keeps a
+    /// serial log so that `Instance::press_key_for_manual_disc` can tell when the firmware starts it.
+    pub disc_prompt: bool,
     /// The image in drive A: and whether the guest may write to it. A floppy boots before the disk and the disc.
     pub floppy: Option<(&'a Path, bool)>,
     pub setup: Option<Setup<'a>>,
@@ -381,6 +384,26 @@ fn arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
     out.status.success().then(|| out.stdout.split(u8::is_ascii_whitespace).map(<[u8]>::to_vec).collect())
 }
 
+/// Whether the firmware's serial output says it has started an optical or USB installer drive.
+/// A start from the disk, the network or the firmware's own shell is not one.
+fn starts_disc(log: &[u8]) -> bool {
+    log.split(|b| *b == b'\n').any(|line| {
+        let line = String::from_utf8_lossy(line);
+        // The Arm board's disc for Windows is a USB drive, which the firmware names a USB hard drive.
+        line.contains("BdsDxe: starting") && ["DVD", "CD", "USB"].iter().any(|drive| line.contains(drive))
+    })
+}
+
+/// The serial port of this start. A machine without one gets the capped log for a start that has
+/// to see the firmware start the disc. A machine with its own port keeps it.
+fn serial_port(plan: &Boot<'_>) -> boxcraft_model::Serial {
+    use boxcraft_model::Serial;
+    match plan.config.serial {
+        Serial::Off if plan.disc_prompt && plan.setup.is_none() && cfg!(unix) => Serial::Log,
+        port => port,
+    }
+}
+
 impl Instance {
     pub fn load(dir: &Path, id: MachineId) -> Result<Self, String> {
         let path = dir.join("runtime.json");
@@ -411,20 +434,20 @@ impl Instance {
     /// for the disc's and press Enter then. Only the first start gets the key: after Setup's
     /// restarts the prompt must run out so the disk boots.
     pub fn press_key_for_disc(&self) -> Result<(), String> {
-        let log = self.dir.join("install.log");
+        self.press_key_after_firmware("install.log")
+    }
+    /// The same for a manual installer start, which has the serial log `Boot::disc_prompt` asked for.
+    pub fn press_key_for_manual_disc(&self) -> Result<(), String> {
+        self.press_key_after_firmware(serial::NAME)
+    }
+    fn press_key_after_firmware(&self, name: &str) -> Result<(), String> {
+        let log = self.dir.join(name);
         let started = std::time::Instant::now();
-        let attempt = |data: &[u8]| {
-            data.split(|b| *b == b'\n').any(|line| {
-                let line = String::from_utf8_lossy(line);
-                // The Arm board's disc for Windows is a USB drive, which the firmware names a USB hard drive.
-                line.contains("BdsDxe: starting") && ["DVD", "CD", "USB"].iter().any(|drive| line.contains(drive))
-            })
-        };
         loop {
             let mut data = Vec::new();
             if regular(&log).is_ok()
                 && File::open(&log).is_ok_and(|file| file.take(65536).read_to_end(&mut data).is_ok())
-                && attempt(&data)
+                && starts_disc(&data)
             {
                 break;
             }
@@ -1385,7 +1408,12 @@ pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
 /// Until the state is loaded and deleted the guest does not run, so a failure leaves both as they were.
 pub fn resume(plan: Boot<'_>) -> Result<LiveSession, String> {
     let saved = suspend::Saved::load(plan.dir)?;
-    let plan = Boot { optical: saved.launch.optical.as_deref(), installer: saved.launch.installer, ..plan };
+    let plan = Boot {
+        optical: saved.launch.optical.as_deref(),
+        installer: saved.launch.installer,
+        disc_prompt: saved.launch.disc_prompt,
+        ..plan
+    };
     begin(plan, Some(&saved))
 }
 
@@ -1705,7 +1733,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         cmd.args(["-nic", "none"]);
     }
     if plan.setup.is_none() {
-        cmd.args(serial::args(cfg.serial));
+        cmd.args(serial::args(serial_port(plan)));
         for (index, share) in plan.shares.iter().enumerate() {
             cmd.arg("-virtfs").arg(virtfs(share, index)?);
         }
@@ -1802,7 +1830,7 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         checked_path(plan.dir, INSTALL_PORT_LOG, false).map_err(text)?;
     }
     let _guard = register(&run)?;
-    let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, cfg.serial)? };
+    let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {
         start_tpm(plan.dir)?;
     }
@@ -1934,6 +1962,7 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
         devices: &devices,
         optical: None,
         installer: false,
+        disc_prompt: false,
         setup,
         key: None,
         floppy: None,
@@ -1987,6 +2016,7 @@ fn a_3d_display_is_refused_off_linux_instead_of_starting_without_it() {
             setup: None,
             key: None,
             floppy: None,
+            disc_prompt: false,
         };
         let refused = preview(&plan).unwrap_err();
         assert!(refused.contains("Linux host") && refused.contains("Choose VirtIO"), "{refused}");
@@ -2090,6 +2120,7 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
         devices: &devices,
         optical: None,
         installer: false,
+        disc_prompt: false,
         floppy: None,
         setup,
     };
@@ -2622,6 +2653,7 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
             devices: &Passthrough::default(),
             optical: Some(&iso),
             installer: true,
+            disc_prompt: false,
             floppy: None,
             setup: Some(setup),
         };
@@ -2671,6 +2703,7 @@ fn data_disks_fill_the_free_drive_slots_and_a_saved_disc_is_inserted_without_boo
             devices: &Passthrough::default(),
             optical: Some(&iso),
             installer,
+            disc_prompt: false,
             floppy: None,
             setup: None,
         };
@@ -2780,6 +2813,7 @@ fn guided_setup_reaches_the_network_only_for_an_online_recipe_and_never_forwards
             devices: &devices,
             optical: None,
             installer: false,
+            disc_prompt: false,
             floppy: None,
             setup,
         };
@@ -2869,6 +2903,7 @@ fn a_floppy_is_drive_a_boots_first_and_is_write_protected_unless_asked() {
             devices: &Passthrough::default(),
             optical,
             installer: optical.is_some(),
+            disc_prompt: false,
             floppy,
             setup: None,
             key: None,
@@ -2932,6 +2967,7 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
         devices: &devices,
         optical: Some(&iso),
         installer,
+        disc_prompt: false,
         floppy: None,
         setup: None,
     };
@@ -3067,6 +3103,23 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     // QEMU for Windows has no image locks and cannot detach.
     assert_eq!(has(&installer, r#""locking":"on""#), cfg!(unix));
     assert_eq!(has(&installer, "-daemonize"), cfg!(unix));
+    // A manual start from a disc that waits for a key keeps a capped serial log to see the firmware
+    // start it, on a machine with no serial port of its own. Other starts get no port they did not ask for.
+    let waiting = Boot { disc_prompt: true, ..plan(true) };
+    let cmd = command(&waiting, &run).unwrap();
+    assert_eq!(cmd.get_args().any(|arg| arg == "chardev:serial0"), cfg!(unix));
+    assert!(!has(&installer, "serial0"));
+    assert_eq!(unavailable_here(&waiting, &run), Ok(()));
+    // The key follows the firmware starting the disc, and nothing else it starts.
+    assert!(starts_disc(b"BdsDxe: loading Boot0001\r\nBdsDxe: starting Boot0001 \"UEFI QEMU DVD-ROM\"\r\n"));
+    assert!(starts_disc(b"BdsDxe: starting Boot0002 \"UEFI QEMU USB HARDDRIVE\" from PciRoot(0x0)\r\n"));
+    for other in [
+        &b"BdsDxe: loading Boot0001 \"UEFI QEMU DVD-ROM\"\r\n"[..],
+        b"BdsDxe: starting Boot0003 \"UEFI NVMe disk\"\n",
+        b"",
+    ] {
+        assert!(!starts_disc(other));
+    }
     // What has only been checked on Linux is refused by name before QEMU starts, never left out.
     assert_eq!(unavailable_here(&plan(true), &run), Ok(()));
     let balloon: Instance = serde_json::from_value(

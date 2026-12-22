@@ -431,7 +431,7 @@ For an inventory called `lab.json`, storage lives under `lab.json.machines/<mach
 | `qemu.err` | On Windows, what QEMU printed in its last run. Elsewhere its startup messages go to the troubleshooting log |
 | `tpm/`, `tpm.sock` | State of the machine's [TPM](#add-a-tpm) and the socket swtpm serves it on while the guest runs |
 | `boxcraft.log`, `boxcraft.log.1` | Troubleshooting log of recent launches, at most 64 KiB each |
-| `serial.log`, `serial.log.1`, `serial.fifo` | Guest serial output when the serial port is set to Log file, at most 1 MiB each, and the pipe QEMU writes it to |
+| `serial.log`, `serial.log.1`, `serial.fifo` | Guest serial output when the serial port is set to Log file, or for a manual installer start that [answers a Windows disc's key prompt](GUIDED-SETUP.md#windows-11-from-unverified-media), at most 1 MiB each, and the pipe QEMU writes it to |
 | `serial` | Unix socket of the guest serial port when it is set to Socket |
 | `captures/` | Traffic captures as `.pcap` files named after their UTC start time, at most 256 MiB each and 16 per machine, and a `.pcap.fifo` pipe beside the one being recorded |
 
