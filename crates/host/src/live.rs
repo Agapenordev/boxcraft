@@ -14,6 +14,8 @@ pub struct LiveSession {
     pub(crate) emulated: bool,
     /// A QEMU child on the host's hypervisor where BoxCraft would otherwise use a native provider.
     pub(crate) hypervisor: bool,
+    /// Something about this start the guest cannot report itself, such as NAT that will not answer DNS.
+    pub(crate) notice: Option<&'static str>,
     /// The exclusive lease on a managed Hyper-V disk, held for as long as this session.
     #[cfg(target_os = "windows")]
     pub(crate) _disk_lock: Option<std::fs::File>,
@@ -68,9 +70,14 @@ impl LiveSession {
             disk: None,
             emulated: false,
             hypervisor: false,
+            notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
         }
+    }
+    /// Something about this start that the user should act on while the guest runs.
+    pub fn notice(&self) -> Option<&'static str> {
+        self.notice
     }
     /// Changes outlive the session on a virtual disk.
     pub fn has_disk(&self) -> bool {
@@ -414,6 +421,7 @@ pub fn boot_hyperv_disk(
             disk: Some(nat),
             emulated: false,
             hypervisor: false,
+            notice: None,
             _disk_lock: Some(lock),
         });
     }
@@ -428,6 +436,7 @@ pub fn boot_hyperv_disk(
         disk: Some(nat),
         emulated: false,
         hypervisor: false,
+        notice: None,
         _disk_lock: Some(lock),
     })
 }
@@ -466,6 +475,41 @@ fn apple_shares_are_read_only_unless_asked_and_must_still_be_the_saved_folder() 
     std::os::unix::fs::symlink(&dir, &link).unwrap();
     for bad in [share("docs", &link, true), share("docs", &dir.join("missing"), true), share("docs:rw", &dir, true)] {
         assert!(apple_shares(&[share("ok", &dir, true), bad]).is_err());
+    }
+}
+
+/// Apple's NAT answers a guest's DNS on the gateway address through the Mac's own DNS proxy. When the Mac's
+/// resolver is a local DNS proxy listening on a loopback address, that proxy cannot take port 53 for IPv4,
+/// so the guest is told to use a server that refuses it. Seen with privacy and VPN software on 127.0.2.x.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn apple_nat_dns_notice() -> Option<&'static str> {
+    let resolv = std::fs::read_to_string("/etc/resolv.conf").ok()?;
+    loopback_resolver(&resolv).then_some(
+        "This Mac's DNS goes through a local proxy, so the NAT gateway will not answer the guest's DNS. Set a DNS server in the guest, such as your router or a public resolver.",
+    )
+}
+
+/// Whether a resolv.conf names an IPv4 loopback address as a name server.
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn loopback_resolver(resolv: &str) -> bool {
+    resolv.lines().filter_map(|line| line.trim().strip_prefix("nameserver")).any(|server| {
+        match server.trim().split('%').next().and_then(|address| address.parse::<std::net::IpAddr>().ok()) {
+            Some(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+            Some(std::net::IpAddr::V6(v6)) => v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+            None => false,
+        }
+    })
+}
+
+#[test]
+fn only_an_ipv4_loopback_name_server_counts_as_a_local_proxy() {
+    let local = "# from the system\nsearch example.net\nnameserver 127.0.2.2\nnameserver 127.0.2.3\n";
+    assert!(loopback_resolver(local));
+    assert!(loopback_resolver("nameserver 192.168.1.1\nnameserver ::ffff:127.0.0.1\n"));
+    for other in
+        ["nameserver 192.168.1.1\nnameserver fe80::1%en0\n", "nameserver ::1\n", "# nameserver 127.0.0.1\n", ""]
+    {
+        assert!(!loopback_resolver(other), "{other}");
     }
 }
 
@@ -533,9 +577,11 @@ pub fn boot_apple_disk(
             None => cmd.env_remove(format!("BOXCRAFT_SHARE_{index}")),
         };
     }
+    let notice = nat.then(apple_nat_dns_notice).flatten();
     if embedded {
         let mut session = super::vz::spawn_with(cmd, answers.as_deref())?;
         session.disk = Some(nat);
+        session.notice = notice;
         return Ok(session);
     }
     // A detached guest reads the answers from a socket of its own, which closes once they are written.
@@ -571,7 +617,9 @@ pub fn boot_apple_disk(
     let started = std::time::Instant::now();
     while started.elapsed().as_secs() < 20 {
         if super::vz::paused(dir).is_ok() {
-            return Ok(LiveSession::local(child, None));
+            let mut session = LiveSession::local(child, None);
+            session.notice = notice;
+            return Ok(session);
         }
         if !matches!(child.try_wait(), Ok(None)) {
             break;

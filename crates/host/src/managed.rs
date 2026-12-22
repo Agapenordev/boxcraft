@@ -856,6 +856,7 @@ impl Instance {
             disk: None,
             emulated: false,
             hypervisor: false,
+            notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
         })

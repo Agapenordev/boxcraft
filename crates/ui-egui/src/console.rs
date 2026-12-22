@@ -888,7 +888,11 @@ impl Running {
                         } else {
                             "KVM"
                         };
-                        let network = if self.session.online() { "NAT" } else { "Offline" };
+                        let network = match (self.session.online(), self.session.notice()) {
+                            (false, _) => "Offline",
+                            (true, Some(_)) => "NAT without DNS",
+                            (true, None) => "NAT",
+                        };
                         let keys = if self.captured {
                             "US keyboard"
                         } else if self.fullscreen {
@@ -913,6 +917,8 @@ impl Running {
                 // What just happened or went wrong, in the normal text colour: it is the answer to a command.
                 if !self.info.is_empty() {
                     Text::new(self.info.clone()).elide(Elide::End).show(ui);
+                } else if let Some(notice) = self.session.notice() {
+                    Text::new(notice).elide(Elide::End).show(ui);
                 }
             });
         });
