@@ -99,7 +99,7 @@ fn cli_and_read_only_rpc_share_inventory() {
     assert!(create.status.success());
     let machine: Value = serde_json::from_slice(&create.stdout).unwrap();
     let id = machine["id"].as_str().unwrap();
-    assert!(cli().args(["edit", id, "--cpus", "4"]).output().unwrap().status.success());
+    assert!(cli().args(["edit", id, "--cpus", "2"]).output().unwrap().status.success());
     assert!(!cli().args(["create", "sandbox"]).output().unwrap().status.success());
 
     let mut server = cli().arg("rpc").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -119,7 +119,7 @@ fn cli_and_read_only_rpc_share_inventory() {
     let replies: Vec<Value> =
         std::str::from_utf8(&output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(replies.len(), 3);
-    assert_eq!(replies[0]["result"][0]["config"]["cpus"], 4);
+    assert_eq!(replies[0]["result"][0]["config"]["cpus"], 2);
     assert_eq!(replies[0]["result"][0]["config"]["network"], "host-only");
     assert_eq!(replies[1]["error"]["code"], -32601);
     assert_eq!(replies[2]["error"]["code"], -32700);
@@ -138,14 +138,14 @@ fn installer_suggestions_respect_overrides_and_do_not_store_paths() {
         .arg(&path)
         .args(["create", "lab", "--iso"])
         .arg(&iso)
-        .args(["--cpus", "6"])
+        .args(["--cpus", "1"])
         .output()
         .unwrap();
     assert!(result.status.success());
     let machine: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(machine["config"]["name"], "lab");
     assert_eq!(machine["config"]["guest"], "Ubuntu Server");
-    assert_eq!(machine["config"]["cpus"], 6);
+    assert_eq!(machine["config"]["cpus"], 1);
     assert!(!std::fs::read_to_string(&path).unwrap().contains(".iso"));
 }
 
@@ -168,8 +168,18 @@ fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
     let id = create("Visible");
     let other = create("Hidden");
     let before = std::fs::read(&path).unwrap();
+    let folder = dir.path().to_str().unwrap().to_owned();
+    let roots = || ["--automation-read-root", &folder, "--automation-write-root", &folder];
+    // Without both roots the server answers nothing, whatever else it is granted.
+    for given in [&[][..], &roots()[..2], &roots()[2..]] {
+        let refused = cli().arg("mcp").args(given).arg("--allow-write").stdin(Stdio::null()).output().unwrap();
+        assert!(!refused.status.success());
+        assert!(refused.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("--automation-read-root"));
+    }
     let request = |flags: &[&str]| {
-        let mut process = cli().arg("mcp").args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut process =
+            cli().arg("mcp").args(roots()).args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut input = process.stdin.take().unwrap();
         for message in [
             json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
@@ -201,13 +211,15 @@ fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
         (tools, inventory, replies[3]["result"].clone())
     };
     let (tools, inventory, reply) = request(&[]);
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     for name in ["power", "screenshot", "send_key", "create_machine"] {
         assert!(!tools.iter().any(|item| item == name));
     }
     assert_eq!(inventory["machines"].as_array().unwrap().len(), 2);
     assert!(reply.to_string().contains("Hidden"));
-    assert!(!cli().args(["mcp", "--allow-input"]).output().unwrap().status.success());
+    // Each of these is refused for its grants, with the roots in place.
+    let refused = |flags: &[&str]| !cli().arg("mcp").args(roots()).args(flags).output().unwrap().status.success();
+    assert!(refused(&["--allow-input"]));
     let (tools, inventory, reply) = request(&["--allow-input", "--allow-capture", "--machine", &id]);
     assert!(tools.iter().any(|item| item == "send_key"));
     assert!(tools.iter().any(|item| item == "screenshot"));
@@ -216,14 +228,7 @@ fn mcp_cli_grants_and_single_machine_inventory_are_enforced_over_stdio() {
     assert_eq!(inventory["machines"][0]["id"], id);
     assert_eq!(reply["isError"], true);
     assert!(!reply.to_string().contains("Hidden"));
-    assert!(
-        !cli()
-            .args(["mcp", "--allow-input", "--allow-library-input", "--machine", &id])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert!(refused(&["--allow-input", "--allow-library-input", "--machine", &id]));
     // Input for the whole library needs no machine and leaves every machine in view.
     let (tools, inventory, _) = request(&["--allow-library-input"]);
     assert!(tools.iter().any(|item| item == "send_key"));
