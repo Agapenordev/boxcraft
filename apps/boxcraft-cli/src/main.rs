@@ -961,7 +961,14 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::ImportAppliance { path, name, architecture, firmware, guest, trust_source: true } => {
             let mut manager = open()?;
-            let tpm_left_out = inspect(&path)?.machine.is_some_and(|machine| machine.tpm_left_out);
+            let appliance = inspect(&path)?;
+            let tpm_left_out = appliance.machine.is_some_and(|machine| machine.tpm_left_out);
+            // The engine refuses a taken name too. Here the refusal also says how to give another.
+            let wanted = name.clone().or_else(|| appliance.systems.first().cloned()).unwrap_or_default();
+            if manager.has_name(&wanted) {
+                let taken = boxcraft_engine::name_taken(wanted.trim(), &manager.free_name(&wanted));
+                return Err(format!("{taken} Pass it with --name.").into());
+            }
             let id = manager.import_appliance(&path, name, architecture, firmware, guest)?;
             imported(&manager, id, tpm_left_out)?
         }
