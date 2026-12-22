@@ -853,13 +853,23 @@ impl Editor {
         }
         ui.add_space(14.);
         super::section(ui, "Starting and closing");
-        // Only a QEMU disk guest on Linux keeps running without its window.
+        // A QEMU disk guest on Linux and on a Mac keeps running without its window. Only Linux starts with BoxCraft.
+        let keeps = super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk);
         if super::PERSISTENT_HOST {
             Checkbox::new(Bind::bound(&mut self.autostart)).label("Start when BoxCraft opens").show(ui);
             caption(
                 ui,
                 "Off by default. When the BoxCraft desktop opens, powered-off machines with this setting start from disk in the background, one after another, and the status line names them. Nothing starts before you log in or while BoxCraft is closed: there is no system service. To start them without the desktop, run boxcraft-cli autostart from your own login script.",
             );
+        } else if keeps {
+            caption(
+                ui,
+                &format!(
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this Mac, choose Start in background on the machine page. {ELSEWHERE}"
+                ),
+            );
+        }
+        if keeps {
             Checkbox::new(Bind::bound(&mut self.keep_running_on_close))
                 .label("Keep running when the BoxCraft window closes")
                 .show(ui);
@@ -871,7 +881,7 @@ impl Editor {
             caption(
                 ui,
                 &format!(
-                    "Starting with BoxCraft and running without its window are offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon. {ELSEWHERE}"
                 ),
             );
         }
