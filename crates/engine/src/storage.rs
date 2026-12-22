@@ -268,19 +268,33 @@ fn portable(mut machine: super::Machine) -> super::Machine {
 fn keep_definition(dir: &Path, machine: &super::Machine) -> std::io::Result<()> {
     use std::io::Write as _;
     let saved = SavedDefinition { version: 1, removed: super::now(), machine: portable(machine.clone()) };
-    let stage = dir.join(format!("{KEPT_DEFINITION}.partial"));
-    // Only a regular file left by an earlier attempt is replaced.
-    if std::fs::symlink_metadata(&stage).is_ok_and(|meta| meta.is_file()) {
-        std::fs::remove_file(&stage)?;
-    }
+    let stage = dir.join(KEPT_STAGE);
+    drop_partial(dir);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&stage)?;
-    file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
-    file.sync_all()?;
-    std::fs::rename(&stage, dir.join(KEPT_DEFINITION))
+    let result = options.open(&stage).and_then(|mut file| {
+        file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
+        file.sync_all()?;
+        std::fs::rename(&stage, dir.join(KEPT_DEFINITION))
+    });
+    if result.is_err() {
+        drop_partial(dir);
+    }
+    result
+}
+
+/// Where `keep_definition` writes before the rename. Only a crash leaves one behind.
+const KEPT_STAGE: &str = "definition.json.partial";
+
+/// Delete a half-written definition left in a machine folder. Only a regular file is removed: a
+/// link or a folder of that name stays, and moving the folder to Trash then names it.
+fn drop_partial(dir: &Path) {
+    let stage = dir.join(KEPT_STAGE);
+    if std::fs::symlink_metadata(&stage).is_ok_and(|meta| meta.is_file()) {
+        let _ = std::fs::remove_file(stage);
+    }
 }
 
 /// The definition saved in this machine folder, if there is a readable one for this ID.
@@ -426,6 +440,7 @@ impl Manager {
         self.commit(next).map_err(|e| e.to_string())?;
         // The library holds the definition again. A file left by a failed removal is harmless.
         let _ = std::fs::remove_file(folder.path.join(KEPT_DEFINITION));
+        drop_partial(&folder.path);
         Ok(restored)
     }
 
@@ -433,7 +448,10 @@ impl Manager {
     /// deleted and no space is freed. A folder a definition points to is refused.
     pub fn trash_kept_disk(&self, id: MachineId) -> Result<PathBuf, String> {
         let library = boxcraft_io::load(&self.path).map_err(|e| e.to_string())?;
-        let saved = storage::directory(&self.path, id).ok().and_then(|dir| kept_definition(&dir, id));
+        let dir = storage::directory(&self.path, id).map_err(|e| e.to_string())?;
+        let saved = kept_definition(&dir, id);
+        // Not one of the files a folder moves with: a removal that stopped while saving left it.
+        drop_partial(&dir);
         let trash = storage::trash_unlisted(&self.path, &library, id).map_err(|e| e.to_string())?;
         // When it went, for the list of Trash, and whose it was if `remove` saved the definition.
         let owner = saved.as_ref().map(|machine| (machine.config.name.as_str(), machine.config.guest.as_str()));
@@ -730,6 +748,7 @@ impl Manager {
     pub fn remove_with_disk(&mut self, id: MachineId) -> Result<DiskRemoval, String> {
         self.stopped(id, "Shut down the machine before moving its disk to Trash")?;
         let lease = self.lease(id)?;
+        drop_partial(&lease.dir);
         lease.trash_destination().map_err(|e| e.to_string())?;
         self.end_live(id);
         let owner = self.get(id).map(|machine| (machine.config.name.clone(), machine.config.guest.clone()));
@@ -1170,6 +1189,9 @@ mod tests {
         assert_eq!(manager.kept_disks().unwrap(), std::slice::from_ref(&kept));
         assert_eq!(kept.name.as_deref(), Some("Lab"), "the saved definition names the folder");
 
+        // A removal that stopped while saving leaves a half-written definition. The folder still moves.
+        std::fs::write(folder.join(super::KEPT_STAGE), b"{\"vers").unwrap();
+
         // A name in use is refused before the disk is touched, and the folder stays kept.
         let other = manager.create(named("lab")).unwrap();
         assert!(manager.restore_kept_disk(id, None).is_err());
@@ -1213,7 +1235,9 @@ mod tests {
         manager.remove(id).unwrap();
         std::fs::remove_file(image.with_file_name(super::KEPT_DEFINITION)).unwrap();
         assert!(manager.restore_kept_disk(id, None).is_err());
+        std::fs::write(image.with_file_name(super::KEPT_STAGE), b"{\"vers").unwrap();
         let restored = manager.restore_kept_disk(id, Some("Old lab".into())).unwrap();
+        assert!(!image.with_file_name(super::KEPT_STAGE).exists(), "the half-written file is cleaned up");
         assert!(!restored.saved_definition);
         assert_eq!(manager.get(id).unwrap().disk, before.disk);
         assert_eq!(std::fs::read(&image).unwrap(), bytes);
