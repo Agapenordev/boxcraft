@@ -86,6 +86,7 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         .into_iter()
         .find(|mode| guided_windows && crate::tpm_available().is_ok() && crate::secure_boot_available(*mode).is_ok())
         .unwrap_or_default();
+    let mac_arm = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let guidance = match (guest, architecture) {
         ("FreeDOS" | "MS-DOS", _) => "Legacy PC with BIOS. Use bootable CD media for this session.",
         ("Windows 11", Some("x86")) => {
@@ -100,7 +101,19 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         ("Windows 11", _) if guided_windows => {
             "Windows 11 requires UEFI, Secure Boot and TPM 2.0. This computer lacks Secure Boot firmware or swtpm, so these settings use BIOS, where guided setup can install stock English (United States) media and tells Windows Setup to skip those checks."
         }
-        ("Windows 11", _) => "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11.",
+        // On an Apple silicon Mac, `boxcraft-cli install` installs Arm64 media on an Arm64 QEMU disk machine.
+        ("Windows 11", Some("aarch64")) if mac_arm => {
+            "Windows 11 requires UEFI, Secure Boot and TPM 2.0. On this Mac, with QEMU installed, `boxcraft-cli install` can install stock English (United States) Arm64 media on an Arm64 UEFI machine. QEMU has no Secure Boot firmware for Arm, so Windows Setup is told to skip that check, and it checks the TPM itself when the machine has one (`--tpm true`, which needs swtpm). The desktop does not offer this yet, and Windows has no network there until a VirtIO driver is installed."
+        }
+        ("Windows 11", _) if mac_arm => {
+            "Plan for UEFI, Secure Boot and TPM 2.0. On this Mac, guided setup installs Windows 11 from Arm64 media only, through `boxcraft-cli install`."
+        }
+        ("Windows 11", Some("aarch64")) if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+            "Plan for UEFI, Secure Boot and TPM 2.0. On this computer, guided setup installs Windows 11 from 64-bit x86 media only."
+        }
+        ("Windows 11", _) => {
+            "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11 on this computer."
+        }
         (_, Some("aarch64")) => "Arm64 media suggested. Use an Arm64 host with native UEFI support.",
         ("Other", _) => "Unknown installer. Enter a name and check the guest OS and hardware.",
         _ => "Review these suggestions. Saving creates a definition only.",
