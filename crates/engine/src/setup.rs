@@ -91,6 +91,8 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         .find(|mode| guided_windows && crate::tpm_available().is_ok() && crate::secure_boot_available(*mode).is_ok())
         .unwrap_or_default();
     let mac_arm = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    // Size names a candidate recipe only. Install checks the digest before anything is created.
+    let recipe = crate::guided::recipe_for(path).map(|recipe| recipe.arch);
     let guidance = match (guest, architecture) {
         ("FreeDOS" | "MS-DOS", _) => "Legacy PC with BIOS. Use bootable CD media for this session.",
         ("Windows 11", Some("x86")) => {
@@ -117,6 +119,12 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         }
         ("Windows 11", _) => {
             "Plan for UEFI, Secure Boot and TPM 2.0. This release cannot install Windows 11 on this computer."
+        }
+        _ if mac_arm && recipe == Some(crate::Architecture::Aarch64) => {
+            "On this Mac, with QEMU and xorriso installed, guided setup (**Create and Install…** here, or `boxcraft-cli install`) can install this image unattended on an Arm64 QEMU disk machine with UEFI."
+        }
+        _ if mac_arm && recipe.is_some() => {
+            "On this Mac, guided setup installs Arm64 images. Download the Arm64 image of this system to install it unattended, or install this one by hand."
         }
         (_, Some("aarch64")) => "Arm64 media suggested. Use an Arm64 host with native UEFI support.",
         ("Other", _) => "Unknown installer. Enter a name and check the guest OS and hardware.",

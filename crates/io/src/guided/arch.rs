@@ -1,6 +1,7 @@
 //! Arch Linux 2026.12.01: the live ISO runs a setup script from a NoCloud seed disc.
 //! Arch has no offline installer, so this recipe is online: packages come from the network.
 use super::{Agent, Recipe, Stage, Staged, seed_iso};
+use boxcraft_model::Architecture;
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe = Recipe {
@@ -8,6 +9,7 @@ pub static RECIPE: Recipe = Recipe {
     release: "2026.12.01 x86-64",
     image: "arch",
     sha256: "f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468",
+    arch: Architecture::X86_64,
     cpus: 1,
     memory_mib: 2048,
     disk_gib: 8,

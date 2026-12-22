@@ -1,6 +1,7 @@
 //! Alpine Linux Extended 3.25.1: tiny-cloud reads an `#alpine-config` document from a NoCloud seed disc.
 //! The Standard image has no kernel or boot loader packages, so it cannot install offline.
 use super::{Agent, Recipe, Stage, Staged, agent, seed_iso};
+use boxcraft_model::Architecture;
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe = Recipe {
@@ -8,6 +9,7 @@ pub static RECIPE: Recipe = Recipe {
     release: "3.25.1 Extended x86-64",
     image: "alpine-extended",
     sha256: "13aafcc944ad8d6a57c1ebc1b1c732f898cf7a32a093109e06c58b665d110a08",
+    arch: Architecture::X86_64,
     cpus: 1,
     memory_mib: 1024,
     disk_gib: 2,

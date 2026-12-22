@@ -304,7 +304,7 @@ impl Instance {
             let Ok(log) = File::open(marker) else { return false };
             let mut data = Vec::new();
             log.take(65536).read_to_end(&mut data).is_ok()
-                && data.split(|b| *b == b'\n').any(|line| line.trim_ascii() == b"BOXCRAFT_INSTALLED")
+                && data.split(|b| *b == b'\n').any(|line| after_escapes(line.trim_ascii()) == b"BOXCRAFT_INSTALLED")
         })
     }
     /// A UEFI Windows disc waits about five seconds for a key and then gives up, and the firmware
@@ -1238,6 +1238,18 @@ fn sound_preflight_names_the_missing_backend() {
 }
 
 /// The resolved path of a floppy image. Only its size is read.
+/// The line without the terminal control sequences in front of it. The Arm board's firmware clears
+/// the screen on the serial port and ends no line, so a guest's first line there follows those.
+fn after_escapes(mut line: &[u8]) -> &[u8] {
+    while let Some(rest) = line.strip_prefix(b"\x1b[") {
+        match rest.iter().position(|b| (0x40..=0x7e).contains(b)) {
+            Some(end) => line = &rest[end + 1..],
+            None => return line,
+        }
+    }
+    line
+}
+
 fn floppy_image(path: &Path) -> Result<String, String> {
     let file = path.canonicalize().map_err(text)?;
     if !file.metadata().is_ok_and(|meta| meta.is_file() && boxcraft_model::FLOPPY_BYTES.contains(&meta.len())) {
@@ -1379,8 +1391,14 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
         (cfg.serial != Default::default() && plan.setup.is_none(), "A serial port"),
         (run.network && cfg.network == Network::Internal, "The Internal network"),
         (cfg.network_delay_ms > 0, "A network delay"),
-        // Guided setup here is Windows on the Arm board, which needs no kernel handed to QEMU.
-        (plan.setup.as_ref().is_some_and(|setup| !windows_arm(cfg) || setup.kernel.is_some()), "Guided setup"),
+        // Guided setup here is on the Arm board: Windows from its disc, or Linux from the installer's
+        // kernel. Windows boots no kernel handed to QEMU.
+        (
+            plan.setup.as_ref().is_some_and(|setup| {
+                cfg.architecture.resolved() != Architecture::Aarch64 || (windows_arm(cfg) && setup.kernel.is_some())
+            }),
+            "Guided setup",
+        ),
     ];
     match refused.iter().find(|(wanted, _)| *wanted) {
         Some((_, what)) => Err(format!(
@@ -2884,8 +2902,32 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     assert!(has(&args, "none") && !has(&args, "netdev"), "{args:?}");
     // No other guest takes one: it is refused instead of being left out.
     assert!(command(&Boot { setup: Some(with_drivers()), ..plan(true) }, &guided).is_err());
-    let other = Boot { setup: Some(setup()), ..plan(true) };
-    assert!(unavailable_here(&other, &guided).unwrap_err().starts_with("Guided setup for a QEMU disk guest"));
+    // Guided Linux setup boots the installer's kernel on the same VirtIO devices a disk boot gets,
+    // with the answer disc on the SCSI controller after the installer, and nothing else.
+    let kernel = file("vmlinuz");
+    let linux =
+        || Setup { kernel: Some(&kernel), initrd: Some(&kernel), restarts: false, append: "quiet ---", ..setup() };
+    let installing = Boot { setup: Some(linux()), ..plan(true) };
+    assert_eq!(unavailable_here(&installing, &guided), Ok(()));
+    let cmd = command(&installing, &guided).unwrap();
+    let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    for part in [
+        "-kernel",
+        "virtio-blk-pci,drive=system,bootindex=1",
+        "scsi-cd,drive=optical2,bus=scsi.0,bootindex=0",
+        "scsi-cd,drive=optical3,bus=scsi.0,bootindex=3",
+        "file:install.log",
+        "-no-reboot",
+    ] {
+        assert!(has(&args, part), "{part}");
+    }
+    assert!(!has(&args, "usb-storage") && !has(&args, "netdev"), "{args:?}");
+    // Windows takes no kernel, and a PC's guided setup is not offered on this host.
+    let windows_kernel = Boot { config: &windows_guest, setup: Some(linux()), ..plan(true) };
+    assert!(unavailable_here(&windows_kernel, &guided).unwrap_err().starts_with("Guided setup for a QEMU disk guest"));
+    let pc = Definition { architecture: Architecture::X86_64, ..config.clone() };
+    let pc_setup = Boot { config: &pc, setup: Some(linux()), ..plan(true) };
+    assert!(unavailable_here(&pc_setup, &guided).unwrap_err().starts_with("Guided setup for a QEMU disk guest"));
     if cfg!(target_os = "macos") {
         assert!(has(&installer, "hvf") && !has(&installer, "tcg"));
     }
@@ -2917,6 +2959,16 @@ fn a_completion_line_on_the_install_port_counts_as_a_finished_install() {
     fs::write(root.path().join(INSTALL_PORT_LOG), "noise\r\nBOXCRAFT_INSTALLED \r\n").unwrap();
     assert!(run.installed());
     fs::write(root.path().join(INSTALL_PORT_LOG), "BOXCRAFT_INSTALLED_NOT").unwrap();
+    assert!(!run.installed());
+    fs::remove_file(root.path().join(INSTALL_PORT_LOG)).unwrap();
+    // As Fedora on the Arm board wrote it, right after the firmware cleared the screen.
+    fs::write(
+        root.path().join(INSTALL_LOG),
+        "Tcg2 - Not Found\r\n\x1b[2J\x1b[001;001H\x1b[=3h\x1b[8;042;160tBOXCRAFT_INSTALLED\r\n",
+    )
+    .unwrap();
+    assert!(run.installed());
+    fs::write(root.path().join(INSTALL_LOG), "\x1b[2Jnot BOXCRAFT_INSTALLED\r\n\x1b[2J").unwrap();
     assert!(!run.installed());
 }
 

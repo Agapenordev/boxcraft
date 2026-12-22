@@ -133,17 +133,52 @@ printf '%s\n' "$guest_password" | "$cli" install "$id" /path/to/FreeBSD-15.2-REL
 
 For each of the FreeBSD 15.2 and 15.1 recipes on Linux KVM, at its minimum hardware, we verified the unattended install to the completion marker and guest exit in under two minutes, no staging directory left in `/var/tmp` or `/dev/shm`, a disk-only boot to a login prompt, sign-in as the new account, `su` to root, a file kept across a cold restart, and after switching to NAT a DHCP lease and an HTTPS fetch. Interrupted installs and the desktop review were not exercised.
 
+### Install Linux on an Apple silicon Mac
+
+On an Apple silicon Mac with Homebrew's QEMU (`brew install qemu xorriso`), guided setup installs the Arm64 images of four of the systems above, natively on Apple's hypervisor:
+
+| Recipe | Catalog image | Minimum | Answers |
+| --- | --- | --- | --- |
+| Debian 13.8 arm64 netinst | `debian-arm` | 1 CPU, 1024 MiB, 8 GiB | The [Debian](#install-debian-unattended) preseed in the initrd |
+| Ubuntu Server 24.04.5 arm64 | `ubuntu-server-arm` | 2 CPUs, 2048 MiB, 12 GiB | The [Ubuntu Server](#install-ubuntu-server-unattended) seed disc |
+| Ubuntu Server 26.04.1 arm64 | `ubuntu-server-2604-arm` | 2 CPUs, 2048 MiB, 12 GiB | The same |
+| Fedora Server 45 aarch64 DVD | `fedora-server-arm` | 1 CPU, 2048 MiB, 8 GiB | The [kickstart](#install-fedora-server-rocky-linux-or-almalinux-unattended) in the initrd |
+
+The machine is an Arm64 [QEMU disk machine](HOSTS.md#qemu-disk-machines-on-a-mac) with UEFI, the `virt` board and the devices it always has there: a VirtIO disk, the installer and the seed disc on a VirtIO SCSI controller, VirtIO graphics and, after setup, a VirtIO network adapter. `plan` and the New page propose Arm64, UEFI and the image's usual hardware, and say that guided setup can install it. The disk is always a QEMU disk, whatever **Disk engine** would otherwise be picked; Apple Virtualization disks have no guided setup. A machine whose guest OS label starts with "Windows" is refused, because that label gives it the devices Windows has drivers for. As on Linux, QEMU starts the installer's own kernel and initrd from the disc directly, here through the UEFI firmware, with no network adapter. The answer files are the x86-64 recipes' with the Arm board's names in them: the disk is `/dev/vda`, the completion line goes to the board's serial port `/dev/ttyAMA0`, the Ubuntu Netplan file matches the `virtio_net` driver, and the Debian preseed also puts GRUB on the removable-media path of the EFI system partition. Each recipe's kernel command line adds `acpi=nospcr`: without it the kernel takes the serial port named in QEMU's firmware tables as its console, and the Debian installer was drawn there, into the install log, instead of on the screen.
+
+The answer files are written to a private folder in the account's temporary directory, on disk, because a Mac has no memory-backed folder like `/dev/shm`, and removed once QEMU has opened them. The private copy of the installer disc is in `/var/tmp`, as on Linux.
+
+An x86-64 image is refused on a Mac before anything is read, with the name of the Arm64 image of the same system where one has a recipe ("Use the Debian 13.8 arm64 netinst image instead."), and an Arm64 image is refused on Linux the same way. The other recipes have no Arm64 counterpart yet: Ubuntu Server 26.10 and Ubuntu Desktop for Arm64 have no recipe, the RHEL-family Arm64 images in the catalog are network installers, openSUSE Leap's offline installer is x86-64 only here, and Alpine's Arm64 Standard disc carries no kernel or boot loader package, like the x86-64 one.
+
+```bash
+iso=~/Downloads/debian-13.8.0-arm64-netinst.iso
+id=$(boxcraft-cli create "Debian lab" --iso "$iso" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+printf '%s\n' "$guest_password" | boxcraft-cli install "$id" "$iso" --user labuser --hostname lab --password-stdin
+```
+
+**Observed on 2026-12-22.** Host: macOS 27.4 on an Apple M5 Max, Homebrew QEMU 11.2.0 on Apple's hypervisor with its edk2 `edk2-stable202608` firmware, xorriso 1.5.8. Each image was downloaded from the URL in the catalog and its SHA-256 matched the distribution's checksum file. In a scratch library, `create --iso` took `plan`'s settings (Arm64, UEFI, NAT; 2 CPUs and 2048 MiB for Debian, 4096 MiB for Ubuntu and Fedora), `install` with a synthetic account ran with nothing typed, `status` then said "Setup finished", no `boxcraft-setup-` folder was left in `/var/tmp` or the temporary directory, and `boxcraft-cli start` booted the disk alone on NAT.
+
+| Recipe | Install | First start from disk on NAT |
+| --- | --- | --- |
+| Debian 13.8 arm64 netinst | 106 s | `guest-info` answered within 45 s with 10.0.2.15 and hostname and OS as entered. `sync-time` worked. `guest-exec` showed the account in `sudo`, root on `/dev/vda3`, `EFI/BOOT` and `EFI/debian` on the EFI system partition, the job gone and the system state `running`. `power shutdown` powered the guest off. |
+| Ubuntu Server 26.04.1 arm64 | 4.5 minutes | `guest-info` answered within 30 s with 10.0.2.15. `sync-time` and `guest-exec` worked, the job was gone, the Netplan file matched `virtio_net`, and `qemu-guest-agent` had come from `archive.ubuntu.com` (`resolute-updates/universe arm64`). It answered again after a shutdown and a second start, with the system state `running`. |
+| Ubuntu Server 24.04.5 arm64 | 2 minutes | `guest-info` answered within 20 s with 10.0.2.15. `sync-time` and `guest-exec` worked, and a little later the job was gone and the system state `running`. The sources and the agent package came from `ports.ubuntu.com`. |
+| Fedora Server 45 aarch64 DVD | 3 minutes | `guest-info` answered within 20 s with 10.0.2.15. `sync-time` worked and `guest-exec` showed the account in `wheel`, root on LVM and `EFI/BOOT` and `EFI/fedora`. As on x86-64, SELinux keeps the agent's commands from querying systemd or running `rpm`. |
+
+Two faults turned up on the way, both fixed in what these runs used, the second by reading the existing Fedora install log again: on Debian, without `acpi=nospcr`, the installer drew on the serial port and its completion line fell outside the part of the log BoxCraft reads, and on Fedora the board's firmware cleared the screen on the serial port without ending the line, so the completion line followed those control codes on the same line and was not recognized; BoxCraft now ignores control codes at the start of a line. The desktop's install review was not run on the Mac with these recipes, and no install was interrupted. Signing in at the console with the password was not tried; the account's groups were read through the agent.
+
 ### The QEMU guest agent
 
 Every Linux and FreeBSD recipe gives the installed guest `qemu-guest-agent`, which `guest-info`, `sync-time`, `send-file`, `fetch-file`, `guest-exec` and a clean shutdown need. The review shows a **Guest agent** paragraph that says where the package comes from, `install` prints the same text before it starts, and its result has it as `guest_agent`.
 
 | Recipe | Where the agent comes from |
 | --- | --- |
-| Fedora Server 45 | The DVD. The kickstart adds the `qemu-guest-agent` package to the Fedora Server environment. |
+| Fedora Server 45, x86-64 and aarch64 | The DVD. The kickstart adds the `qemu-guest-agent` package to the Fedora Server environment. |
 | openSUSE Leap 16.1 and 16.0 | The offline disc. The Agama profile adds the package to the default selection. |
 | Arch Linux | `geo.mirror.pkgbuild.com`, with the other packages during the online install. |
-| Debian 13.8 | `deb.debian.org`, at the first boot with a network. |
-| Ubuntu Server and Ubuntu Desktop | `archive.ubuntu.com`, at the first boot with a network. |
+| Debian 13.8, amd64 and arm64 | `deb.debian.org`, at the first boot with a network. |
+| Ubuntu Server and Ubuntu Desktop | `archive.ubuntu.com`, at the first boot with a network. So does Ubuntu Server 26.04.1 for Arm64, whose installed sources name that server too. |
+| Ubuntu Server 24.04.5 for Arm64 | `ports.ubuntu.com`, at the first boot with a network: its installed sources name the ports archive. |
 | Rocky Linux and AlmaLinux 10.3 minimal | The distribution's mirrors, at the first boot with a network. |
 | Alpine Linux 3.25.1 Extended | `dl-cdn.alpinelinux.org`, at the first boot with a network. |
 | FreeBSD 15.2 and 15.1 | `pkg.FreeBSD.org`, at the first boot with a network. |
@@ -158,7 +193,7 @@ The package is whatever that archive has on the day, checked by the guest's pack
 
 Rocky Linux and AlmaLinux configure their agent to answer only some requests, in `FILTER_RPC_ARGS` in `/etc/sysconfig/qemu-ga`. Guest information, the clock and shutdown work; file copies and guest commands are refused by the guest. The recipes keep that default. `boxcraft-cli guest-tools UUID` gives the two commands that lift it.
 
-**Observed on 2026-12-22.** Guided setup runs these recipes only on Linux x86-64, and this was checked on an Apple silicon Mac with Homebrew QEMU 11.2.0. So the answer files were made by the recipes' own staging code from the pinned images, whose SHA-256 matched, and each install ran under QEMU's emulator with the device layout guided setup uses: a q35 machine, the disk and the discs on its SATA ports, no network adapter and the completion line on the serial port. Each new disk belonged to a QEMU machine in a scratch library, labelled with the guest OS and set to NAT with the e1000 card, and `boxcraft-cli start` booted it from disk with nothing typed in the guest.
+**Observed on 2026-12-22.** Guided setup runs these x86-64 recipes only on Linux x86-64, and this was checked on an Apple silicon Mac with Homebrew QEMU 11.2.0. So the answer files were made by the recipes' own staging code from the pinned images, whose SHA-256 matched, and each install ran under QEMU's emulator with the device layout guided setup uses: a q35 machine, the disk and the discs on its SATA ports, no network adapter and the completion line on the serial port. Each new disk belonged to a QEMU machine in a scratch library, labelled with the guest OS and set to NAT with the e1000 card, and `boxcraft-cli start` booted it from disk with nothing typed in the guest.
 
 | Recipe | Install | First boot from disk on NAT |
 | --- | --- | --- |
@@ -169,7 +204,7 @@ Rocky Linux and AlmaLinux configure their agent to answer only some requests, in
 | FreeBSD 15.2 disc1 | Completion line, 109 s | The first boot waited about 12 minutes for `pkg` to fetch and unpack the package catalogue under emulation, then installed and started the agent. `guest-info` answered with 10.0.2.15, the rc.d script and its `rc.conf` entry were gone, `virtio_console` was loaded and in `/boot/loader.conf`, and `send-file` and `guest-exec` worked. It answered again after a shutdown and a second start. `sync-time` fails: the agent sets the hardware clock with `/sbin/hwclock`, which FreeBSD does not have. |
 | AlmaLinux 10.3 minimal | Completion line, 28 minutes | `guest-info` answered with 10.0.2.15, `sync-time` worked, the job had deleted itself, its files had SELinux labels and the system state was `running`. `send-file` was refused by the agent's filter until it was lifted as above; then `send-file`, `fetch-file` and `guest-exec` worked. |
 
-These install times are under emulation and say nothing about KVM. Ubuntu Server 26.04.1 and 26.10, the three Ubuntu Desktop images, Rocky Linux, both openSUSE Leap images, Arch Linux and FreeBSD 15.1 were not installed with these changes. On AlmaLinux the job ran with `systemctl start` where it now restarts the agent. Neither the desktop review nor `install` itself ran, because both refuse these recipes on a Mac.
+These install times are under emulation and say nothing about KVM. Ubuntu Server 26.04.1 and 26.10, the three Ubuntu Desktop images, Rocky Linux, both openSUSE Leap images, Arch Linux and FreeBSD 15.1 were not installed with these changes. On AlmaLinux the job ran with `systemctl start` where it now restarts the agent. Neither the desktop review nor `install` itself ran, because both refuse these recipes on a Mac. The Arm64 recipes did run through `install` on a Mac, see [Install Linux on an Apple silicon Mac](#install-linux-on-an-apple-silicon-mac).
 
 ### Boot and networking checks
 
@@ -220,11 +255,11 @@ A recipe is one file in `crates/io/src/guided/` plus its name in one list. The s
    | `agent` | `Agent::Setup` when the answer file installs `qemu-guest-agent` from the disc (or, for an online recipe, from its server). `Agent::FirstBoot(server)` when the disc lacks it and the answer file leaves the first-boot job from `guided/agent.rs`, which downloads it from that server. The review shows `agent_notice()`. |
    | `stage` | Your function. It renders the answer file and returns what to attach. |
 
-3. **Write `stage`.** It receives `Stage { dir, iso, initrd, account, hash }`. `dir` is a private directory on `/dev/shm`; write nowhere else. `hash` is a salted SHA-512 crypt of the password. Return `Staged { seed, initrd }`:
+3. **Write `stage`.** It receives `Stage { dir, iso, initrd, account, hash, devices }`. `dir` is a private directory on `/dev/shm`, or in the account's temporary directory on a Mac; write nowhere else. `devices` names the disk, serial port and network driver of the recipe's machine. `hash` is a salted SHA-512 crypt of the password. Return `Staged { seed, initrd }`:
    - `seed_iso(dir, label, files)` builds a second disc, attached read-only as the second optical drive. Use it for NoCloud, Kickstart `OEMDRV` or AutoYaST media.
    - `initrd_with(stage, files)` returns a copy of the initrd with your files added at its root. Use it for preseed and similar.
    - `disc_with(stage, files)` adds files to `iso`, the private copy of the installer disc under `/var/tmp`, and keeps its boot records. Use it when the installer only looks for answers on its own disc. That copy is on disk, so put nothing secret in it: have the file read the account from a `seed_iso` disc, as `freebsd.rs` does.
-4. **Keep the answer file inside the contract.** Install offline from the disc alone, with no mirror or update step. If the distribution has no installer that can do that, set `online` to the one server the answer file downloads from and name no other. The shared code then shows the notice, requires the user's agreement, and attaches NAT without port forwards for the install; the recipe gets nothing else. Say in this file that the result is not pinned. Partition only `/dev/sda`. Create the account from `account.user` and `hash`; never write the plain password when the installer accepts a hash. Finish by writing the line `BOXCRAFT_INSTALLED` to `/dev/ttyS0` (`guided::MARKER`) and powering off. That line plus the QEMU exit is how completion is detected; a reboot would also stop the guest, without the line. An installer that can only restart, like bsdinstall, may end that way after writing the line.
+4. **Keep the answer file inside the contract.** Install offline from the disc alone, with no mirror or update step. If the distribution has no installer that can do that, set `online` to the one server the answer file downloads from and name no other. The shared code then shows the notice, requires the user's agreement, and attaches NAT without port forwards for the install; the recipe gets nothing else. Say in this file that the result is not pinned. Partition only the disk `Stage::devices` names (`/dev/sda` on a PC, `/dev/vda` on the Arm board). Create the account from `account.user` and `hash`; never write the plain password when the installer accepts a hash. Finish by writing the line `BOXCRAFT_INSTALLED` to the first serial port (`guided::MARKER`; `/dev/ttyS0` on a PC, `/dev/ttyAMA0` on the Arm board) and powering off. That line plus the QEMU exit is how completion is detected; a reboot would also stop the guest, without the line. An installer that can only restart, like bsdinstall, may end that way after writing the line.
    A further release of an installer that takes the same answers is a few lines: see `ubuntu_2604.rs`, which calls `ubuntu::server(release, image, sha256)`. It still needs its own pin, registration and real install.
 
 5. **Register it.** Add the file name to `recipes!(ubuntu, debian, yourdistro);` in `crates/io/src/guided.rs`.
@@ -232,7 +267,7 @@ A recipe is one file in `crates/io/src/guided/` plus its name in one list. The s
 
 Limits of the current shape, to extend when a recipe needs them:
 
-- Every recipe runs on x86-64 BIOS with the ISO as the first optical drive, booting either the installer kernel directly or the disc itself. UEFI-only media needs firmware added to `Recipe`.
+- An x86-64 recipe runs on a PC with BIOS on Linux, and an Arm64 one (`arch: Architecture::Aarch64`) on the `virt` board with UEFI on an Apple silicon Mac; the answer file gets the board's disk, serial port and adapter names from `Stage::devices`. x86-64 UEFI is not covered.
 - `disc_with` can add files to the disc but not to an image inside it. OpenBSD reads `auto_install.conf` only from the RAM disk built into its `bsd.rd` kernel or over the network, so it has no recipe.
 - Seed media is an ISO. A floppy needs a drive added in `managed::start`.
 - A recipe guest runs with `-no-reboot`, so an installer that restarts midway stops there. `Setup { restarts: true }` in `crates/host/src/managed.rs` lets a disc-booted guest restart: the disc is tried once and later boots use the disk. `Recipe` cannot ask for that yet.
