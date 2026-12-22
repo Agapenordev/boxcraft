@@ -96,9 +96,9 @@ fn engine_line(engine: DiskEngine, config: &Definition, firmware: Option<Firmwar
     match engine {
         DiskEngine::Qemu => {
             // An offline snapshot covers the disk only, so a UEFI machine, whose variables are a second file, has none.
-            let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", "snapshots, ") };
+            let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", "snapshots and ") };
             format!(
-                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, and a guest that keeps running in the background and can be reconnected. Lacks {lacks}shared folders and a shared clipboard.",
+                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, shared folders over 9p, and a guest that keeps running in the background and can be reconnected. Lacks {lacks}a shared clipboard.",
                 qemu_label(config)
             )
         }
@@ -329,18 +329,11 @@ impl Review {
             )
             .show(ui);
         }
-        // A QEMU disk guest on a Mac refuses to start with either of these on.
-        if self.engine == Some(DiskEngine::Qemu) && super::APPLE_MANAGED_HOST {
-            let (clipboard, shares) = (!config.clipboard.is_off(), !machine.shares.is_empty());
-            let what = match (clipboard, shares) {
-                (true, true) => "a shared clipboard and shared folders",
-                (true, false) => "a shared clipboard",
-                (false, true) => "shared folders",
-                (false, false) => return,
-            };
-            Text::new(format!(
-                "This machine has {what}, which QEMU does not offer on a Mac yet. With a QEMU disk it will not start until they are turned off. Apple Virtualization has both."
-            ))
+        // A QEMU disk guest on a Mac refuses to start with a shared clipboard on. It has shared folders over 9p.
+        if self.engine == Some(DiskEngine::Qemu) && super::APPLE_MANAGED_HOST && !config.clipboard.is_off() {
+            Text::new(
+                "This machine has a shared clipboard, which QEMU does not offer on a Mac yet. With a QEMU disk it will not start until it is turned off. Apple Virtualization has one.",
+            )
             .show(ui);
         }
     }

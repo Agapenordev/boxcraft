@@ -1,5 +1,5 @@
 use super::*;
-use crate::drives::{Request, clone_supported, shares_supported, snapshots_supported};
+use crate::drives::{Request, clone_supported, snapshots_supported};
 use boxcraft_engine::{boot_desktop, live_compatibility, utc_label};
 use craft_behavior::Proposal;
 use craft_ui::contract::{ShowContainer as _, TooltipSpec};
@@ -214,8 +214,6 @@ struct ToolbarState {
     snapshots: bool,
     /// The engine of this machine's disk copies it into a clone.
     clone: bool,
-    /// Shared folders are offered for this machine, or it has some saved that can be removed.
-    shares: bool,
     /// This machine's guest runs outside this window and takes power requests from here.
     connect: bool,
     /// That guest has a console this window can open.
@@ -258,7 +256,6 @@ impl ToolbarState {
             manage,
             snapshots,
             clone,
-            shares,
             connect,
             reconnect,
             paused,
@@ -313,7 +310,7 @@ impl ToolbarState {
             ("boxcraft.media", "Choose ISO…", Media, idle),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
             ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
-            ("boxcraft.shares", "Shared folders…", Shares, idle && shares),
+            ("boxcraft.shares", "Shared folders…", Shares, idle && SHARES_HOST),
             // Works on a running guest too. Other hosts have no remote display, so they do not list it.
             ("boxcraft.remote-display", "Remote display…", RemoteDisplay, available && disk && PERSISTENT_HOST),
             ("boxcraft.raw-config", "Configuration…", RawConfig, idle),
@@ -371,7 +368,6 @@ impl ToolbarState {
             StartDisk | StartBackground | Clone | Export if !disk => "Create the machine's disk first.",
             // A Mac has two engines, and only the machine's own says what its disk can do.
             Clone if APPLE_MANAGED_HOST && !self.clone => "A disk of Apple Virtualization cannot be cloned.",
-            Shares if APPLE_MANAGED_HOST && !self.shares => "A QEMU disk has no shared folders on a Mac yet.",
             _ => return None,
         })
     }
@@ -580,7 +576,10 @@ impl Desktop {
                 if let Some(id) = selected
                     && let Ok(m) = self.manager.get(id)
                 {
-                    self.page = Some(drives::Page::Shares(shares::Folders::new(&m.shares)));
+                    self.page = Some(drives::Page::Shares(shares::Folders::new(
+                        &m.shares,
+                        self.manager.shares_over_virtiofs(id),
+                    )));
                 }
             }
             Command::RemoteDisplay => {
@@ -744,7 +743,6 @@ impl Desktop {
             no_console: engine.is_some_and(|engine| engine != boxcraft_engine::DiskEngine::Qemu),
             snapshots: machine.is_some_and(|m| snapshots_supported(m, engine)),
             clone: clone_supported(engine),
-            shares: shares_supported(engine) || (SHARES_HOST && machine.is_some_and(|m| !m.shares.is_empty())),
         }
     }
 
@@ -1049,7 +1047,6 @@ impl Desktop {
         let attached = m.disk.is_some();
         let engine = self.manager.disk_engine(id);
         let snapshots = snapshots_supported(m, engine);
-        let shared = !m.shares.is_empty();
         let background = self.background.contains(&id);
         let reconnect = background && BACKGROUND_HOST && self.outside.reconnectable.contains(&id);
         // Only a QEMU session reports its activity.
@@ -1626,8 +1623,7 @@ impl Desktop {
                 if let Some(remote) = &remote {
                     group(ui, "Remote display", "monitor", &[("VNC", remote)]);
                 }
-                // A machine with folders saved where its engine has none still shows them, to remove them.
-                if (shares_supported(engine) || (SHARES_HOST && shared)) && !boxcraft_engine::emulates(&cfg) {
+                if SHARES_HOST && !boxcraft_engine::emulates(&cfg) {
                     edit_shares.set(shares_section(ui, &m.shares, shares_on));
                 }
                 // The engine names QEMU's packages or Hyper-V's daemons for this host. Apple guests have neither.
@@ -1740,13 +1736,13 @@ impl Desktop {
                         ui,
                         "This disk belongs to Apple Virtualization: no snapshots, clone, resize, export, suspend or Trash. A disk never changes its engine.",
                     ),
-                    Some(boxcraft_engine::DiskEngine::Qemu) if shared || !cfg.clipboard.is_off() => caption(
+                    Some(boxcraft_engine::DiskEngine::Qemu) if !cfg.clipboard.is_off() => caption(
                         ui,
-                        "This disk belongs to QEMU, which has no shared folders or shared clipboard on a Mac yet. This machine has one of them saved and will not start until it is turned off in Shared folders or Settings.",
+                        "This disk belongs to QEMU, which has no shared clipboard on a Mac yet. This machine has it turned on and will not start until it is turned off in Settings.",
                     ),
                     Some(boxcraft_engine::DiskEngine::Qemu) => caption(
                         ui,
-                        "This disk belongs to QEMU: no shared folders or shared clipboard on a Mac yet. A disk never changes its engine.",
+                        "This disk belongs to QEMU: no shared clipboard on a Mac yet. A disk never changes its engine.",
                     ),
                     _ => {}
                 }
@@ -2173,15 +2169,16 @@ fn double_click_runs_the_primary_action_and_disabled_commands_say_why() {
 
 #[cfg(test)]
 #[test]
-fn clone_and_shared_folders_follow_the_selected_machines_engine() {
+fn clone_follows_the_selected_machines_engine_and_shared_folders_do_not() {
     let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
-    let apple =
-        ToolbarState { available: true, idle: true, manage: true, disk: true, shares: true, ..Default::default() };
-    let qemu = ToolbarState { clone: true, shares: false, ..apple };
+    let apple = ToolbarState { available: true, idle: true, manage: true, disk: true, ..Default::default() };
+    let qemu = ToolbarState { clone: true, ..apple };
     assert!(commands(qemu).contains(&Command::Clone) && !commands(apple).contains(&Command::Clone));
-    assert!(commands(apple).contains(&Command::Shares) && !commands(qemu).contains(&Command::Shares));
+    // Both engines of a Mac serve folders: QEMU over 9p and Apple's framework over virtiofs.
+    for state in [apple, qemu] {
+        assert_eq!(commands(state).contains(&Command::Shares), SHARES_HOST);
+    }
     // Where a host has both engines, the control that is off says which engine it needs.
     assert_eq!(apple.unavailable(Command::Clone).is_some(), APPLE_MANAGED_HOST);
-    assert_eq!(qemu.unavailable(Command::Shares).is_some(), APPLE_MANAGED_HOST);
     assert_eq!(qemu.unavailable(Command::Clone), None);
 }

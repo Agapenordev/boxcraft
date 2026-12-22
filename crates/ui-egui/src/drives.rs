@@ -1048,12 +1048,6 @@ pub(super) fn clone_supported(engine: Option<boxcraft_engine::DiskEngine>) -> bo
     matches!(engine, Some(boxcraft_engine::DiskEngine::Qemu | boxcraft_engine::DiskEngine::HyperV))
 }
 
-/// Whether BoxCraft offers this machine shared folders here: QEMU on Linux, and Apple's framework
-/// on a Mac. A QEMU disk on a Mac has none yet, and the engine refuses to start one with folders.
-pub(super) fn shares_supported(engine: Option<boxcraft_engine::DiskEngine>) -> bool {
-    PERSISTENT_HOST || (APPLE_MANAGED_HOST && engine != Some(boxcraft_engine::DiskEngine::Qemu))
-}
-
 /// `serial` is None on the serial log page, and otherwise says whether to offer that page.
 fn log_view(ui: &mut Ui, log: &Result<String, String>, machine: &str, serial: Option<bool>) -> Response {
     heading(ui, &format!("{}   ·   {machine}", if serial.is_some() { "Troubleshooting log" } else { "Serial log" }));
@@ -1228,8 +1222,4 @@ fn what_a_disk_offers_follows_its_engine_and_not_the_host() {
     assert!(
         clone_supported(Some(DiskEngine::Qemu)) && !clone_supported(Some(DiskEngine::Apple)) && !clone_supported(None)
     );
-    // On a Mac only Apple's engine serves folders, and a machine with no disk yet may still get that engine.
-    assert_eq!(shares_supported(Some(DiskEngine::Qemu)), PERSISTENT_HOST);
-    assert_eq!(shares_supported(Some(DiskEngine::Apple)), SHARES_HOST);
-    assert_eq!(shares_supported(None), SHARES_HOST);
 }

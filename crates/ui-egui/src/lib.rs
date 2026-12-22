@@ -65,8 +65,8 @@ const BACKGROUND_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST;
 const APPLE_MANAGED_HOST: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 // Hyper-V runs a managed disk in BoxCraft's own console, with NAT on the Default Switch and no forwarding.
 const HYPERV_MANAGED_HOST: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
-// QEMU offers host folders over virtio-9p on Linux and Apple's framework over virtiofs. Hyper-V has
-// neither, and neither has a QEMU disk on a Mac: see `drives::shares_supported`.
+// QEMU offers host folders over virtio-9p on Linux and on a Mac, and Apple's framework over virtiofs.
+// Hyper-V has neither.
 const SHARES_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST;
 const MANAGED_DISK_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST || HYPERV_MANAGED_HOST;
 /// What this host's managed disk is, as shown beside its capacity.
