@@ -158,7 +158,6 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         // The desktop starts marked machines, and checks free memory before a start, on Linux only.
         "config.autostart" | "config.overcommit" => true,
         "data_disks" => machine.data_disks.is_empty(),
-        "shares" if !machine.shares.is_empty() => return Here::Refused,
         _ => false,
     };
     if unused { Here::Unused } else { Here::Used }
