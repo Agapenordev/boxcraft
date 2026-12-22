@@ -101,12 +101,12 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
         ("Windows 11", _) if guided_windows => {
             "Windows 11 requires UEFI, Secure Boot and TPM 2.0. This computer lacks Secure Boot firmware or swtpm, so these settings use BIOS, where guided setup can install stock English (United States) media and tells Windows Setup to skip those checks."
         }
-        // On an Apple silicon Mac, `boxcraft-cli install` installs Arm64 media on an Arm64 QEMU disk machine.
+        // On an Apple silicon Mac, guided setup installs Arm64 media on an Arm64 QEMU disk machine.
         ("Windows 11", Some("aarch64")) if mac_arm => {
-            "Windows 11 requires UEFI, Secure Boot and TPM 2.0. On this Mac, with QEMU installed, `boxcraft-cli install` can install stock English (United States) Arm64 media on an Arm64 UEFI machine. QEMU has no Secure Boot firmware for Arm, so Windows Setup is told to skip that check, and it checks the TPM itself when the machine has one (`--tpm true`, which needs swtpm). The desktop does not offer this yet, and Windows has no network there until a VirtIO driver is installed."
+            "Windows 11 requires UEFI, Secure Boot and TPM 2.0. On this Mac, with QEMU installed, guided setup (**Create and Install…** here, or `boxcraft-cli install`) can install stock English (United States) Arm64 media on an Arm64 UEFI machine. QEMU has no Secure Boot firmware for Arm, so Windows Setup is told to skip that check, and it checks the TPM itself when the machine has one (`--tpm true`, which needs swtpm). It also adds the VirtIO drivers Windows lacks for this machine's network adapter and graphics."
         }
         ("Windows 11", _) if mac_arm => {
-            "Plan for UEFI, Secure Boot and TPM 2.0. On this Mac, guided setup installs Windows 11 from Arm64 media only, through `boxcraft-cli install`."
+            "Plan for UEFI, Secure Boot and TPM 2.0. On this Mac, guided setup installs Windows 11 from Arm64 media only."
         }
         ("Windows 11", Some("aarch64")) if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
             "Plan for UEFI, Secure Boot and TPM 2.0. On this computer, guided setup installs Windows 11 from 64-bit x86 media only."
