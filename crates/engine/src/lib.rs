@@ -44,6 +44,8 @@ pub use snaptree::{CurrentState, SnapshotNode, SnapshotRow, SnapshotTree, snapsh
 mod startable;
 mod storage;
 mod support;
+mod wait;
+pub use wait::{DisplayWait, DisplayWaited, MAX_DISPLAY_QUIET, MAX_DISPLAY_WAIT, default_display_threshold};
 pub mod third_party;
 pub use boxcraft_io::storage::{
     DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
