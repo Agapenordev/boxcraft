@@ -143,14 +143,23 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
         let plan = plan_install(&path).unwrap();
         assert_eq!(plan.config.guest, "Windows 11");
         assert_eq!(plan.config.architecture, architecture);
-        // Only a Linux x86-64 host has the guided install, and only for 64-bit x86 media. It suggests UEFI with
-        // Secure Boot and the TPM when this computer has the firmware and swtpm, and BIOS otherwise.
+        // A Linux x86-64 host has the guided install for 64-bit x86 media. It suggests UEFI with Secure Boot
+        // and the TPM when this computer has the firmware and swtpm, and BIOS otherwise. An Apple silicon Mac
+        // has it for Arm64 media, from the CLI and with the Secure Boot check skipped.
         let guided = cfg!(all(target_os = "linux", target_arch = "x86_64")) && architecture == Architecture::X86_64;
+        let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        let mac_guided = mac && architecture == Architecture::Aarch64;
         let secure = !plan.config.secure_boot.is_off();
         assert!(!secure || (guided && plan.config.tpm));
         assert_eq!(plan.config.firmware, if guided && !secure { Firmware::Bios } else { Firmware::Uefi });
         assert!(plan.guidance.contains("Secure Boot and TPM 2.0"));
-        assert_eq!(plan.guidance.contains("cannot install Windows 11"), !guided);
+        // The plan never says Windows 11 cannot be installed where `install` would install this media, and
+        // where it cannot it names the media this computer does take, when there is one.
+        let other_media = (mac && !mac_guided) || (cfg!(all(target_os = "linux", target_arch = "x86_64")) && !guided);
+        assert_eq!(plan.guidance.contains("cannot install Windows 11"), !guided && !mac_guided && !other_media);
+        assert_eq!(plan.guidance.contains("media only"), other_media);
+        assert_eq!(plan.guidance.contains("or `boxcraft-cli install`) can install"), mac_guided);
+        assert_eq!(plan.guidance.contains("skip that check"), mac_guided);
         assert_eq!(plan.guidance.contains("guided setup can install"), guided && !secure);
         assert_eq!(plan.guidance.contains("Windows Setup runs its own checks"), secure);
         plan.config.validate().unwrap();
@@ -165,14 +174,18 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
     let plan = plan_install(&path).unwrap();
     assert_eq!(plan.config.architecture, Architecture::Aarch64);
     assert_eq!(plan.config.guest, "Windows 11");
-    assert!(plan.guidance.contains("cannot install Windows 11"));
+    // The volume label decides, not the filename: only an Apple silicon Mac installs this Arm64 image.
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    assert_eq!(plan.guidance.contains("or `boxcraft-cli install`) can install"), mac);
+    assert!(!plan.guidance.contains("guided setup can install"));
     assert_eq!(fs::read(&path).unwrap(), image);
 
     let path = dir.path().join("tiny11-x86.iso");
     fs::write(&path, []).unwrap();
     let plan = plan_install(&path).unwrap();
-    assert_eq!(plan.config.firmware, Firmware::Uefi);
+    // 32-bit media is told it needs a 64-bit installer, and its plan can still be saved as proposed.
     assert!(plan.guidance.contains("requires a 64-bit installer"));
+    plan.config.check_firmware().unwrap();
 }
 
 #[test]
@@ -238,6 +251,11 @@ fn arm64_with_bios_is_refused_when_made_or_edited_yet_a_saved_one_still_opens() 
     let native = manager.create(with("Native", Architecture::Native, Firmware::Bios));
     assert_eq!(native.is_err(), Architecture::Native.resolved() == Architecture::Aarch64);
     manager.create(with("PC", Architecture::X86_64, Firmware::Bios)).unwrap();
+    // 32-bit x86 has no UEFI disk profile, so it is refused the same way and its machine never lacks a disk.
+    let refused = manager.create(with("Old PC", Architecture::X86, Firmware::Uefi)).unwrap_err().to_string();
+    assert!(refused.contains("32-bit") && refused.contains("BIOS"), "{refused}");
+    let old = manager.create(with("Old PC", Architecture::X86, Firmware::Auto)).unwrap();
+    assert!(manager.update(old, with("Old PC", Architecture::X86, Firmware::Uefi)).is_err());
     let id = manager.create(with("Arm", Architecture::Aarch64, Firmware::Auto)).unwrap();
     assert!(manager.update(id, with("Arm", Architecture::Aarch64, Firmware::Bios)).is_err());
     let json = serde_json::to_string(manager.get(id).unwrap()).unwrap().replace("\"auto\"", "\"bios\"");

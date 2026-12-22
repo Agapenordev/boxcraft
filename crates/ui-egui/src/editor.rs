@@ -1169,10 +1169,14 @@ impl Editor {
             caption(ui, "Architecture and firmware are fixed for the attached virtual disk.");
         } else {
             choices(ui, "Architecture", &mut self.architecture, Architecture::ALL, Architecture::label);
-            // Arm64 has no BIOS. The choice is off and says so, and stays shown so the form does not jump.
-            let no_bios = self.architecture.no_bios();
+            // Arm64 has no BIOS and 32-bit x86 no UEFI. Such a choice is off and says so, and stays shown so
+            // the form does not jump. One that the new architecture rules out is not left selected.
+            let architecture = self.architecture;
+            if architecture.firmware_refusal(self.firmware).is_some() {
+                self.firmware = Firmware::Auto;
+            }
             choices_where(ui, "Firmware", &mut self.firmware, Firmware::ALL, Firmware::label, |firmware| {
-                no_bios.filter(|_| firmware == Firmware::Bios)
+                architecture.firmware_refusal(firmware)
             });
         }
         field(ui, "Virtual CPUs", &mut self.cpus, "Count");
