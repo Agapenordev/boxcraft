@@ -68,9 +68,9 @@ mod tests {
         assert!(!fs::read_to_string(&path).unwrap().contains("clipboard"));
         let one_way = Clipboard { to_guest: true, to_host: false };
         let config = Definition { clipboard: one_way, ..manager.get(id).unwrap().config.clone() };
-        // A QEMU disk shares the clipboard on Linux only, and off Linux it is refused when saved. A library
-        // saved on Linux still holds it.
-        if manager.runs_on_qemu(id) && cfg!(not(target_os = "linux")) {
+        // A QEMU disk shares the clipboard on Linux and a Mac, and elsewhere it is refused when saved. A
+        // library saved on those hosts still holds it.
+        if manager.runs_on_qemu(id) && cfg!(not(any(target_os = "linux", target_os = "macos"))) {
             assert!(manager.update(id, config).unwrap_err().to_string().starts_with("Clipboard sharing"));
             let saved = fs::read_to_string(&path).unwrap();
             let shared =
