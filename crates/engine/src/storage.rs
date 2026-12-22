@@ -727,11 +727,12 @@ impl Manager {
             return Err("This machine already has a disk".into());
         }
         let cfg = &mut machine.config;
+        // An engine that cannot run the machine is the first reason, as no free space would make it run.
+        let (firmware, qemu) = new_disk(cfg, engine)?;
         // A recovery registers a disk that already exists, so only a new one is checked.
         if !recover && let Some(reason) = self.disk_space_shortfall(cfg.disk_gib) {
             return Err(reason);
         }
-        let (firmware, qemu) = new_disk(cfg, engine)?;
         debug_assert!(qemu || !cfg!(target_os = "linux"), "Linux has no other engine");
         cfg.firmware = firmware;
         cfg.architecture = cfg.architecture.resolved();
