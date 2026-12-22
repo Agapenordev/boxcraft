@@ -1,5 +1,5 @@
 use super::*;
-use crate::drives::{Request, snapshots_supported};
+use crate::drives::{Request, clone_supported, shares_supported, snapshots_supported};
 use boxcraft_engine::{boot_desktop, live_compatibility, utc_label};
 use craft_behavior::Proposal;
 use craft_ui::contract::{ShowContainer as _, TooltipSpec};
@@ -208,6 +208,10 @@ struct ToolbarState {
     start: bool,
     manage: bool,
     snapshots: bool,
+    /// The engine of this machine's disk copies it into a clone.
+    clone: bool,
+    /// Shared folders are offered for this machine, or it has some saved that can be removed.
+    shares: bool,
     /// This machine's guest runs outside this window and takes power requests from here.
     connect: bool,
     /// That guest has a console this window can open.
@@ -246,6 +250,8 @@ impl ToolbarState {
             start,
             manage,
             snapshots,
+            clone,
+            shares,
             connect,
             reconnect,
             paused,
@@ -287,12 +293,12 @@ impl ToolbarState {
             ("boxcraft.media", "Choose ISO…", Media, idle),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
             ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
-            ("boxcraft.shares", "Shared folders…", Shares, idle && SHARES_HOST),
+            ("boxcraft.shares", "Shared folders…", Shares, idle && shares),
             // Works on a running guest too. Other hosts have no remote display, so they do not list it.
             ("boxcraft.remote-display", "Remote display…", RemoteDisplay, available && disk && PERSISTENT_HOST),
             ("boxcraft.raw-config", "Configuration…", RawConfig, idle),
             ("boxcraft.snapshots", "Snapshots…", Snapshots, (manage || connect) && snapshots),
-            ("boxcraft.clone", "Clone…", Clone, manage && disk && DISK_COPY_HOST),
+            ("boxcraft.clone", "Clone…", Clone, manage && disk && clone),
             // Any powered-off machine with a disk. The engine says which disks and firmware it exports.
             ("boxcraft.export", "Export…", Export, idle && disk),
             ("boxcraft.encryption", "Disk encryption…", Encryption, manage && PERSISTENT_HOST),
@@ -334,6 +340,9 @@ impl ToolbarState {
             Start if !media && !disk => "Choose an ISO first.",
             Eject if !media => "No ISO is chosen.",
             StartDisk | Clone | Export if !disk => "Create the machine's disk first.",
+            // A Mac has two engines, and only the machine's own says what its disk can do.
+            Clone if APPLE_MANAGED_HOST && !self.clone => "A disk of Apple Virtualization cannot be cloned.",
+            Shares if APPLE_MANAGED_HOST && !self.shares => "A QEMU disk has no shared folders on a Mac yet.",
             _ => return None,
         })
     }
@@ -472,6 +481,7 @@ impl Desktop {
                 {
                     let mut editor = Editor::new(Some(id), m.config.clone());
                     editor.fixed_disk = m.disk.is_some();
+                    editor.qemu_disk = self.manager.disk_engine(id) == Some(boxcraft_engine::DiskEngine::Qemu);
                     editor.disk_usage = self.manager.disk_usage(id).ok();
                     editor.iso = self.media.get(&id).cloned();
                     editor.floppy =
@@ -585,9 +595,14 @@ impl Desktop {
                 match cmd {
                     Command::Install => self.review(id),
                     Command::Snapshots => self.begin(id, Request::List),
-                    Command::StartDisk => {
-                        self.begin(id, Request::Start { installer: None, devices: self.selected_devices.clone() })
-                    }
+                    Command::StartDisk => self.begin(
+                        id,
+                        Request::Start {
+                            installer: None,
+                            devices: self.selected_devices.clone(),
+                            engine: Default::default(),
+                        },
+                    ),
                     Command::Connect => self.begin(id, Request::Connect),
                     Command::Eject => {
                         self.message = "ISO selection cleared.".into();
@@ -656,9 +671,11 @@ impl Desktop {
         // Only a host whose window holds one guest at a time makes the others wait for it.
         let held = reach.held();
         let start = idle && !held && matches!(self.host.status, Status::Available { .. } | Status::NativeReady);
-        // An emulated machine has no disk engine on this host yet.
-        let emulated = machine.is_some_and(|m| boxcraft_engine::emulates(&m.config));
-        let manage = idle && !held && MANAGED_DISK_HOST && !emulated;
+        // An x86 machine on a Mac has QEMU's emulation or nothing: without QEMU no engine takes its disk.
+        let engine = selection.and_then(|id| self.manager.disk_engine(id));
+        let no_engine =
+            machine.is_some_and(|m| boxcraft_engine::emulates(&m.config)) && boxcraft_engine::find_qemu().is_err();
+        let manage = idle && !held && MANAGED_DISK_HOST && !no_engine;
         // A guest that runs outside this window takes power requests. Only a QEMU session has a console to open.
         let connect = selected && reach.controls();
         let reconnect = selected && reach.reconnect();
@@ -676,7 +693,9 @@ impl Desktop {
             paused: connect && selection.is_some_and(|id| self.paused(id)),
             running: selected && guest.is_some_and(|r| r.session.console().is_some()),
             suspended: idle && selection.is_some_and(|id| self.suspended.contains(&id)),
-            snapshots: DISK_COPY_HOST && machine.is_some_and(snapshots_supported),
+            snapshots: machine.is_some_and(|m| snapshots_supported(m, engine)),
+            clone: clone_supported(engine),
+            shares: shares_supported(engine) || (SHARES_HOST && machine.is_some_and(|m| !m.shares.is_empty())),
         }
     }
 
@@ -979,7 +998,9 @@ impl Desktop {
         let data_disks: Vec<_> = m.data_disks.iter().map(|d| format!("{} GiB", d.gib)).collect();
         let cfg = m.config.clone();
         let attached = m.disk.is_some();
-        let snapshots = snapshots_supported(m);
+        let engine = self.manager.disk_engine(id);
+        let snapshots = snapshots_supported(m, engine);
+        let shared = !m.shares.is_empty();
         let background = self.background.contains(&id);
         let reconnect = background && BACKGROUND_HOST && self.outside.reconnectable.contains(&id);
         // Only a QEMU session reports its activity.
@@ -1021,7 +1042,9 @@ impl Desktop {
         let fw = firmware.as_ref().map_or(cfg.firmware.label(), |f| f.label());
         if self.confirm_remove {
             use boxcraft_engine::DiskRemoval;
-            let can_trash = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            // Only a QEMU disk moves to BoxCraft's Trash. The definition of any other can still be removed.
+            let can_trash = (PERSISTENT_HOST || APPLE_MANAGED_HOST)
+                && engine == Some(boxcraft_engine::DiskEngine::Qemu)
                 && attached
                 && !background
                 && running.is_none()
@@ -1162,9 +1185,10 @@ impl Desktop {
         let live = running.is_some() || background;
         let console = running.is_some_and(|r| r.session.console().is_some());
         let persistent = running.is_some_and(|r| r.session.persistent());
-        let emulated = boxcraft_engine::emulates(&cfg);
+        // An x86 machine on a Mac has a disk only through QEMU's emulation: without QEMU no engine takes it.
+        let no_engine = boxcraft_engine::emulates(&cfg) && boxcraft_engine::find_qemu().is_err();
         // What makes or copies a disk, where this host has a disk engine for the machine and it is free.
-        let disk_actions = !live && MANAGED_DISK_HOST && (BACKGROUND_HOST || self.session.is_none()) && !emulated;
+        let disk_actions = !live && MANAGED_DISK_HOST && (BACKGROUND_HOST || self.session.is_none()) && !no_engine;
         let pending = disk_actions
             && PERSISTENT_HOST
             && !attached
@@ -1272,7 +1296,7 @@ impl Desktop {
                         choice = Some(Choice::Run(Command::Snapshots));
                     }
                     // A clone copies one disk, so a machine with data disks has no Clone button.
-                    if DISK_COPY_HOST
+                    if clone_supported(engine)
                         && attached
                         && data_disks.is_empty()
                         && offer(ui, "Clone…", "cube", Variant::SECONDARY, state.manage, off)
@@ -1436,10 +1460,14 @@ impl Desktop {
                 let mut system = vec![("Memory", memory.as_str()), ("Processors", &cpus), ("Firmware", fw)];
                 if boxcraft_engine::emulates(&cfg) {
                     system.push(("Engine", "Software emulation (slow)"));
-                } else if !attached && boxcraft_engine::hypervisor_qemu(&cfg) {
+                } else if cfg!(target_os = "macos")
+                    && (engine == Some(boxcraft_engine::DiskEngine::Qemu)
+                        || (!attached && boxcraft_engine::hypervisor_qemu(&cfg)))
+                {
+                    // A live ISO, and a disk QEMU made. With no disk yet the review page picks the disk's engine.
                     system.push(("Engine", "QEMU, Apple hypervisor"));
                 } else if !cfg!(target_os = "linux")
-                    && let Some(engine) = self.manager.disk_engine(id)
+                    && let Some(engine) = engine
                 {
                     // Linux has one engine. Elsewhere a disk stays with the engine that made it.
                     system.push(("Engine", engine.label()));
@@ -1510,7 +1538,8 @@ impl Desktop {
                 if let Some(remote) = &remote {
                     group(ui, "Remote display", "monitor", &[("VNC", remote)]);
                 }
-                if SHARES_HOST && !boxcraft_engine::emulates(&cfg) {
+                // A machine with folders saved where its engine has none still shows them, to remove them.
+                if (shares_supported(engine) || (SHARES_HOST && shared)) && !boxcraft_engine::emulates(&cfg) {
                     edit_shares.set(shares_section(ui, &m.shares, shares_on));
                 }
                 // The engine names QEMU's packages or Hyper-V's daemons for this host. Apple guests have neither.
@@ -1614,8 +1643,26 @@ impl Desktop {
                 caption(ui, "Live boot has no writable disk or network. Changes are discarded.");
             }
         }
-        if disk_actions && PERSISTENT_HOST && attached && !snapshots {
+        if disk_actions && attached && !snapshots && engine == Some(boxcraft_engine::DiskEngine::Qemu) {
             caption(ui, "Disk snapshots currently require BIOS firmware.");
+            // What the other engine of a Mac would have given, said once where its buttons are missing.
+            if APPLE_MANAGED_HOST && attached && !live {
+                match engine {
+                    Some(boxcraft_engine::DiskEngine::Apple) => caption(
+                        ui,
+                        "This disk belongs to Apple Virtualization: no snapshots, clone, resize, export, suspend or Trash. A disk never changes its engine.",
+                    ),
+                    Some(boxcraft_engine::DiskEngine::Qemu) if shared || !cfg.clipboard.is_off() => caption(
+                        ui,
+                        "This disk belongs to QEMU, which has no shared folders or shared clipboard on a Mac yet. This machine has one of them saved and will not start until it is turned off in Shared folders or Settings.",
+                    ),
+                    Some(boxcraft_engine::DiskEngine::Qemu) => caption(
+                        ui,
+                        "This disk belongs to QEMU: no shared folders or shared clipboard on a Mac yet. A disk never changes its engine.",
+                    ),
+                    _ => {}
+                }
+            }
         }
     }
 }
@@ -1986,4 +2033,19 @@ fn double_click_runs_the_primary_action_and_disabled_commands_say_why() {
     distinct.sort();
     distinct.dedup();
     assert_eq!(distinct.len(), reasons.len(), "each missing thing has its own sentence: {reasons:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn clone_and_shared_folders_follow_the_selected_machines_engine() {
+    let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
+    let apple =
+        ToolbarState { available: true, idle: true, manage: true, disk: true, shares: true, ..Default::default() };
+    let qemu = ToolbarState { clone: true, shares: false, ..apple };
+    assert!(commands(qemu).contains(&Command::Clone) && !commands(apple).contains(&Command::Clone));
+    assert!(commands(apple).contains(&Command::Shares) && !commands(qemu).contains(&Command::Shares));
+    // Where a host has both engines, the control that is off says which engine it needs.
+    assert_eq!(apple.unavailable(Command::Clone).is_some(), APPLE_MANAGED_HOST);
+    assert_eq!(qemu.unavailable(Command::Shares).is_some(), APPLE_MANAGED_HOST);
+    assert_eq!(qemu.unavailable(Command::Clone), None);
 }
