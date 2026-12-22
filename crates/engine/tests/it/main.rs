@@ -171,8 +171,9 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
     let path = dir.path().join("tiny11-x86.iso");
     fs::write(&path, []).unwrap();
     let plan = plan_install(&path).unwrap();
-    assert_eq!(plan.config.firmware, Firmware::Uefi);
+    // 32-bit media is told it needs a 64-bit installer, and its plan can still be saved as proposed.
     assert!(plan.guidance.contains("requires a 64-bit installer"));
+    plan.config.check_firmware().unwrap();
 }
 
 #[test]
@@ -238,6 +239,11 @@ fn arm64_with_bios_is_refused_when_made_or_edited_yet_a_saved_one_still_opens() 
     let native = manager.create(with("Native", Architecture::Native, Firmware::Bios));
     assert_eq!(native.is_err(), Architecture::Native.resolved() == Architecture::Aarch64);
     manager.create(with("PC", Architecture::X86_64, Firmware::Bios)).unwrap();
+    // 32-bit x86 has no UEFI disk profile, so it is refused the same way and its machine never lacks a disk.
+    let refused = manager.create(with("Old PC", Architecture::X86, Firmware::Uefi)).unwrap_err().to_string();
+    assert!(refused.contains("32-bit") && refused.contains("BIOS"), "{refused}");
+    let old = manager.create(with("Old PC", Architecture::X86, Firmware::Auto)).unwrap();
+    assert!(manager.update(old, with("Old PC", Architecture::X86, Firmware::Uefi)).is_err());
     let id = manager.create(with("Arm", Architecture::Aarch64, Firmware::Auto)).unwrap();
     assert!(manager.update(id, with("Arm", Architecture::Aarch64, Firmware::Bios)).is_err());
     let json = serde_json::to_string(manager.get(id).unwrap()).unwrap().replace("\"auto\"", "\"bios\"");

@@ -113,8 +113,9 @@ pub fn plan_install(path: &Path) -> Result<SetupPlan, Error> {
     let firmware = match (guest, architecture) {
         _ if !secure_boot.is_off() => Firmware::Uefi,
         _ if guided_windows => Firmware::Bios,
-        ("Windows 11", _) | (_, Some("aarch64")) => Firmware::Uefi,
+        // No disk profile starts 32-bit x86 with UEFI, not even for 32-bit Windows 11 media.
         (_, Some("x86")) => Firmware::Bios,
+        ("Windows 11", _) | (_, Some("aarch64")) => Firmware::Uefi,
         _ => Firmware::Auto,
     };
     // On an Apple silicon Mac guided setup installs Windows 11 on Arm through QEMU. Where QEMU can run that
