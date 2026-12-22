@@ -354,8 +354,30 @@ mod platform {
     pub fn import_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: super::RawAppliance) -> Result<(), Error> {
         unsupported()
     }
-    pub fn directory(_: &Path, _: MachineId) -> Result<PathBuf, Error> {
-        unsupported()
+    pub fn directory(path: &Path, id: MachineId) -> Result<PathBuf, Error> {
+        let mut root = std::path::absolute(path)?.into_os_string();
+        root.push(".machines");
+        let dir = PathBuf::from(root).join(id.to_string());
+        for part in [dir.parent().expect("parent"), &dir] {
+            match std::fs::symlink_metadata(part) {
+                #[cfg(unix)]
+                Ok(md)
+                    if md.is_dir()
+                        && std::os::unix::fs::MetadataExt::uid(&md) == rustix::process::geteuid().as_raw()
+                        && std::os::unix::fs::MetadataExt::mode(&md) & 0o077 == 0 => {}
+                #[cfg(not(unix))]
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => {
+                    return Err(Error::Disk(format!(
+                        "Expected a private directory owned by you at {}",
+                        part.display()
+                    )));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(dir)
     }
     pub fn engine(_: &Path, _: MachineId) -> Result<Option<super::Engine>, Error> {
         Ok(None)
