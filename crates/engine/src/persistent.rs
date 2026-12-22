@@ -1148,16 +1148,43 @@ impl Manager {
         devices: &Passthrough,
         embedded: bool,
     ) -> Result<LiveSession, String> {
+        self.apple_start_as(id, iso, devices, embedded, None)
+    }
+
+    /// A start of an Apple disk. A disk with macOS on it boots macOS, the first time after its install
+    /// with unattended setup when `setup` names an account.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn apple_start_as(
+        &self,
+        id: MachineId,
+        iso: Option<&Path>,
+        devices: &Passthrough,
+        embedded: bool,
+        setup: Option<&boxcraft_host::MacAccount<'_>>,
+    ) -> Result<LiveSession, String> {
+        use boxcraft_host::AppleGuest;
         if !devices.is_empty() {
             return Err("Device passthrough is unavailable for Apple VM disks".into());
         }
         let lease = self.lease(id)?;
         let (efi, lock) = lease.apple_boot_files().map_err(|e| e.to_string())?;
+        let macos = lease.apple_macos().map_err(|e| e.to_string())?;
         let machine = self.get(id).map_err(|e| e.to_string())?;
         if machine.config.tpm {
             boxcraft_host::tpm_available()?;
         }
-        boxcraft_host::boot_apple_disk(&machine.config, &machine.shares, iso, &efi, lock, embedded)
+        let guest = match setup {
+            Some(account) if macos => AppleGuest::Setup(account),
+            None if macos => AppleGuest::Mac,
+            _ if crate::is_macos(&machine.config) => {
+                return Err(format!(
+                    "macOS is not installed on this machine yet. Install it first: boxcraft-cli install-macos {id} --download, or Install OS in the desktop."
+                ));
+            }
+            Some(_) => return Err("Unattended setup is for macOS guests only.".into()),
+            None => AppleGuest::Generic,
+        };
+        boxcraft_host::boot_apple_disk(&machine.config, &machine.shares, iso, &efi, lock, embedded, &guest)
             .inspect(|_| self.note_start(id))
     }
 }

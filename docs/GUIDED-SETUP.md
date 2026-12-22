@@ -249,6 +249,10 @@ The test creates a private library, a disposable disk and a random guest-only pa
 
 Blank definitions and unknown media start with **1 vCPU, 2 GiB RAM and 30 GiB disk**, matching the [GNOME Boxes 50.2 fallback](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/os-database.vala#L22-L41). The [Boxes assistant](https://github.com/GNOME/gnome-boxes/blob/47570fdb97e59a9ee65bcfbdeacb3df4c3cb4a38/src/assistant/assistant.vala#L98-L118) prefers recommendations from OS metadata. BoxCraft uses its own editable profiles for known media. Ubuntu Server defaults to two CPUs, 4 GiB of RAM and a 30 GiB disk. Smaller disks are allowed, including the 8 GiB Alpine profile. The starting size is a proposed logical capacity. Existing definitions keep their values.
 
+### macOS on an Apple silicon Mac
+
+macOS is installed from Apple's restore image, not from a recipe: see [macOS guests](HOSTS.md#macos-guests-on-a-mac-with-apple-silicon). On macOS 27 and later, in the guest and on the Mac, its first boot can be set up unattended with an account (name, full name, password, optional automatic login and Remote Login) through Apple's framework, from `boxcraft-cli install-macos --user` or **Unattended setup** on the desktop's macOS install page. Setup Assistant would show Apple's licence, so unattended setup starts only with `--accept-license` or the page's licence box ticked by you. Without it, you answer Setup Assistant in the console. Unattended setup has not been run on real hardware yet.
+
 ## Add a recipe
 
 A recipe is one file in `crates/io/src/guided/` plus its name in one list. The shared code in `crates/io/src/guided.rs` verifies the image, extracts the kernel and initrd, hashes the password, owns the private directories and removes them. The engine, CLI and desktop pick the recipe from the image and need no change.
