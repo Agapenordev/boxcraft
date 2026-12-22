@@ -159,7 +159,7 @@ Restoring such a snapshot into the running guest replaces its disk, memory and d
 
 ### Automatic snapshots
 
-On Linux x86-64 a BIOS disk guest can take a snapshot by itself before each start from disk. It is off by default. Turn it on per machine with the number of automatic snapshots to keep, from 1 to 32, on the desktop Snapshots page or from the CLI:
+On Linux x86-64, and on an Apple silicon Mac for a disk QEMU runs, a BIOS disk guest can take a snapshot by itself before each start from disk. It is off by default. Turn it on per machine with the number of automatic snapshots to keep, from 1 to 32, on the desktop Snapshots page or from the CLI:
 
 ```sh
 "$cli" auto-snapshot "$id" --keep 3
