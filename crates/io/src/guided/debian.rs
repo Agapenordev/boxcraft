@@ -1,5 +1,5 @@
 //! Debian 13.8 netinst: a preseed file appended to the text installer's initrd.
-use super::{Recipe, Stage, Staged, initrd_with};
+use super::{Agent, Recipe, Stage, Staged, agent, initrd_with};
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe = Recipe {
@@ -14,14 +14,22 @@ pub static RECIPE: Recipe = Recipe {
     initrd: "/install.amd/initrd.gz",
     append: "priority=critical console=tty0 ---",
     online: None,
+    agent: Agent::FirstBoot("deb.debian.org"),
     stage,
 };
 
 // The netinst disc carries the base system only. No mirror, no tasks and no
 // upgrade keep the install offline; the late command adds the archive and DHCP
-// on the first Ethernet adapter for later NAT boots. Keep backslash escapes out
-// of answers: the installer expands them.
+// on the first Ethernet adapter for later NAT boots, and the job that installs the
+// guest agent from that archive at the first boot online. Keep backslash escapes
+// out of answers: the installer expands them.
+// util-linux-extra holds hwclock, which the agent runs when it sets the clock.
 fn preseed(user: &str, hostname: &str, hash: &str) -> String {
+    let apt = "apt-get -o DPkg::Lock::Timeout=300";
+    let job = agent::systemd(
+        "/target",
+        &format!("{apt} update && DEBIAN_FRONTEND=noninteractive {apt} install -y qemu-guest-agent util-linux-extra"),
+    );
     format!(
         "d-i debian-installer/locale string en_US.UTF-8
 d-i keyboard-configuration/xkb-keymap select us
@@ -62,8 +70,10 @@ d-i preseed/late_command string \\
   {{ echo 'deb http://deb.debian.org/debian trixie main'; \\
   echo 'deb http://deb.debian.org/debian trixie-updates main'; \\
   echo 'deb http://security.debian.org/debian-security trixie-security main'; }} >/target/etc/apt/sources.list; \\
+  {job}; \\
   echo {marker} >/dev/ttyS0
 ",
+        job = job.join("; \\\n  "),
         marker = super::MARKER
     )
 }
@@ -101,4 +111,8 @@ fn preseed_installs_offline_onto_the_whole_disk_and_reports_completion() {
     let (answers, late) = text.split_once("d-i preseed/late_command string").unwrap();
     assert!(answers.lines().all(|line| line.split(' ').count() >= 3));
     assert!(late.trim_end().lines().rev().skip(1).all(|line| line.ends_with('\\')));
+    // The job that installs the guest agent at first boot lands in the new system, before completion.
+    let job = late.find("apt-get -o DPkg::Lock::Timeout=300 update").unwrap();
+    assert!(job < late.find("BOXCRAFT_INSTALLED").unwrap() && late.contains("install -y qemu-guest-agent"));
+    assert!(late.contains("/target/etc/systemd/system/multi-user.target.wants/boxcraft-guest-agent.service"));
 }

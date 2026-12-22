@@ -453,6 +453,8 @@ impl Review {
                     .label(format!("Download packages from {server} during setup"))
                     .show(ui);
             }
+            section(ui, "Guest agent");
+            Text::new(recipe.agent_notice()).show(ui);
         } else if let Some(answers) = self.windows.as_mut().filter(|_| self.mode == Mode::Guided) {
             caption(
                 ui,

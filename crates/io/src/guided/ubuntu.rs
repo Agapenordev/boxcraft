@@ -1,6 +1,6 @@
 //! Ubuntu Server and Desktop: Subiquity autoinstall from a separate NoCloud seed disc.
 //! Each further image is its own file with one `server(...)` or `desktop(...)` call, so the pin stays per image.
-use super::{Recipe, Stage, Staged, seed_iso};
+use super::{Agent, Recipe, Stage, Staged, agent, seed_iso};
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe =
@@ -19,6 +19,7 @@ pub(super) const fn server(release: &'static str, image: &'static str, sha256: &
         initrd: "/casper/initrd",
         append: "autoinstall console=tty0 ---",
         online: None,
+        agent: Agent::FirstBoot("archive.ubuntu.com"),
         stage,
     }
 }
@@ -58,6 +59,18 @@ const NETPLAN: &str = "    - |
       UNIT
 ";
 
+// Neither disc carries the guest agent, so both leave the job that installs it from the
+// Ubuntu archive at the first boot online. The desktop already has spice-vdagent.
+// util-linux-extra holds hwclock, which the agent runs when it sets the clock.
+fn guest_agent() -> String {
+    let apt = "apt-get -o DPkg::Lock::Timeout=300";
+    let job = agent::systemd(
+        "/target",
+        &format!("{apt} update && DEBIAN_FRONTEND=noninteractive {apt} install -y qemu-guest-agent util-linux-extra"),
+    );
+    job.iter().fold("    - |\n      set -eu\n".to_owned(), |text, command| format!("{text}      {command}\n"))
+}
+
 fn answers(user: &str, hostname: &str, hash: &str, server: bool) -> String {
     format!(
         "#cloud-config
@@ -80,9 +93,10 @@ autoinstall:
     runcmd:
       - [rm, -f, /var/log/installer/autoinstall-user-data, /var/lib/cloud/instance/user-data.txt, /var/lib/cloud/instance/user-data.txt.i]
   late-commands:
-{late}    - echo {marker} >/dev/ttyS0
+{late}{agent}    - echo {marker} >/dev/ttyS0
 ",
         late = if server { NETPLAN } else { "" },
+        agent = guest_agent(),
         marker = super::MARKER
     )
 }
@@ -124,5 +138,22 @@ fn desktop_answers_are_the_server_answers_without_the_netplan_file() {
     assert_eq!(desktop, server.replace(NETPLAN, ""));
     assert!(!desktop.contains("netplan") && desktop.contains("password: '$6$salt$hash'"));
     assert!(desktop.contains("name: direct") && desktop.contains("fallback: offline-install"));
-    assert!(desktop.ends_with("  late-commands:\n    - echo BOXCRAFT_INSTALLED >/dev/ttyS0\n"));
+    assert!(
+        desktop.ends_with(&format!("  late-commands:\n{}    - echo BOXCRAFT_INSTALLED >/dev/ttyS0\n", guest_agent()))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn both_leave_the_guest_agent_job_in_the_new_system_before_reporting_completion() {
+    for server in [true, false] {
+        let config = answers("tester", "boxcraft-test", "$6$salt$hash", server);
+        let (_, late) = config.split_once("  late-commands:\n").unwrap();
+        let job = late.find("install -y qemu-guest-agent").unwrap();
+        assert!(job < late.find("BOXCRAFT_INSTALLED").unwrap());
+        assert!(late.contains("/target/etc/systemd/system/multi-user.target.wants/boxcraft-guest-agent.service"));
+        // Every line of the job sits inside its YAML block, indented under the list item.
+        let block = late.split("    - |\n").last().unwrap().split_once("    - echo").unwrap().0;
+        assert!(block.lines().all(|line| line.starts_with("      ")), "{block}");
+    }
 }

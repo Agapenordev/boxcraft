@@ -57,7 +57,7 @@ The same steps install **Ubuntu Desktop 24.04.5.1 LTS**, **26.04.1 LTS** or **26
 
 The same steps install **Debian 13.8 netinst** for amd64 from **Download ISO**. It needs x86-64, BIOS, one CPU, 1024 MiB RAM and a new disk of at least 8 GiB. **Install Debian** boots the text installer with a [preseed file](https://www.debian.org/releases/trixie/amd64/apbs02.en.html) appended to its initrd, so no second disc is attached.
 
-The netinst disc carries only the base system and the install runs with no network. The result is a console system with the account you entered in the sudo group, a locked root account, GRUB on the whole disk, the US keyboard, an English locale and UTC. No desktop, SSH server or standard task is installed. The recipe writes the Debian archive and security sources into the guest and enables DHCP on its first Ethernet adapter, so a later NAT boot can run `sudo apt update` and install more.
+The netinst disc carries only the base system and the install runs with no network. The result is a console system with the account you entered in the sudo group, a locked root account, GRUB on the whole disk, the US keyboard, an English locale and UTC. No desktop, SSH server or standard task is installed. The recipe writes the Debian archive and security sources into the guest and enables DHCP on its first Ethernet adapter, so a later NAT boot can run `sudo apt update` and install more. The first boot with a network installs the [guest agent](#the-qemu-guest-agent) from that archive.
 
 ```bash
 "$cli" create "Debian lab" --iso /path/to/debian-13.8.0-amd64-netinst.iso --firmware bios
@@ -68,7 +68,7 @@ printf '%s\n' "$guest_password" | "$cli" install "$id" /path/to/debian-13.8.0-am
 
 The same steps install **Alpine Linux 3.25.1 Extended** for x86-64 from **Download ISO**. It needs x86-64, BIOS, one CPU, 1024 MiB RAM and a new disk of at least 2 GiB. **Install Alpine Linux** boots the disc's kernel with a second disc labelled `cidata`. Alpine's [tiny-cloud](https://gitlab.alpinelinux.org/alpine/cloud/tiny-cloud) finds it, creates the account from an `#alpine-config` document and runs [`setup-disk`](https://wiki.alpinelinux.org/wiki/Alpine_setup_scripts#setup-disk) in `sys` mode on `/dev/sda`.
 
-The install runs with no network and takes about a minute. The result is a console system with the account you entered in the wheel group, `doas` that asks for its password, a locked root account, a swap partition, the US keyboard and UTC. The SSH server is switched off and tiny-cloud stays installed with its services disabled. The first Ethernet adapter uses DHCP, so a later NAT boot is online. The disc is the only package source during setup and is commented out afterwards; run `doas setup-apkrepos -c -1` once on NAT to add the Alpine main and community mirrors.
+The install runs with no network and takes about a minute. The result is a console system with the account you entered in the wheel group, `doas` that asks for its password, a locked root account, a swap partition, the US keyboard and UTC. The SSH server is switched off and tiny-cloud stays installed with its services disabled. The first Ethernet adapter uses DHCP, so a later NAT boot is online. The disc is the only package source during setup and is commented out afterwards. At the first boot with a network, the [guest agent job](#the-qemu-guest-agent) adds the Alpine main and community repositories of `dl-cdn.alpinelinux.org` and installs `qemu-guest-agent` from them.
 
 ![The console of an Alpine Linux guest during a guided install on Linux, with Guided install and Offline in the status line](guided-install.png)
 
@@ -96,7 +96,7 @@ printf '%s\n' "$guest_password" | "$cli" install "$id" /path/to/Leap-16.1-offlin
 
 The same steps install **Fedora Server 45** (the DVD image), **Rocky Linux 10.3 Minimal** or **AlmaLinux 10.3 Minimal (x86-64-v3)** for amd64 from **Download ISO**. Each needs x86-64, BIOS, one CPU, 2048 MiB RAM and a new disk of at least 8 GiB. Rocky Linux 10 and AlmaLinux 10 also need a host CPU with x86-64-v3. The install button boots Anaconda in text mode with a [kickstart file](https://pykickstart.readthedocs.io/en/latest/kickstart-docs.html) appended to its initrd, so no second disc is attached.
 
-These discs carry their own packages and the install runs with no network. Fedora gets the Fedora Server environment, including the Cockpit web console. Rocky Linux and AlmaLinux get the minimal environment. The account you entered is in the wheel group for sudo, root is locked, automatic partitioning takes the whole disk, and the keyboard is US, the locale English and the clock UTC. NetworkManager asks for DHCP once the machine has a NAT adapter, and the distribution's own repositories are already configured.
+These discs carry their own packages and the install runs with no network. Fedora gets the Fedora Server environment, including the Cockpit web console, and the [guest agent](#the-qemu-guest-agent) from the DVD. Rocky Linux and AlmaLinux get the minimal environment, and the guest agent at the first boot with a network. The account you entered is in the wheel group for sudo, root is locked, automatic partitioning takes the whole disk, and the keyboard is US, the locale English and the clock UTC. NetworkManager asks for DHCP once the machine has a NAT adapter, and the distribution's own repositories are already configured.
 
 The Fedora Workstation Live, Fedora Silverblue and Rocky Linux and AlmaLinux Boot images have no recipe. The Boot images carry no packages and must download them, which an offline install cannot do. The Workstation Live and Silverblue installers were not tested with a kickstart file. Choose manual install for them.
 
@@ -132,6 +132,44 @@ printf '%s\n' "$guest_password" | "$cli" install "$id" /path/to/FreeBSD-15.2-REL
 ```
 
 For each of the FreeBSD 15.2 and 15.1 recipes on Linux KVM, at its minimum hardware, we verified the unattended install to the completion marker and guest exit in under two minutes, no staging directory left in `/var/tmp` or `/dev/shm`, a disk-only boot to a login prompt, sign-in as the new account, `su` to root, a file kept across a cold restart, and after switching to NAT a DHCP lease and an HTTPS fetch. Interrupted installs and the desktop review were not exercised.
+
+### The QEMU guest agent
+
+Every Linux and FreeBSD recipe gives the installed guest `qemu-guest-agent`, which `guest-info`, `sync-time`, `send-file`, `fetch-file`, `guest-exec` and a clean shutdown need. The review shows a **Guest agent** paragraph that says where the package comes from, `install` prints the same text before it starts, and its result has it as `guest_agent`.
+
+| Recipe | Where the agent comes from |
+| --- | --- |
+| Fedora Server 45 | The DVD. The kickstart adds the `qemu-guest-agent` package to the Fedora Server environment. |
+| openSUSE Leap 16.1 and 16.0 | The offline disc. The Agama profile adds the package to the default selection. |
+| Arch Linux | `geo.mirror.pkgbuild.com`, with the other packages during the online install. |
+| Debian 13.8 | `deb.debian.org`, at the first boot with a network. |
+| Ubuntu Server and Ubuntu Desktop | `archive.ubuntu.com`, at the first boot with a network. |
+| Rocky Linux and AlmaLinux 10.3 minimal | The distribution's mirrors, at the first boot with a network. |
+| Alpine Linux 3.25.1 Extended | `dl-cdn.alpinelinux.org`, at the first boot with a network. |
+| FreeBSD 15.2 and 15.1 | `pkg.FreeBSD.org`, at the first boot with a network. |
+
+The discs of the second group do not carry the package, which was checked by listing each pinned image. Their recipes leave a one-shot job in the new system instead, so the install itself stays offline:
+
+- On the systemd distributions, `boxcraft-guest-agent.service` runs `/usr/local/sbin/boxcraft-guest-agent` after `network-online.target`. It waits up to a minute for a default route. Without one it exits and stays enabled, so a guest kept offline boots normally and tries again next time. With one it installs the package with `apt-get` or `dnf`, on Debian and Ubuntu with `util-linux-extra`, whose `hwclock` the agent needs to set the clock, restarts the agent, then disables and deletes itself. A failed download leaves the unit failed and still enabled, and the next boot tries again. The agent's own udev rule starts it at every later boot.
+- On Alpine, an OpenRC service of the same name does the same after `net`. When `/etc/apk/repositories` has no network repository it first adds the 3.25 `main` and `community` repositories of `dl-cdn.alpinelinux.org`. It also loads `virtio_console` and adds it to `/etc/modules`, then adds `qemu-guest-agent` to the default runlevel.
+- On FreeBSD, the rc.d script `boxcraft-guest-agent` runs after `NETWORKING`, installs the package with `pkg`, sets `qemu_guest_agent_enable` and loads `virtio_console`, which `/boot/loader.conf` also loads at every boot. The boot waits for the download, which `pkg` starts by fetching the whole package catalogue.
+
+The package is whatever that archive has on the day, checked by the guest's package manager against the distribution's keys, not by BoxCraft. A machine whose guest agent channel is turned off still gets the package, and the agent starts once the channel is back. Ubuntu Desktop is the only recipe with a desktop, and its disc already installs `spice-vdagent`; no recipe adds it.
+
+Rocky Linux and AlmaLinux configure their agent to answer only some requests, in `FILTER_RPC_ARGS` in `/etc/sysconfig/qemu-ga`. Guest information, the clock and shutdown work; file copies and guest commands are refused by the guest. The recipes keep that default. `boxcraft-cli guest-tools UUID` gives the two commands that lift it.
+
+**Observed on 2026-12-22.** Guided setup runs these recipes only on Linux x86-64, and this was checked on an Apple silicon Mac with Homebrew QEMU 11.2.0. So the answer files were made by the recipes' own staging code from the pinned images, whose SHA-256 matched, and each install ran under QEMU's emulator with the device layout guided setup uses: a q35 machine, the disk and the discs on its SATA ports, no network adapter and the completion line on the serial port. Each new disk belonged to a QEMU machine in a scratch library, labelled with the guest OS and set to NAT with the e1000 card, and `boxcraft-cli start` booted it from disk with nothing typed in the guest.
+
+| Recipe | Install | First boot from disk on NAT |
+| --- | --- | --- |
+| Alpine Linux 3.25.1 Extended | Completion line, 145 s | `guest-info` answered with 10.0.2.15 within about 100 s. The job had added the two repositories and `virtio_console` and deleted itself, `qemu-guest-agent` was in the default runlevel, and `sync-time`, `send-file` and `guest-exec` worked. It answered again after a shutdown and a second start. |
+| Debian 13.8 netinst | Completion line, 12 minutes | First booted Disconnected: the job was enabled, inactive and the system state `running`, not degraded. Then on NAT `guest-info` answered with 10.0.2.15, the job had disabled and deleted itself, and `send-file` and `fetch-file` worked. `sync-time` failed for want of `hwclock`; after `util-linux-extra` was installed it worked, so the job now installs that package too. A second install with the final job booted straight to NAT: `guest-info` answered within about 2 minutes, `sync-time` worked and the job was gone. |
+| Ubuntu Server 24.04.5 | Completion line, 17 minutes | `guest-info` answered with 10.0.2.15 within about 4 minutes. The apt sources named `archive.ubuntu.com`, the job had deleted itself and the system state was `running`. `sync-time` was refused until `util-linux-extra` was installed and the agent restarted, which the job now does. A second install with the final job, 14 minutes, answered `guest-info` and `sync-time` within about 4 minutes of the first boot, with the job gone and the system state `running`. |
+| Fedora Server 45 DVD | Completion line, 31 minutes | `guest-info` answered at once and listed 10.0.2.15 once DHCP had finished. `sync-time`, `send-file`, `fetch-file` and `guest-exec` worked; SELinux kept a guest command from querying systemd. |
+| FreeBSD 15.2 disc1 | Completion line, 109 s | The first boot waited about 12 minutes for `pkg` to fetch and unpack the package catalogue under emulation, then installed and started the agent. `guest-info` answered with 10.0.2.15, the rc.d script and its `rc.conf` entry were gone, `virtio_console` was loaded and in `/boot/loader.conf`, and `send-file` and `guest-exec` worked. It answered again after a shutdown and a second start. `sync-time` fails: the agent sets the hardware clock with `/sbin/hwclock`, which FreeBSD does not have. |
+| AlmaLinux 10.3 minimal | Completion line, 28 minutes | `guest-info` answered with 10.0.2.15, `sync-time` worked, the job had deleted itself, its files had SELinux labels and the system state was `running`. `send-file` was refused by the agent's filter until it was lifted as above; then `send-file`, `fetch-file` and `guest-exec` worked. |
+
+These install times are under emulation and say nothing about KVM. Ubuntu Server 26.04.1 and 26.10, the three Ubuntu Desktop images, Rocky Linux, both openSUSE Leap images, Arch Linux and FreeBSD 15.1 were not installed with these changes. On AlmaLinux the job ran with `systemctl start` where it now restarts the agent. Neither the desktop review nor `install` itself ran, because both refuse these recipes on a Mac.
 
 ### Boot and networking checks
 
@@ -179,6 +217,7 @@ A recipe is one file in `crates/io/src/guided/` plus its name in one list. The s
    | `cpus`, `memory_mib`, `disk_gib` | Smallest hardware you actually installed on. The engine and the review refuse less. |
    | `kernel`, `initrd`, `append` | Paths inside the ISO and the kernel command line. End `append` with `---`. Leave all three empty for an installer that is not a Linux kernel: the guest then boots the disc with its own loader. |
    | `online` | `None` for every installer that can finish from its disc. `Some("server.name")` only when the distribution cannot install offline; see the rule below. |
+   | `agent` | `Agent::Setup` when the answer file installs `qemu-guest-agent` from the disc (or, for an online recipe, from its server). `Agent::FirstBoot(server)` when the disc lacks it and the answer file leaves the first-boot job from `guided/agent.rs`, which downloads it from that server. The review shows `agent_notice()`. |
    | `stage` | Your function. It renders the answer file and returns what to attach. |
 
 3. **Write `stage`.** It receives `Stage { dir, iso, initrd, account, hash }`. `dir` is a private directory on `/dev/shm`; write nowhere else. `hash` is a salted SHA-512 crypt of the password. Return `Staged { seed, initrd }`:

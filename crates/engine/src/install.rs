@@ -67,6 +67,8 @@ pub struct Started {
     /// Windows only: where the VirtIO drivers came from, or None when none were attached.
     pub virtio_drivers: Option<String>,
     pub windows: bool,
+    /// A recipe only: how its guest gets the QEMU guest agent, as said before the install started.
+    pub guest_agent: Option<String>,
 }
 
 impl Manager {
@@ -123,6 +125,7 @@ impl Manager {
                 recipe: Some("Windows 11, unverified media".into()),
                 virtio_drivers: disc.as_ref().map(crate::DriverDisc::describe),
                 windows: true,
+                guest_agent: None,
             });
         }
         if request.edition.is_some()
@@ -136,6 +139,10 @@ impl Manager {
         if let Some(notice) = recipe.and_then(|recipe| recipe.online_notice()).filter(|_| !request.online) {
             return Err(Refusal::Online { notice });
         }
+        let guest_agent = recipe.map(|recipe| recipe.agent_notice());
+        if let Some(notice) = &guest_agent {
+            report(Report::Notice(notice));
+        }
         let mut last = String::new();
         let session = self.install(id, iso, &account, request.online, &mut |phase| {
             if phase == last {
@@ -144,6 +151,12 @@ impl Manager {
             last = phase.to_owned();
             report(Report::Phase(phase))
         })?;
-        Ok(Started { session, recipe: recipe.map(|recipe| recipe.name()), virtio_drivers: None, windows: false })
+        Ok(Started {
+            session,
+            recipe: recipe.map(|recipe| recipe.name()),
+            virtio_drivers: None,
+            windows: false,
+            guest_agent,
+        })
     }
 }

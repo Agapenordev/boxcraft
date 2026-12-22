@@ -1001,6 +1001,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             if started.windows {
                 done["virtio_drivers"] = json!(started.virtio_drivers);
             }
+            if let Some(guest_agent) = started.guest_agent {
+                done["guest_agent"] = json!(guest_agent);
+            }
             done
         }
         Command::Log { id } => {

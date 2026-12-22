@@ -27,7 +27,7 @@ pub const SCOPE: &str = if cfg!(target_os = "windows") { HYPERV_SCOPE } else { Q
 
 const HYPERV_SCOPE: &str = "BoxCraft only detects a key-value daemon that reports in a running guest. Current Linux kernels and Windows include the Hyper-V drivers themselves.";
 
-const QEMU_SCOPE: &str = "BoxCraft only detects a qemu-guest-agent that answers in a running disk guest, and never spice-vdagent. A feature that needs one also needs its channel on the virtual machine.";
+const QEMU_SCOPE: &str = "BoxCraft only detects a qemu-guest-agent that answers in a running disk guest, and never spice-vdagent. A feature that needs one also needs its channel on the virtual machine. A Linux or FreeBSD guest made by guided setup gets qemu-guest-agent by itself, during setup or from its distribution's archive at its first boot with a network, as the install review says.";
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct GuestTools {
@@ -76,7 +76,7 @@ const FAMILIES: &[(&[&str], GuestTools)] = &[
         GuestTools {
             family: "Fedora and RHEL family",
             commands: "sudo dnf install qemu-guest-agent spice-vdagent",
-            note: "",
+            note: "Rocky Linux, AlmaLinux and RHEL let the agent answer only some requests, which leave out copying files and running commands. To allow those, run `sudo sed -i 's/^FILTER_RPC_ARGS/#&/' /etc/sysconfig/qemu-ga` and `sudo systemctl restart qemu-guest-agent`. SELinux still confines what the agent does.",
         },
     ),
     (

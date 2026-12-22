@@ -1,5 +1,5 @@
 //! Fedora Server 45 DVD: Anaconda kickstart, the Fedora Server environment from the disc.
-use super::{Recipe, Stage, Staged, kickstart};
+use super::{Agent, Recipe, Stage, Staged, kickstart};
 
 pub static RECIPE: Recipe = Recipe {
     os: "Fedora Server",
@@ -13,9 +13,10 @@ pub static RECIPE: Recipe = Recipe {
     initrd: kickstart::INITRD,
     append: kickstart::APPEND,
     online: None,
+    agent: Agent::Setup,
     stage,
 };
 
 fn stage(stage: &Stage) -> Result<Staged, String> {
-    kickstart::stage(stage, "@^server-product-environment")
+    kickstart::stage(stage, "@^server-product-environment", RECIPE.agent)
 }
