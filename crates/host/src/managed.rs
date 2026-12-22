@@ -1421,6 +1421,8 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "none",
         "-device",
         match (arm, two_monitors(plan)) {
+            // Windows Setup brings no VirtIO graphics driver. Guided setup adds it for the starts from disk.
+            (true, _) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb",
             (true, _) => super::emulation::arm_display(cfg),
             (false, true) => TWO_HEADS,
             (false, false) => super::live::display_device(cfg),
@@ -2829,6 +2831,12 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     assert!(has(&args, "none") && !has(&args, "netdev"), "{args:?}");
     assert!(!has(&args, "optical4"), "{args:?}");
     assert_eq!(unavailable_here(&answered, &guided), Ok(()));
+    // Setup has no VirtIO graphics driver, so it keeps the framebuffer when guided setup has already
+    // picked VirtIO graphics for the starts from disk that follow.
+    let picked = Boot { config: &chosen, setup: Some(setup()), ..plan(true) };
+    let args: Vec<_> =
+        command(&picked, &guided).unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert!(has(&args, "ramfb") && !has(&args, "virtio-gpu-pci"), "{args:?}");
     // The driver disc is a third USB drive after the others, and setup still has no network adapter.
     let drivers = file("drivers.iso");
     let with_drivers = || Setup { drivers: Some(&drivers), ..setup() };

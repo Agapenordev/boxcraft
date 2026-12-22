@@ -76,29 +76,49 @@ pub fn network_driver(media: Media) -> &'static str {
     }
 }
 
+/// The folder each driver of the disc keeps for this machine's Windows, such as `w11\ARM64` under
+/// `viogpudo` for the graphics driver.
+pub fn driver_folder(media: Media) -> &'static str {
+    match media {
+        Media::Arm64 => r"w11\ARM64",
+        Media::X64 => r"w11\amd64",
+    }
+}
+
 /// The drive letters Setup can give a disc drive. A and B are floppies and C is the new disk.
 const DISC_LETTERS: &str = "D E F G H I J K L M N O P Q R S T U V W X Y Z";
 
-/// Run in the guest by an administrator: adds the network driver from the driver disc, whatever
-/// letter Windows gave the disc, and installs it on the adapter when one is there. `%d` is for a
-/// command typed at a prompt. Without the disc the command does nothing.
-pub fn add_network_driver(media: Media) -> String {
-    let inf = network_driver(media);
-    format!(r#"cmd /c "for %d in ({DISC_LETTERS}) do @if exist %d:\{inf} pnputil /add-driver %d:\{inf} /install""#)
+/// Adds every driver the disc has for this Windows to the driver store: network, graphics, memory
+/// balloon, serial, entropy and the rest. The disc is the drive that holds the network driver,
+/// whatever letter Windows gave it, and a driver with no build for this Windows is passed over.
+/// `install` also installs each on a device that is there now. Without the disc it does nothing.
+fn add_drivers_command(media: Media, install: bool) -> String {
+    let (inf, folder) = (network_driver(media), driver_folder(media));
+    let install = if install { " /install" } else { "" };
+    format!(
+        r#"cmd /c "for %d in ({DISC_LETTERS}) do @if exist %d:\{inf} for /d %f in (%d:\*) do @if exist %f\{folder}\*.inf pnputil /add-driver %f\{folder}\*.inf{install}""#
+    )
+}
+
+/// Run in the guest by an administrator: adds every driver of the driver disc for this Windows,
+/// the network driver among them, and installs each on its device. For a command typed at a prompt.
+pub fn add_drivers(media: Media) -> String {
+    add_drivers_command(media, true)
 }
 
 /// Said before guided setup attaches the driver disc. `bundled` says whether it is made from the
 /// drivers this package carries, or downloaded.
 pub fn drivers_notice(bundled: bool) -> String {
+    const AFTER: &str = "From the first start from disk the machine has VirtIO graphics, whose driver is among them, for screen sizes other than 800 × 600, unless its display was chosen in Settings.";
     let disc = crate::catalog::virtio_win();
     if bundled {
         return format!(
-            "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches a disc of the Windows 10 and 11 drivers from {}, which the Fedora Project publishes and this BoxCraft package carries, checked against the list built into BoxCraft, and the answer file adds its network driver to Windows. Nothing is downloaded.",
+            "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches a disc of the Windows 10 and 11 drivers from {}, which the Fedora Project publishes and this BoxCraft package carries, checked against the list built into BoxCraft, and the answer file adds its drivers to Windows. {AFTER} Nothing is downloaded.",
             disc.name
         );
     }
     format!(
-        "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches the {} disc ({} MiB, {}), which the Fedora Project publishes, and the answer file adds its network driver to Windows. This BoxCraft carries no copy of its drivers, so the disc is downloaded once into the library's Media folder and its SHA-256 is checked before it is used.",
+        "Windows has no driver for this machine's VirtIO network adapter. Guided setup attaches the {} disc ({} MiB, {}), which the Fedora Project publishes, and the answer file adds its drivers to Windows. {AFTER} This BoxCraft carries no copy of its drivers, so the disc is downloaded once into the library's Media folder and its SHA-256 is checked before it is used.",
         disc.name,
         disc.iso_size.div_ceil(1 << 20),
         disc.url
@@ -218,13 +238,14 @@ pub fn autounattend(answers: &Answers, target: Target, drivers: bool) -> Result<
     };
     // Setup's specialize pass runs in the installed Windows, as the system, before any account
     // exists. Disc drive letters are not fixed, so the command tries each. The machine has no
-    // adapter during setup: the driver waits in the driver store for the first start from disk.
+    // network adapter and only a plain framebuffer during setup: the drivers wait in the driver
+    // store for the first start from disk, which has VirtIO graphics.
     let drivers = if drivers {
-        let inf = network_driver(target.media());
+        let command = add_drivers_command(target.media(), false);
         format!(
             r#"
 <component name="Microsoft-Windows-Deployment" {component}>
-<RunSynchronous><RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>cmd /c "for %d in ({DISC_LETTERS}) do @if exist %d:\{inf} pnputil /add-driver %d:\{inf}"</Path></RunSynchronousCommand></RunSynchronous>
+<RunSynchronous><RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>{command}</Path></RunSynchronousCommand></RunSynchronous>
 </component>"#
         )
     } else {
@@ -449,17 +470,15 @@ mod tests {
         let arm = autounattend(&answers(), Target::Arm { tpm: true }, true).unwrap();
         assert!(parsed(&arm).is("u:unattend"));
         // The folder is the disc's own for Windows 11 on this architecture, and no drive letter is assumed.
-        assert!(
-            arm.contains(
-                r"if exist %d:\NetKVM\w11\ARM64\netkvm.inf pnputil /add-driver %d:\NetKVM\w11\ARM64\netkvm.inf"
-            )
-        );
+        // The disc is found by its network driver, and every driver's folder for this Windows is added.
+        assert!(arm.contains(r"if exist %d:\NetKVM\w11\ARM64\netkvm.inf for /d %f in (%d:\*)"));
+        assert!(arm.contains(r"pnputil /add-driver %f\w11\ARM64\*.inf") && !arm.contains("/install"));
         assert!(arm.contains("for %d in (D E F") && !arm.contains("amd64"));
         // It runs before the account exists, so it comes before the oobeSystem pass.
         let (driver, oobe) = (arm.find("pnputil").unwrap(), arm.find(r#"pass="oobeSystem""#).unwrap());
         assert!(arm.find(r#"pass="specialize""#).unwrap() < driver && driver < oobe);
         let x64 = autounattend(&answers(), Target::Uefi, true).unwrap();
-        assert!(x64.contains(r"%d:\NetKVM\w11\amd64\netkvm.inf") && !x64.contains("ARM64"));
+        assert!(x64.contains(r"%f\w11\amd64\*.inf") && !x64.contains("ARM64"));
         // Setup still sees no network to ask about, with or without the driver.
         for text in [&arm, &x64] {
             assert!(text.contains("<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>"));
@@ -474,9 +493,9 @@ mod tests {
         let bundled = notice(Target::Arm { tpm: true }, Some(true));
         assert!(bundled.contains("Nothing is downloaded") && !bundled.contains(crate::catalog::virtio_win().url));
         assert!(!notice(Target::Arm { tpm: true }, None).contains("VirtIO"));
-        // The command for an installed guest finds the disc the same way and installs on the adapter.
-        let typed = add_network_driver(Media::Arm64);
-        assert!(typed.contains(r"%d:\NetKVM\w11\ARM64\netkvm.inf /install") && !typed.contains("%%"));
+        // The command for an installed guest finds the disc the same way and installs on the devices.
+        let typed = add_drivers(Media::Arm64);
+        assert!(typed.contains(r"%f\w11\ARM64\*.inf /install") && !typed.contains("%%"));
     }
 
     #[test]
