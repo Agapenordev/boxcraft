@@ -1040,13 +1040,23 @@ mod unsupported {
         pub fn type_text(&self, _: MachineId, _: &str) -> Result<usize, String> {
             unavailable()
         }
-        pub fn click(&self, _: MachineId, _: u16, _: u16, _: crate::PointerButton, _: u8) -> Result<(), String> {
+        pub fn click(
+            &self,
+            _: MachineId,
+            x: u16,
+            y: u16,
+            button: crate::PointerButton,
+            count: u8,
+        ) -> Result<(), String> {
+            boxcraft_host::pointer::click(x, y, button, count)?;
             unavailable()
         }
-        pub fn drag(&self, _: MachineId, _: (u16, u16), _: (u16, u16)) -> Result<(), String> {
+        pub fn drag(&self, _: MachineId, from: (u16, u16), to: (u16, u16)) -> Result<(), String> {
+            boxcraft_host::pointer::drag(from, to)?;
             unavailable()
         }
-        pub fn scroll(&self, _: MachineId, _: u16, _: u16, _: i32) -> Result<(), String> {
+        pub fn scroll(&self, _: MachineId, x: u16, y: u16, notches: i32) -> Result<(), String> {
+            boxcraft_host::pointer::scroll(x, y, notches)?;
             unavailable()
         }
         pub fn network_delay(&self, _: MachineId, _: u16) -> Result<(), String> {
