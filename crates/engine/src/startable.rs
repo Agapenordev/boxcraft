@@ -25,7 +25,7 @@ impl Manager {
     fn qemu_runs(&self, id: Option<MachineId>, config: &Definition) -> bool {
         match id.filter(|&id| self.get(id).is_ok_and(|machine| machine.disk.is_some())) {
             Some(id) => self.disk_engine(id) == Some(crate::DiskEngine::Qemu),
-            None => matches!(crate::storage::new_disk(config), Ok((_, true))),
+            None => matches!(crate::storage::new_disk(config, crate::EngineChoice::Automatic), Ok((_, true))),
         }
     }
 }
