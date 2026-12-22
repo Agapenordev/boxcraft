@@ -1214,6 +1214,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         return Err(BRIDGED.into());
     }
     cfg.validate().map_err(text)?;
+    crate::memory_exists(cfg)?;
     crate::qemu_disk(cfg)?;
     if cfg.tpm && !guided {
         crate::tpm_for(cfg)?;
@@ -1226,6 +1227,10 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
             return Err(
                 "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into()
             );
+        }
+        // Windows has no free memory check yet.
+        if cfg!(target_os = "macos") {
+            crate::memory_free(cfg, crate::memory().available_mib)?;
         }
         return Ok(());
     }
@@ -1243,32 +1248,19 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
             || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| Path::new(&dir).join("pulse/native").exists());
         sound_backend(&String::from_utf8_lossy(&[out.stdout, out.stderr].concat()), server)?;
     }
-    memory_fits(cfg, fs::read_to_string("/proc/meminfo").ok().as_deref())
+    crate::memory_free(cfg, crate::memory().available_mib)
 }
 
 // The stats need the guest's driver. Polling costs the guest one small virtqueue message every five seconds.
 const BALLOON: [&str; 2] = ["-device", "virtio-balloon-pci,id=balloon0,guest-stats-polling-interval=5"];
 const BALLOON_PATH: &str = "/machine/peripheral/balloon0";
 
-/// Refuse a guest larger than the memory the host kernel says it can hand out without swapping.
-/// An unreadable `/proc/meminfo` refuses nothing.
-fn memory_fits(cfg: &Definition, meminfo: Option<&str>) -> Result<(), String> {
-    let available = meminfo
-        .and_then(|text| text.lines().find_map(|line| line.strip_prefix("MemAvailable:")))
-        .and_then(|rest| rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
-        .map(|kib| kib / 1024);
-    match available {
-        Some(available) if !cfg.overcommit && u64::from(cfg.memory_mib) > available => Err(format!(
-            "This machine is set to {} MiB of memory and this computer has {available} MiB available. Starting it could push the computer into swap or make the kernel stop programs. Lower the memory in Settings → System, close other programs, or allow starting without enough free memory there (edit --overcommit true).",
-            cfg.memory_mib
-        )),
-        _ => Ok(()),
-    }
-}
-
 #[test]
 fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     let meminfo = "MemTotal:       16000000 kB\nMemFree:          100000 kB\nMemAvailable:    4194304 kB\n";
+    let memory_fits = |cfg: &Definition, text: Option<&str>| {
+        crate::memory_free(cfg, text.and_then(|text| crate::meminfo(text).available_mib))
+    };
     let guest = |memory_mib, overcommit| Definition { memory_mib, overcommit, ..Default::default() };
     assert_eq!(memory_fits(&guest(4096, false), Some(meminfo)), Ok(()));
     let refused = memory_fits(&guest(4097, false), Some(meminfo)).unwrap_err();
@@ -1277,6 +1269,7 @@ fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     // Without a readable figure nothing is refused.
     assert_eq!(memory_fits(&guest(4097, false), None), Ok(()));
     assert_eq!(memory_fits(&guest(4097, false), Some("MemAvailable: lots\n")), Ok(()));
+    assert_eq!(crate::meminfo(meminfo).total_mib, Some(15625));
 }
 
 // Playback only: the codec has no input and `in.voices=0` keeps QEMU from opening a capture stream.
@@ -1511,6 +1504,18 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
     let arm = cfg.architecture.resolved() == Architecture::Aarch64;
     let windows_arm = windows_arm(cfg);
     let (mut cmd, accel, cpu, smp) = accelerated(cfg);
+    // A 3D display draws offscreen on a host GPU and still reaches the console over the display socket.
+    let gl = crate::gl::launch_args(cfg)?;
+    let mut machine = String::from(match (arm, cfg.legacy_pc(), cfg.secure_boot.is_off()) {
+        (true, ..) => "virt",
+        (false, true, _) => "pc",
+        (false, false, true) => "q35",
+        // A Secure Boot build keeps its variables behind system management mode.
+        (false, false, false) => "q35,smm=on",
+    });
+    if gl.as_ref().is_some_and(|gl| gl.memory.is_some()) {
+        machine.push_str(&format!(",memory-backend={}", crate::gl::MEMORY_ID));
+    }
     // A disk boot gets the closed remote display, ahead of BoxCraft's own display: QEMU's
     // display-update acts on the display created first. Guided setup never has one.
     if plan.setup.is_none() {
@@ -1536,13 +1541,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-accel",
         accel,
         "-machine",
-        match (arm, ide, cfg.secure_boot.is_off()) {
-            (true, ..) => "virt",
-            (false, true, _) => "pc",
-            (false, false, true) => "q35",
-            // A Secure Boot build keeps its variables behind system management mode.
-            (false, false, false) => "q35,smm=on",
-        },
+        &machine,
         "-cpu",
         &cpu,
         "-smp",
@@ -1550,14 +1549,15 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-m",
         &format!("{}M", cfg.memory_mib),
         "-display",
-        "none",
+        gl.as_ref().map_or("none", |gl| gl.display.as_str()),
         "-device",
-        match (arm, two_monitors(plan)) {
+        match (arm, two_monitors(plan), &gl) {
+            (_, _, Some(gl)) => gl.device.as_str(),
             // Windows Setup brings no VirtIO graphics driver. Guided setup adds it for the starts from disk.
-            (true, _) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb",
-            (true, _) => super::emulation::arm_display(cfg),
-            (false, true) => TWO_HEADS,
-            (false, false) => super::live::display_device(cfg),
+            (true, ..) if plan.setup.is_some() && cfg.guest.starts_with("Windows") => "ramfb",
+            (true, ..) => super::emulation::arm_display(cfg),
+            (false, true, _) => TWO_HEADS,
+            (false, false, _) => super::live::display_device(cfg),
         },
         "-qmp",
         "unix:monitor,server=on,wait=off",
@@ -1566,6 +1566,9 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         "-vnc",
         "unix:display",
     ]);
+    if let Some(memory) = gl.as_ref().and_then(|gl| gl.memory.as_deref()) {
+        cmd.args(["-object", memory]);
+    }
     // The clipboard port sits on the agent's controller, so a guest that shares the clipboard keeps the channel.
     if cfg.agent_channel() || !run.clipboard.is_off() {
         cmd.args(AGENT);
@@ -1732,6 +1735,9 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         }
     } else if !plan.devices.is_empty() {
         plan.devices.validate(&crate::devices())?;
+        if plan.devices.gpu.is_some() {
+            crate::devices::locked_memory_fits(Path::new("/"), cfg.memory_mib)?;
+        }
         add_devices(&mut cmd, plan.devices)?;
     }
     Ok(cmd)
@@ -1956,6 +1962,34 @@ fn a_second_monitor_gets_its_own_private_socket_on_a_disk_boot_only() {
     let vga = Definition { display: boxcraft_model::DisplayAdapter::Vga, ..two.clone() };
     assert!(!two_monitors(&boot(&vga, None)));
     assert!(checked_path(dir, SECOND_DISPLAY, true).is_ok());
+}
+
+/// Off Linux a 3D display is refused before QEMU is built, with the reason, never started as 2D.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_3d_display_is_refused_off_linux_instead_of_starting_without_it() {
+    for display in [boxcraft_model::DisplayAdapter::Virgl, boxcraft_model::DisplayAdapter::Venus] {
+        let config = Definition { name: "GL".into(), display, ..Default::default() };
+        let (dir, devices) = (Path::new("/nonexistent"), Passthrough::default());
+        let plan = Boot {
+            id: MachineId::nil(),
+            config: &config,
+            dir,
+            image: dir,
+            data: &[],
+            forwards: &[],
+            shares: &[],
+            efi: None,
+            devices: &devices,
+            optical: None,
+            installer: false,
+            setup: None,
+            key: None,
+            floppy: None,
+        };
+        let refused = preview(&plan).unwrap_err();
+        assert!(refused.contains("Linux host") && refused.contains("Choose VirtIO"), "{refused}");
+    }
 }
 
 // QEMU relays clipboard text between its display server and a spice-vdagent in the guest over
@@ -2321,6 +2355,12 @@ fn forwarding_only_listens_on_loopback() {
     // Bridged stays saved intent: nothing here may reach a privileged helper.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
+    // A definition saved on a computer with more memory is refused before anything is looked up or started.
+    let total = crate::memory().total_mib.and_then(|mib| u32::try_from(mib).ok()).filter(|&mib| mib < 16_777_216);
+    if let Some(total) = total {
+        let big = Definition { name: "Lab".into(), memory_mib: total + 1, overcommit: true, ..Default::default() };
+        assert!(preflight(&big, false).unwrap_err().contains(&format!("has {total} MiB")));
+    }
 }
 
 #[cfg(unix)]
