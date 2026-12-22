@@ -742,7 +742,7 @@ impl Desktop {
                 }
                 Err(error) => {
                     // A power-off that failed leaves the machine running, so nothing is removed later.
-                    if self.remove_when_off == Some(id) {
+                    if self.remove_when_off.is_some_and(|pending| pending.id == id) {
                         self.remove_when_off = None;
                     }
                     error
@@ -784,7 +784,7 @@ impl Desktop {
             }
             self.next_probe = Some(Instant::now() + Duration::from_secs(2));
             // A background guest that was asked to power off for removal has now stopped.
-            if let Some(id) = self.remove_when_off
+            if let Some(id) = self.remove_when_off.map(|pending| pending.id)
                 && self.job.is_none()
                 && !self.background.contains(&id)
                 && self.guest(id).is_none()

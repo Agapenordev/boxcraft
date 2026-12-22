@@ -32,7 +32,7 @@ pub use preferences::{
     Preferences, Updates as UpdatePreferences, default_library, library_choice,
 };
 mod raw;
-pub use raw::Refusal;
+pub use raw::{Refusal, rule_setting};
 mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
@@ -110,6 +110,17 @@ pub enum Error {
     Host(String),
 }
 
+impl Error {
+    /// The member of the machine the refusal is about, such as `config.name` for a name another machine has. None
+    /// when it is about no one setting.
+    pub fn setting(&self) -> Option<&'static str> {
+        match self {
+            Self::Storage(boxcraft_io::Error::Invalid(invalid)) => rule_setting(invalid),
+            _ => None,
+        }
+    }
+}
+
 pub struct Manager {
     path: PathBuf,
     library: Library,
@@ -140,6 +151,7 @@ impl Manager {
     }
 
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
+        boxcraft_host::cpus_fit(&config).map_err(Error::Host)?;
         boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         firmware_change(None, &config).map_err(boxcraft_io::Error::from)?;
         let id = MachineId::new_v4();
@@ -173,6 +185,10 @@ impl Manager {
         firmware_change(Some(&current.config), &config).map_err(boxcraft_io::Error::from)?;
         if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
             return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
+        }
+        // A machine saved on a bigger computer keeps its count through other edits and is refused at start.
+        if current.config.cpus != config.cpus {
+            boxcraft_host::cpus_fit(&config).map_err(Error::Host)?;
         }
         // A machine saved on a bigger computer keeps its memory through other edits and is refused at start.
         if current.config.memory_mib != config.memory_mib {

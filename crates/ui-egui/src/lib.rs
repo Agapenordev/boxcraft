@@ -34,7 +34,7 @@ use console::Running;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use boxcraft_engine::{Definition, Host, Machine, MachineId, Manager, Sort, Status, inspect, plan_install_with};
 use craft_behavior::{IconId, Selection};
@@ -156,8 +156,8 @@ pub struct Desktop {
     confirm_remove: bool,
     confirm_disk_trash: Option<MachineId>,
     confirm_power: Option<Control>,
-    /// Remove this machine once its guest in this window has stopped.
-    remove_when_off: Option<MachineId>,
+    /// Remove this machine once its guest has stopped, and move its disk to Trash then if asked.
+    remove_when_off: Option<RemoveWhenOff>,
     /// Samples the selected background guest. Reset it whenever the selection changes.
     meter: activity::Meter,
     message: String,
@@ -337,15 +337,39 @@ impl Desktop {
 
     /// Finish a "Power off and remove" once the guest has stopped.
     fn remove_stopped(&mut self) {
-        let Some(id) = self.remove_when_off.take() else { return };
-        match self.manager.remove(id) {
-            Ok(kept) => {
+        let Some(pending) = self.remove_when_off.take() else { return };
+        let id = pending.id;
+        let message = if pending.trash {
+            match self.manager.remove_with_disk(id) {
+                Ok(outcome) => Ok(format!("Machine powered off and removed. {}", manager::trash_note(outcome))),
+                // QEMU can hold the disk for a moment after its guest has stopped. The engine refuses before it removes
+                // anything, so try again at the next probe, and give up with its reason once the wait is over.
+                Err(_) if pending.waited.is_none_or(|since| since.elapsed() < RELEASE_WAIT) => {
+                    self.remove_when_off =
+                        Some(RemoveWhenOff { waited: pending.waited.or(Some(Instant::now())), ..pending });
+                    self.message =
+                        "Machine powered off. Waiting for QEMU to release the disk before moving it to BoxCraft Trash."
+                            .into();
+                    return;
+                }
+                Err(error) => Err(format!(
+                    "Machine powered off, but it was not removed and its disk was not moved to BoxCraft Trash. {error}"
+                )),
+            }
+        } else {
+            self.manager
+                .remove(id)
+                .map(|kept| format!("Machine powered off and its definition removed. {}", manager::kept_note(kept)))
+                .map_err(|error| format!("Machine powered off, but it was not removed. {error}"))
+        };
+        match message {
+            Ok(message) => {
                 self.media.remove(&id);
                 self.views.remove(&id);
                 self.select(self.manager.machines().first().map(|m| m.id));
-                self.message = format!("Machine powered off and its definition removed. {}", manager::kept_note(kept));
+                self.message = message;
             }
-            Err(error) => self.message = format!("Machine powered off, but it was not removed. {error}"),
+            Err(message) => self.message = message,
         }
     }
 
@@ -725,13 +749,13 @@ impl Desktop {
         }
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), editor::Refused> {
         let Some(editor) = &self.editor else { return Ok(()) };
-        let mut config = editor.definition()?;
+        let mut config = editor.checked()?;
         let mut grow = None;
         let id = if let Some(id) = editor.id {
             // An attached disk fixes the saved capacity. Save the rest, then grow it off the frame loop.
-            let saved = &self.manager.get(id).map_err(|err| err.to_string())?.config;
+            let saved = &self.manager.get(id)?.config;
             let (current, secure) = (saved.disk_gib, saved.secure_boot);
             if editor.fixed_disk && config.disk_gib != current {
                 grow = Some(std::mem::replace(&mut config.disk_gib, current));
@@ -740,17 +764,20 @@ impl Desktop {
             let mut secure_boot = None;
             if editor.fixed_disk && config.secure_boot != secure {
                 if !editor.replace_variables {
-                    return Err("Tick \"Replace this machine's UEFI variables file\" under Secure Boot to change it, or set Secure Boot back.".into());
+                    return Err(editor::Refused {
+                        message: "Tick \"Replace this machine's UEFI variables file\" under Secure Boot to change it, or set Secure Boot back.".into(),
+                        field: Some(editor::Field::SecureBoot),
+                    });
                 }
                 secure_boot = Some(std::mem::replace(&mut config.secure_boot, secure));
             }
-            self.manager.update(id, config).map_err(|err| err.to_string())?;
+            self.manager.update(id, config)?;
             if let Some(mode) = secure_boot {
                 self.manager.set_secure_boot(id, mode, true)?;
             }
             id
         } else {
-            self.manager.create(config).map_err(|err| err.to_string())?
+            self.manager.create(config)?
         };
         let iso = editor.iso.clone();
         let floppy = (editor.fixed_disk && PERSISTENT_HOST).then(|| editor.floppy.clone());
@@ -987,7 +1014,13 @@ impl Desktop {
                     }
                 }
                 Some(Event::Save(follow_up)) => match self.save() {
-                    Err(err) => self.message = err,
+                    // Said beside the field it is about, and again in the status line.
+                    Err(refused) => {
+                        self.message.clone_from(&refused.message);
+                        if let Some(editor) = &mut self.editor {
+                            editor.refuse(refused);
+                        }
+                    }
                     Ok(()) => match follow_up {
                         Some(AfterSave::Start) => self.start_selected_live(),
                         Some(AfterSave::ReviewInstall) => {
@@ -1167,7 +1200,7 @@ impl Desktop {
         active.finished(ctx);
         let ended = active.id;
         self.next_probe = None;
-        if self.remove_when_off == Some(ended) {
+        if self.remove_when_off.is_some_and(|pending| pending.id == ended) {
             self.remove_stopped();
         }
     }
@@ -1189,6 +1222,8 @@ impl Desktop {
         {
             r.visible = true;
         }
+        #[cfg(target_os = "macos")]
+        self.console_app_keys(ui.ctx());
         if let Some(running) = &mut self.session
             && running.visible
         {
@@ -1384,6 +1419,18 @@ fn opened(ui: &Ui, id: egui::Id) -> bool {
     });
     last.is_none_or(|last| last + 1 < pass)
 }
+
+/// A machine to remove once its guest has stopped. With `trash` its disk moves to BoxCraft Trash, once its
+/// QEMU has exited and released it: `waited` is when the first try found the disk still held.
+#[derive(Clone, Copy)]
+struct RemoveWhenOff {
+    id: MachineId,
+    trash: bool,
+    waited: Option<Instant>,
+}
+
+/// How long a disk to be trashed may stay held after its guest has stopped before the removal is given up.
+const RELEASE_WAIT: Duration = Duration::from_secs(30);
 
 fn action(ui: &mut Ui, text: &'static str, icon: &'static str, variant: Variant) -> bool {
     Button::new(text).icon(IconId::new(icon)).variant(variant).show(ui).clicked()
