@@ -678,9 +678,10 @@ mod tests {
         if cfg!(not(target_os = "linux")) {
             assert_eq!(here(&balloon, Runner::Qemu, "config.balloon"), Here::Refused);
             assert_eq!(here(&pc, Runner::Qemu, "config.balloon"), Here::Unused);
-            // Both clipboard members belong to the one feature.
+            // Both clipboard members belong to the one feature, which a Mac's QEMU also gives.
             let shared = machine(json!({"clipboard": {"to_guest": true, "to_host": false}}));
-            assert_eq!(here(&shared, Runner::Qemu, "config.clipboard.to_host"), Here::Refused);
+            let clipboard = if cfg!(target_os = "macos") { Here::Used } else { Here::Refused };
+            assert_eq!(here(&shared, Runner::Qemu, "config.clipboard.to_host"), clipboard);
             // NAT is read. Only the Internal network is missing.
             assert_eq!(here(&pc, Runner::Qemu, "config.network"), Here::Used);
             assert_eq!(here(&machine(json!({"network": "internal"})), Runner::Qemu, "config.network"), Here::Refused);

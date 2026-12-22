@@ -245,6 +245,7 @@ impl Raw {
             }
             caption(
                 ui,
+                // Only Linux takes them by itself before a start. Windows keeps the page and a Mac the number.
                 if DISK_COPY_HOST {
                     "Automatic snapshots are set on the Snapshots page, from the Machine menu."
                 } else {
@@ -308,7 +309,7 @@ impl Raw {
                         }
                     });
                     if let Some(qemu) = &self.qemu {
-                        ui.separator();
+                        Divider::horizontal().show(ui);
                         section(ui, "QEMU command (preview, read-only)");
                         caption(
                             ui,
@@ -326,7 +327,7 @@ impl Raw {
                 },
             );
         });
-        ui.separator();
+        Divider::horizontal().show(ui);
         if Button::new("Done").show(ui).clicked() {
             result = Response::Back;
         }
