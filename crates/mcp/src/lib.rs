@@ -215,6 +215,25 @@ impl LibraryTools {
         let data = match name {
             "host_capabilities" => json!(Host::probe()),
             "plan_installer" => json!(plan_install(&file("iso", Access::Read)?)?),
+            "machine_log" => {
+                let id = id()?;
+                let log = open()?.launch_log(id)?;
+                json!({"id":id, "lines":log.lines().collect::<Vec<_>>()})
+            }
+            "explain_settings" => {
+                let id = id()?;
+                let settings: Vec<_> = boxcraft_engine::describe(open()?.get(id)?)
+                    .into_iter()
+                    .map(|s| json!({"setting":s.key, "label":s.label, "value":s.value, "about":s.about, "change":s.place.label(), "linux_only":s.linux_only}))
+                    .collect();
+                json!({"id":id, "settings":settings})
+            }
+            "guest_tools" => {
+                let id = id()?;
+                let manager = open()?;
+                let guest = &manager.get(id)?.config.guest;
+                json!({"id":id, "guest":guest, "packages":boxcraft_engine::GUEST_PACKAGES, "install":boxcraft_engine::guest_tools(guest), "scope":boxcraft_engine::GUEST_TOOLS_SCOPE})
+            }
             "list_machines" => self.inventory()?,
             "installer_catalog" => installers(),
             "get_machine" => json!(open()?.get(id()?)?),
@@ -277,7 +296,7 @@ impl LibraryTools {
             }
             // Check the grant at execution too, independently of advertised schemas.
             _ if !self.allow_write => return Err("This session is read-only".into()),
-            "create_machine" if self.machine.is_some() => {
+            "create_machine" | "clone_machine" if self.machine.is_some() => {
                 return Err("Machine creation is disabled in single-machine sessions".into());
             }
             "create_machine" => {
@@ -294,6 +313,94 @@ impl LibraryTools {
                 let mut manager = open()?;
                 let id = manager.create(serde_json::from_value(config)?)?;
                 json!(manager.get(id)?)
+            }
+            "edit_machine" => {
+                let id = id()?;
+                let mut manager = open()?;
+                // Only the supplied fields change, as with `edit`. The rest of the definition is kept as saved.
+                let mut config = json!(manager.get(id)?.config);
+                for (key, value) in args.as_object().ok_or("Expected machine settings")? {
+                    match key.as_str() {
+                        "id" => {}
+                        key if schema::EDITABLE.contains(&key) => config[key] = value.clone(),
+                        _ => return Err(format!("{key} cannot be changed with edit_machine").into()),
+                    }
+                }
+                manager.update(id, serde_json::from_value(config)?)?;
+                json!(manager.get(id)?)
+            }
+            "clone_machine" => {
+                let id = id()?;
+                let mut manager = open()?;
+                let copy = manager.clone_machine(id, args["name"].as_str().ok_or("Missing name")?.to_owned())?;
+                json!(manager.get(copy)?)
+            }
+            "resize_disk" => {
+                let id = id()?;
+                let gib = args["gib"].as_u64().and_then(|gib| u32::try_from(gib).ok()).ok_or("Missing gib")?;
+                json!({"id":id, "disk":open()?.resize_disk(id, gib)?})
+            }
+            "remove_machine" => {
+                let id = id()?;
+                if args["confirm"] != true {
+                    return Err("This forgets the machine, and with trash_disk moves its disk to BoxCraft Trash. Obtain approval and set confirm to true.".into());
+                }
+                let mut manager = open()?;
+                if args["trash_disk"] == true {
+                    json!({"removed":id, "disk":manager.remove_with_disk(id)?})
+                } else {
+                    manager.remove(id)?;
+                    json!({"removed":id})
+                }
+            }
+            "set_forwards" => {
+                let id = id()?;
+                let rules = args["rules"]
+                    .as_array()
+                    .ok_or("Missing rules")?
+                    .iter()
+                    .map(|rule| Ok(rule.as_str().ok_or("A rule is text such as tcp:2222:22")?.parse()?))
+                    .collect::<Result<Vec<boxcraft_engine::Forward>, Box<dyn std::error::Error>>>()?;
+                // Only QEMU on Linux applies them. Clearing stays possible everywhere, as in the CLI.
+                if !rules.is_empty() {
+                    boxcraft_engine::forwards_host()?;
+                }
+                let mut manager = open()?;
+                manager.set_forwards(id, rules)?;
+                json!({"id":id, "forwards":manager.get(id)?.forwards})
+            }
+            "set_shares" => {
+                let id = id()?;
+                let mut folders = Vec::new();
+                for folder in args["folders"].as_array().ok_or("Missing folders")? {
+                    // The protocol layer checks top-level arguments only.
+                    let members = folder.as_object().ok_or("A folder is an object with tag, path and writable")?;
+                    if let Some(unknown) =
+                        members.keys().find(|key| !["tag", "path", "writable"].contains(&key.as_str()))
+                    {
+                        return Err(format!("{unknown} is not a member of a folder: use tag, path and writable").into());
+                    }
+                    if !matches!(folder["writable"], Value::Null | Value::Bool(_)) {
+                        return Err("writable is true or false".into());
+                    }
+                    let read_only = folder["writable"] != true;
+                    // A folder the guest may write to is a host write: it must lie in a write root.
+                    let access = if read_only { Access::Read } else { Access::Write };
+                    let path = folder["path"].as_str().ok_or("Missing path")?;
+                    let path = self.roots.check(Path::new(path), access)?;
+                    folders.push(boxcraft_engine::Share {
+                        tag: folder["tag"].as_str().ok_or("Missing tag")?.to_owned(),
+                        path: path.into_os_string().into_string().map_err(|_| "Expected a UTF-8 folder path")?,
+                        read_only,
+                    });
+                }
+                if !folders.is_empty() {
+                    boxcraft_engine::shares_host()?;
+                }
+                let mut manager = open()?;
+                manager.set_shares(id, folders)?;
+                let shares: Vec<_> = manager.get(id)?.shares.iter().map(|share| json!({"tag":share.tag, "path":share.path, "read_only":share.read_only, "guest_mount":share.mount_command()})).collect();
+                json!({"id":id, "shares":shares})
             }
             "allocate_disk" => {
                 let id = id()?;
@@ -437,7 +544,7 @@ impl Tools for LibraryTools {
     fn list(&mut self) -> Vec<Value> {
         let mut tools = schema::definitions(self.allow_write, self.allow_capture, self.allow_input());
         if self.machine.is_some() {
-            tools.retain(|tool| tool["name"] != "create_machine");
+            tools.retain(|tool| tool["name"] != "create_machine" && tool["name"] != "clone_machine");
         }
         tools
     }
