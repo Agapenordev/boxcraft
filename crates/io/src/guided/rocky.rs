@@ -1,5 +1,5 @@
 //! Rocky Linux 10.3 minimal: Anaconda kickstart, the minimal environment from the disc.
-use super::{Recipe, Stage, Staged, kickstart};
+use super::{Agent, Recipe, Stage, Staged, kickstart};
 
 pub static RECIPE: Recipe = Recipe {
     os: "Rocky Linux",
@@ -13,9 +13,10 @@ pub static RECIPE: Recipe = Recipe {
     initrd: kickstart::INITRD,
     append: kickstart::APPEND,
     online: None,
+    agent: Agent::FirstBoot("the Rocky Linux mirrors"),
     stage,
 };
 
 fn stage(stage: &Stage) -> Result<Staged, String> {
-    kickstart::stage(stage, "@^minimal-environment")
+    kickstart::stage(stage, "@^minimal-environment", RECIPE.agent)
 }

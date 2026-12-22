@@ -1,5 +1,5 @@
 //! openSUSE Leap 16.1 offline installer: an Agama profile on a separate OEMDRV disc.
-use super::{Recipe, Stage, Staged, seed_iso};
+use super::{Agent, Recipe, Stage, Staged, seed_iso};
 use zeroize::Zeroizing;
 
 pub static RECIPE: Recipe = Recipe {
@@ -14,6 +14,7 @@ pub static RECIPE: Recipe = Recipe {
     initrd: "/boot/x86_64/loader/initrd",
     append: "inst.finish=poweroff console=tty0 ---",
     online: None,
+    agent: Agent::Setup,
     stage,
 };
 
@@ -32,13 +33,15 @@ echo BOXCRAFT_INSTALLED >/dev/ttyS0
 ";
 
 // The offline disc carries the package repository, so the default product
-// selection installs with no network. Questions take their default answer.
+// selection and the guest agent install with no network. Questions take their
+// default answer. The agent's udev rule starts it whenever its port appears.
 pub(super) fn profile(user: &str, hostname: &str, hash: &str) -> String {
     serde_json::json!({
         "product": {"id": "openSUSE_Leap"},
         "hostname": {"static": hostname},
         "user": {"fullName": user, "userName": user, "password": hash, "hashedPassword": true},
         "storage": {"drives": [{"search": "/dev/sda", "partitions": [{"generate": "default"}]}]},
+        "software": {"packages": ["qemu-guest-agent"]},
         "questions": {"policy": "auto"},
         "scripts": {"post": [{"name": "boxcraft.sh", "chroot": true, "content": POST}]},
     })
@@ -64,7 +67,10 @@ fn profile_installs_offline_onto_the_whole_disk_and_reports_completion() {
     assert_eq!(json["storage"]["drives"].as_array().unwrap().len(), 1);
     assert_eq!(json["storage"]["drives"][0]["search"], "/dev/sda");
     // No extra repository, registration or network section: the disc is the only source.
-    assert!(json.get("software").is_none() && json.get("network").is_none());
+    assert!(json.get("network").is_none() && json["software"].get("extraRepositories").is_none());
+    // Packages are added to the default selection, which stays as the product defines it.
+    assert!(json["software"].get("patterns").is_none());
+    assert!(json["software"]["packages"].as_array().unwrap().contains(&"qemu-guest-agent".into()));
     let post = json["scripts"]["post"][0]["content"].as_str().unwrap();
     assert!(post.trim_end().ends_with("echo BOXCRAFT_INSTALLED >/dev/ttyS0"));
     assert!(RECIPE.append.contains("inst.finish=poweroff"));

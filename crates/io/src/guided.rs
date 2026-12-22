@@ -1,6 +1,8 @@
 //! Unattended install recipes, one file each, offline unless a recipe is marked online. Labels and filenames are never proof of eligibility.
+mod agent;
 mod boot;
 mod kickstart;
+pub use agent::Agent;
 pub use boot::{BootModes, boot_modes};
 
 use crate::catalog;
@@ -83,6 +85,8 @@ pub struct Recipe {
     /// installer outbound NAT and downloads packages from that server, so the installed
     /// system is not pinned by any checksum here. The user must agree before it starts.
     pub online: Option<&'static str>,
+    /// Where the installed guest gets the QEMU guest agent.
+    pub agent: Agent,
     /// Writes the answer file into private memory-backed storage.
     stage: fn(&Stage) -> Result<Staged, String>,
 }
@@ -125,6 +129,20 @@ impl Recipe {
                 self.os
             )
         })
+    }
+    /// What the review says about the QEMU guest agent, so a download at first boot is never a surprise.
+    pub fn agent_notice(&self) -> String {
+        const USES: &str = "BoxCraft uses it to read the guest's addresses, set its clock and shut it down cleanly, and to copy files and run commands where the distribution's agent allows them.";
+        match (self.agent, self.online) {
+            (Agent::Setup, None) => format!("{} setup installs the QEMU guest agent from the disc. {USES}", self.os),
+            (Agent::Setup, Some(server)) => {
+                format!("{} setup installs the QEMU guest agent from {server} with the other packages. {USES}", self.os)
+            }
+            (Agent::FirstBoot(server), _) => format!(
+                "The {os} disc does not carry the QEMU guest agent. At its first boot with a network, the guest downloads it from {server}, starts it and removes the job that did this; a boot without a network leaves the job for the next one. BoxCraft does not pin that package: the guest's package manager checks its signature. {USES}",
+                os = self.os
+            ),
+        }
     }
     pub fn requirements(&self) -> String {
         format!(
@@ -396,6 +414,20 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_review_says_where_each_guest_gets_its_agent() {
+        for recipe in RECIPES {
+            let notice = recipe.agent_notice();
+            assert!(notice.contains("QEMU guest agent"), "{notice}");
+            match recipe.agent {
+                Agent::FirstBoot(server) => {
+                    assert!(notice.contains(server) && notice.contains("first boot"), "{notice}")
+                }
+                Agent::Setup => assert!(!notice.contains("first boot"), "{notice}"),
+            }
+        }
+    }
 
     #[test]
     fn reject_ambiguous_identity_and_unusable_passwords() {

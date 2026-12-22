@@ -1,5 +1,5 @@
 //! openSUSE Leap 16.0 offline installer: the same Agama profile as Leap 16.1 on the older disc.
-use super::{Recipe, leap};
+use super::{Agent, Recipe, leap};
 
 pub static RECIPE: Recipe = Recipe {
     os: "openSUSE Leap",
@@ -13,5 +13,6 @@ pub static RECIPE: Recipe = Recipe {
     initrd: "/boot/x86_64/loader/initrd",
     append: "inst.finish=poweroff console=tty0 ---",
     online: None,
+    agent: Agent::Setup,
     stage: leap::stage,
 };

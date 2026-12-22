@@ -1020,6 +1020,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             if let Some(notice) = recipe.and_then(|recipe| recipe.online_notice()).filter(|_| !online) {
                 return Err(format!("{notice} Pass --online to agree.").into());
             }
+            if let Some(recipe) = recipe {
+                eprintln!("{}", recipe.agent_notice());
+            }
             let mut last = String::new();
             let _session = manager.install(id, &iso, &account, online, &mut |phase| {
                 if phase != last {
@@ -1028,8 +1031,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 }
                 true
             })?;
+            let guest_agent = recipe.map(|recipe| recipe.agent_notice());
             let recipe = recipe.map(|recipe| recipe.name());
-            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":recipe})
+            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":recipe,"guest_agent":guest_agent})
         }
         Command::Log { id } => {
             let log = open()?.launch_log(id)?;
