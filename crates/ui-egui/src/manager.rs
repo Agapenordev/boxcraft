@@ -1734,24 +1734,6 @@ impl Desktop {
         }
         if disk_actions && attached && !snapshots && engine == Some(boxcraft_engine::DiskEngine::Qemu) {
             caption(ui, "Disk snapshots currently require BIOS firmware.");
-            // What the other engine of a Mac would have given, said once where its buttons are missing.
-            if APPLE_MANAGED_HOST && attached && !live {
-                match engine {
-                    Some(boxcraft_engine::DiskEngine::Apple) => caption(
-                        ui,
-                        "This disk belongs to Apple Virtualization: no snapshots, clone, resize, export, suspend or Trash. A disk never changes its engine.",
-                    ),
-                    Some(boxcraft_engine::DiskEngine::Qemu) if !cfg.clipboard.is_off() => caption(
-                        ui,
-                        "This disk belongs to QEMU, which has no shared clipboard on a Mac yet. This machine has it turned on and will not start until it is turned off in Settings.",
-                    ),
-                    Some(boxcraft_engine::DiskEngine::Qemu) => caption(
-                        ui,
-                        "This disk belongs to QEMU: no shared clipboard on a Mac yet. A disk never changes its engine.",
-                    ),
-                    _ => {}
-                }
-            }
         }
     }
 }

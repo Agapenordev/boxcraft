@@ -654,7 +654,7 @@ struct Options {
     #[arg(long)]
     serial: Option<Serial>,
     /// true or false. Let the desktop console send host clipboard text to a guest running spice-vdagent.
-    /// A macOS host shares the clipboard automatically, and only when both directions are true.
+    /// On a Mac an Apple disk shares the clipboard automatically, and only when both directions are true.
     #[arg(long)]
     clipboard_to_guest: Option<bool>,
     /// true or false. Let the desktop console copy clipboard text from a guest running spice-vdagent.

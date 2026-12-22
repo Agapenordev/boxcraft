@@ -96,9 +96,9 @@ fn engine_line(engine: DiskEngine, config: &Definition, firmware: Option<Firmwar
     match engine {
         DiskEngine::Qemu => {
             // An offline snapshot covers the disk only, so a UEFI machine, whose variables are a second file, has none.
-            let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", "snapshots and ") };
+            let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", " Lacks snapshots.") };
             format!(
-                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, shared folders over 9p, and a guest that keeps running in the background and can be reconnected. Lacks {lacks}a shared clipboard.",
+                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, shared folders over 9p, clipboard text in the directions you allow, from the console's Devices menu, and a guest that keeps running in the background and can be reconnected.{lacks}",
                 qemu_label(config)
             )
         }
@@ -326,13 +326,6 @@ impl Review {
         if self.engine == Some(DiskEngine::Apple) && config.tpm {
             Text::new(
                 "This machine has a TPM, which Apple Virtualization does not provide. With this disk it will not start until the TPM is turned off (boxcraft-cli edit --tpm false).",
-            )
-            .show(ui);
-        }
-        // A QEMU disk guest on a Mac refuses to start with a shared clipboard on. It has shared folders over 9p.
-        if self.engine == Some(DiskEngine::Qemu) && super::APPLE_MANAGED_HOST && !config.clipboard.is_off() {
-            Text::new(
-                "This machine has a shared clipboard, which QEMU does not offer on a Mac yet. With a QEMU disk it will not start until it is turned off. Apple Virtualization has one.",
             )
             .show(ui);
         }
