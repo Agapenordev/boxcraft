@@ -200,6 +200,34 @@ impl Host {
     }
 }
 
+/// The CPUs this computer gives a guest: what the OS lets this process run on. `None` when the OS does not say.
+pub fn cpu_count() -> Option<usize> {
+    std::thread::available_parallelism().ok().map(usize::from)
+}
+
+/// Refuse more virtual CPUs than this computer has. A library can come from a bigger computer, so the model
+/// accepts such a definition and this check runs where one is created, edited or started.
+pub fn cpus_fit(config: &boxcraft_model::Definition) -> Result<(), String> {
+    cpus_within(config.cpus, cpu_count())
+}
+
+/// An unknown host count refuses nothing.
+fn cpus_within(cpus: u16, host: Option<usize>) -> Result<(), String> {
+    match host {
+        Some(host) if usize::from(cpus) > host => {
+            let (has, range) = if host == 1 {
+                ("1 CPU".to_owned(), "1 virtual CPU".to_owned())
+            } else {
+                (format!("{host} CPUs"), format!("1–{host} virtual CPUs"))
+            };
+            Err(format!(
+                "This computer has {has}, so a machine here can have {range}, not {cpus}. Lower Virtual CPUs in Settings → Hardware (edit --cpus)."
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// This computer's memory in MiB: all of it, and what the OS says programs can still be given without
 /// swapping. A figure the OS does not report is absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,6 +285,21 @@ pub(crate) fn memory_free(config: &boxcraft_model::Definition, available: Option
             config.memory_mib
         )),
         _ => Ok(()),
+    }
+}
+
+#[test]
+fn virtual_cpus_are_bound_by_the_host_count_when_it_is_known() {
+    assert_eq!((cpus_within(8, Some(8)), cpus_within(1, Some(1)), cpus_within(1024, None)), (Ok(()), Ok(()), Ok(())));
+    let refused = cpus_within(9, Some(8)).unwrap_err();
+    assert!(refused.contains("has 8 CPUs") && refused.contains("1–8") && refused.contains("not 9"), "{refused}");
+    assert!(cpus_within(2, Some(1)).unwrap_err().contains("has 1 CPU,"));
+    // The probe is the bound every start uses.
+    let host = cpu_count().and_then(|n| u16::try_from(n).ok()).filter(|&n| n < 1024);
+    if let Some(host) = host {
+        let config = |cpus| boxcraft_model::Definition { cpus, ..Default::default() };
+        assert_eq!(cpus_fit(&config(host)), Ok(()));
+        assert!(cpus_fit(&config(host + 1)).unwrap_err().contains(&format!("not {}", host + 1)));
     }
 }
 

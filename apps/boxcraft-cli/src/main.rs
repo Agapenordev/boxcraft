@@ -302,7 +302,7 @@ enum Command {
     /// x86-64 disk guests). BoxCraft has no service that runs before login: call this from your own login script.
     /// A machine that fails to start is listed under `failed` and the others still start.
     Autostart,
-    /// Set a running disk guest's clock from this computer's, for example after the host slept (Linux x86-64).
+    /// Set a running disk guest's clock from this computer's, for example after the host slept (on a Linux x86-64 or Apple silicon host).
     /// The guest must run qemu-guest-agent. `power UUID resume` does this by itself.
     SyncTime { id: MachineId },
     /// Query the persistent session and last installer state.
@@ -619,6 +619,9 @@ enum Command {
         /// Allow start and power requests to a pvesh node. A BoxCraft provider is allowed on its server.
         #[arg(long)]
         allow_power: bool,
+        /// After an error, also print what SSH and the remote shell reported.
+        #[arg(long)]
+        diagnostics: bool,
         #[command(subcommand)]
         request: RemoteRequest,
     },
@@ -674,6 +677,7 @@ struct Options {
     /// is recognized, and is labelled Other otherwise.
     #[arg(long)]
     guest: Option<String>,
+    /// Virtual CPUs, from 1 to the number of CPUs this computer has.
     #[arg(long)]
     cpus: Option<u16>,
     /// Sockets the virtual CPUs are split across evenly, for QEMU guests on Linux. 1 is the default.
@@ -1153,6 +1157,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             } else {
                 manager.start_foreground(id, installer.as_deref(), &devices)?
             };
+            let notice = session.notice();
             // A Hyper-V guest ends with its session, so stay until VMConnect closes or it powers off.
             // QEMU for Windows cannot detach either: its guest ends with this command.
             if cfg!(target_os = "windows") {
@@ -1175,7 +1180,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 (false, Some(_)) => "installer",
                 (false, None) => "disk",
             };
-            json!({"id":id,"state":manager.machine_state(id)?,"boot":boot})
+            let mut result = json!({"id":id,"state":manager.machine_state(id)?,"boot":boot});
+            if let Some(notice) = notice {
+                eprintln!("{notice}");
+                result["notice"] = json!(notice);
+            }
+            result
         }
         Command::Install {
             id,
@@ -1652,11 +1662,20 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             return Err("This moves the folder and its disk to BoxCraft Trash. Add --confirm to continue.".into());
         }
         Command::KeptDisks { trash: None, .. } => json!({"kept_disks": open()?.kept_disks()?}),
-        Command::Remote { destination, request, ssh_config, allow_power } => {
+        Command::Remote { destination, request, ssh_config, allow_power, diagnostics } => {
             if cli.library.is_some() {
                 return Err("For remote access, the library is selected on the server.".into());
             }
-            remote_request(&destination, ssh_config.as_deref(), allow_power, request)?
+            remote_request(&destination, ssh_config.as_deref(), allow_power, request).map_err(|error| {
+                let reported = remote::diagnostics(&*error);
+                match (reported.is_empty(), diagnostics) {
+                    (true, _) => error,
+                    (false, true) => format!("{error}\nSSH reported:\n{reported}").into(),
+                    (false, false) => {
+                        format!("{error} Add --diagnostics before the request to see what SSH reported.").into()
+                    }
+                }
+            })?
         }
         Command::Rest { port, token_file, machine, allow_write } => {
             rest::serve(library, machine, allow_write, port, &token_file)?;
@@ -1752,15 +1771,11 @@ fn remote_request(
         remote::request(destination, ssh_config, operation)
     };
     let node = || remote::pve::Node::probe(destination, ssh_config);
-    let neither = |first: Box<dyn std::error::Error>, second: Box<dyn std::error::Error>| {
-        format!("No BoxCraft provider answered ({first}), and the host did not answer as a pvesh node ({second})")
-    };
+    let ask = |operation| move || remote::request(destination, ssh_config, operation);
     Ok(match request {
-        RemoteRequest::Host {} => match remote::request(destination, ssh_config, remote::Operation::Host {}) {
-            Ok(value) => value,
-            Err(first) => {
-                let node = node().map_err(|second| neither(first, second))?;
-                json!({
+        RemoteRequest::Host {} => {
+            remote::provider_or_node(destination, ssh_config, ask(remote::Operation::Host {}), |node| {
+                Ok(json!({
                     "kind": "pvesh",
                     "node": node.name.as_str(),
                     "version": node.version,
@@ -1770,13 +1785,14 @@ fn remote_request(
                         "power": allow_power, "interactive_console": false,
                     },
                     "not_offered": remote::pve::NOT_OFFERED,
-                })
-            }
-        },
-        RemoteRequest::List {} => match remote::request(destination, ssh_config, remote::Operation::List {}) {
-            Ok(value) => value,
-            Err(first) => json!(node().and_then(|node| node.list()).map_err(|second| neither(first, second))?),
-        },
+                }))
+            })?
+        }
+        RemoteRequest::List {} => {
+            remote::provider_or_node(destination, ssh_config, ask(remote::Operation::List {}), |node| {
+                Ok(json!(node.list()?))
+            })?
+        }
         RemoteRequest::Status { id: Machine(id) } => provider(remote::Operation::Status { id })?,
         RemoteRequest::Start { id: Machine(id) } => provider(remote::Operation::Start { id })?,
         RemoteRequest::Power { id: Machine(id), action, confirm } => {
