@@ -10,7 +10,7 @@ use boxcraft_engine::{Control, SnapshotAction};
 use boxcraft_provider::pve::{NodePower, VmId};
 use boxcraft_provider::{self as remote, Power};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -833,7 +833,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Licenses { show: Some(name) } => {
             let notices = boxcraft_engine::third_party::third_party();
             let bundle = notices.bundle.ok_or(boxcraft_engine::third_party::NO_BUNDLE)?;
-            print!("{}", boxcraft_engine::third_party::license_text(&bundle, &name)?);
+            emit(&boxcraft_engine::third_party::license_text(&bundle, &name)?)?;
             return Ok(None);
         }
         Command::Credits => json!(boxcraft_engine::credits::credits()),
@@ -1388,7 +1388,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 std::fs::File::open(file)?.take(65_537).read_to_string(&mut text)?;
                 manager.set_raw_config(id, &text)?;
             }
-            println!("{}", manager.raw_config(id)?);
+            emit(&format!("{}\n", manager.raw_config(id)?))?;
             return Ok(None);
         }
         Command::Remove { id, trash_disk: true, confirm: true } => {
@@ -1458,11 +1458,39 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             return Ok(None);
         }
         Command::Rpc => {
-            rpc::serve(open()?)?;
+            rpc::serve(open()?).map_err(StdoutClosed::or_error)?;
             return Ok(None);
         }
     };
     Ok(Some(value))
+}
+
+/// The reader of standard output went away, as in `boxcraft-cli catalog | head`. Nobody is left to
+/// read the rest, so the CLI stops without a message instead of panicking in `println!`.
+#[derive(Debug)]
+struct StdoutClosed;
+
+impl StdoutClosed {
+    fn or_error(error: std::io::Error) -> Box<dyn std::error::Error> {
+        match error.kind() {
+            std::io::ErrorKind::BrokenPipe => Box::new(Self),
+            _ => Box::new(error),
+        }
+    }
+}
+
+impl std::fmt::Display for StdoutClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("standard output is closed")
+    }
+}
+
+impl std::error::Error for StdoutClosed {}
+
+/// Writes `text` to standard output and flushes it, reporting a closed pipe as [`StdoutClosed`].
+fn emit(text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = std::io::stdout().lock();
+    output.write_all(text.as_bytes()).and_then(|()| output.flush()).map_err(StdoutClosed::or_error)
 }
 
 /// A machine on a remote host: a UUID in a BoxCraft library, or a VM number on a pvesh node.
@@ -1591,13 +1619,13 @@ fn main() -> std::process::ExitCode {
 }
 
 fn execute() -> std::process::ExitCode {
-    match run(Cli::parse()) {
-        Ok(value) => {
-            if let Some(value) = value {
-                println!("{value}");
-            }
-            std::process::ExitCode::SUCCESS
-        }
+    let result = run(Cli::parse()).and_then(|value| match value {
+        Some(value) => emit(&format!("{value}\n")),
+        None => Ok(()),
+    });
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) if error.is::<StdoutClosed>() => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("boxcraft-cli: {error}");
             std::process::ExitCode::FAILURE
