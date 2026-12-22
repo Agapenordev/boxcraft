@@ -14,6 +14,7 @@ mod guest_icons;
 mod guest_tools;
 mod guests;
 mod install;
+mod macos;
 mod manager;
 mod media_library;
 mod network;
@@ -643,10 +644,15 @@ impl Desktop {
     }
 
     fn choose_iso(&mut self, machine: Option<MachineId>) {
-        self.dialogs.ask(
-            FileDialog::open().title("Choose a trusted installer image").filter("ISO image", &["iso"]),
-            Pick::Installer(machine),
-        );
+        let dialog = FileDialog::open().title("Choose a trusted installer image").filter("ISO image", &["iso"]);
+        // A new machine on a Mac with Apple silicon may also start from a macOS restore image.
+        let dialog = if APPLE_MANAGED_HOST && machine.is_none() && self.editor.as_ref().is_some_and(|e| e.id.is_none())
+        {
+            dialog.filter("macOS restore image", &["ipsw"])
+        } else {
+            dialog
+        };
+        self.dialogs.ask(dialog, Pick::Installer(machine));
     }
 
     fn choose_floppy(&mut self, machine: Option<MachineId>) {
@@ -707,6 +713,10 @@ impl Desktop {
         {
             // Settings for an existing machine: swap the disc and keep its hardware.
             editor.iso = Some(path);
+        } else if let Some(editor) = &mut self.editor
+            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ipsw"))
+        {
+            editor.choose_macos(Some(path));
         } else if let Some(editor) = &mut self.editor {
             match plan_install_with(&path, &self.preferences.get().new_machine()) {
                 Ok(plan) => editor.suggest(path, plan),
@@ -747,6 +757,13 @@ impl Desktop {
         self.filter.clear();
         self.select(Some(id));
         self.message = "Machine definition saved".into();
+        // A definition allocates nothing, so it is saved. Creating the disk refuses until the capacity fits.
+        if let Ok(machine) = self.manager.get(id)
+            && machine.disk.is_none()
+            && let Some(reason) = self.manager.disk_space_shortfall(machine.config.disk_gib)
+        {
+            self.message = format!("Machine definition saved without a disk. {reason}");
+        }
         if iso.as_ref() != self.media.get(&id) {
             self.set_media(id, iso);
         }
