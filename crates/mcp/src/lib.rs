@@ -145,6 +145,19 @@ impl LibraryTools {
             "host_capabilities" => json!(Host::probe()),
             "list_machines" => self.inventory()?,
             "installer_catalog" => installers(),
+            "list_kept_disks" => {
+                // Paths stay outside MCP. A single-machine session sees only its own machine's folder.
+                let kept: Vec<_> = open()?
+                    .kept_disks()?
+                    .into_iter()
+                    .filter(|kept| self.machine.is_none_or(|id| kept.id == id))
+                    .map(|kept| {
+                        json!({"id":kept.id, "name":kept.name, "guest":kept.guest, "cpus":kept.cpus,
+                               "memory_mib":kept.memory_mib, "bytes_on_host":kept.bytes_on_host, "engine":kept.engine})
+                    })
+                    .collect();
+                json!({"kept_disks":kept})
+            }
             "get_machine" => json!(open()?.get(id()?)?),
             "machine_activity" => {
                 let id = id()?;
@@ -212,8 +225,12 @@ impl LibraryTools {
             }
             // Check the grant at execution too, independently of advertised schemas.
             _ if !self.allow_write => return Err("This session is read-only".into()),
-            "create_machine" if self.machine.is_some() => {
+            "create_machine" | "restore_kept_disk" if self.machine.is_some() => {
                 return Err("Machine creation is disabled in single-machine sessions".into());
+            }
+            "restore_kept_disk" => {
+                let name = args["name"].as_str().map(str::to_owned);
+                json!(open()?.restore_kept_disk(id()?, name)?)
             }
             "create_machine" => {
                 let mut config = json!(Definition::default());
@@ -338,7 +355,7 @@ impl Tools for LibraryTools {
     fn list(&mut self) -> Vec<Value> {
         let mut tools = schema::definitions(self.allow_write, self.allow_capture, self.allow_input());
         if self.machine.is_some() {
-            tools.retain(|tool| tool["name"] != "create_machine");
+            tools.retain(|tool| !matches!(tool["name"].as_str(), Some("create_machine" | "restore_kept_disk")));
         }
         tools
     }

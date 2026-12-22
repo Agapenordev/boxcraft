@@ -70,7 +70,7 @@ impl DriverDisc {
 }
 pub use setup::{SetupPlan, plan_install, plan_install_with};
 use std::path::{Path, PathBuf};
-pub use storage::{DiskRemoval, EngineChoice, EngineOffer, KeptDisk, disk_engines, keep_hyperv_disks};
+pub use storage::{DiskRemoval, EngineChoice, EngineOffer, KeptDisk, RestoredDisk, disk_engines, keep_hyperv_disks};
 pub use support::SupportBundle;
 use thiserror::Error;
 
@@ -191,6 +191,8 @@ impl Manager {
         let _lease = self.edit_guard(id)?;
         // An interrupted CLI can leave the files of a stopped live session behind.
         self.end_live(id);
+        // Before the definition goes, so the folder that stays says what it was and can become it again.
+        self.keep_definition(id);
         let mut next = self.library.clone();
         next.machines.retain(|m| m.id != id);
         self.commit(next)?;

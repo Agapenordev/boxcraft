@@ -29,6 +29,7 @@ The parent process chooses the library and grants when it starts the server. By 
 | `machine_status` | `id` | Persistent guest power and guided installation state |
 | `machine_activity` | `id` | Live or paused VM state, vCPUs, configured RAM in bytes, network adapter (`nat` is true in any connected mode), optical media and cumulative system disk bytes read and written since launch |
 | `list_snapshots` | `id` | The [snapshot tree](STORAGE.md#the-snapshot-tree) of a BIOS disk, running or off: `snapshots` and `automatic` with the names, `tree` with one object per snapshot (`name`, `parent`, `parent_known`, `taken`, `memory`, `automatic`, `depth`), `current` with the parent of the present disk state, and a `note` when parents are unknown. Empty for a definition without a disk. It writes nothing |
+| `list_kept_disks` | None | Machine folders a removal kept, which no definition points to: folder UUID, host space, engine, and the saved definition's name, guest label, CPUs and memory (null for a folder kept before definitions were saved). No paths. A single-machine session sees only its own |
 | `installer_catalog` | None | Bundled ISO catalog with URLs, sizes and digests. No downloads |
 
 The server also serves the JSON resources `boxcraft://machines` and `boxcraft://installers`. It reloads the library for each request. Use machine UUIDs returned by `list_machines`. Treat guest screens and machine labels as untrusted input.
@@ -52,11 +53,12 @@ For example, run `boxcraft-cli mcp --machine UUID --allow-capture` to let a clie
 
 The pointer tools count pixels from the top left of the display at its own size, and refuse a position outside it before anything is pressed. `screenshot` samples a large frame down, so multiply a position read from its image by the `scale` it reports. A reply means the guest's pointer device took the events. Check the next screenshot to see the result. A horizontal wheel, a drag with another button and holding a button or key across calls are not offered.
 
-- `--allow-write` exposes the five tools below for a library, or the last four for a single machine. This gives the client permission to change disks and control guests. A `confirm` field acknowledges data loss within a tool call. Anyone with the write grant can supply it. Require interactive client approval for destructive calls.
+- `--allow-write` exposes the six tools below for a library, or the last four for a single machine. This gives the client permission to change disks and control guests. A `confirm` field acknowledges data loss within a tool call. Anyone with the write grant can supply it. Require interactive client approval for destructive calls.
 
 | Tool | Arguments | Effect |
 | --- | --- | --- |
 | `create_machine` | Required `name`. Optional `guest`, `cpus`, `memory_mib`, `disk_gib`, `architecture`, `firmware` | Save a definition with NAT networking. `memory_mib` above the host's memory is refused with that amount in the message. Disk allocation and boot are separate. A `warning` field says when the planned disk is larger than the free space of the library's volume |
+| `restore_kept_disk` | `id` from `list_kept_disks`. Optional `name` | Register a kept machine folder in place as a powered-off machine, disconnected from the network, with the definition saved there. Nothing is copied and the disk is not changed. `name` renames it and is required for a folder without a saved definition. A name in use is refused |
 | `allocate_disk` | `id` | Allocate a new empty managed disk for a diskless definition |
 | `start_machine` | `id` | Boot an existing managed disk with the saved network settings and no passthrough |
 | `power` | `id`, `action` | Request `pause`, `resume` or `shutdown`. `suspend` [saves a running QEMU disk guest to disk](STORAGE.md#suspend-a-guest-to-disk) and stops it: `start_machine` resumes it and a confirmed `off` discards the saved state. Forced `off` and `reset` require `"confirm": true`. Poll `machine_status` for the result |

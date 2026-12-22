@@ -1824,7 +1824,7 @@ impl Desktop {
 pub(super) fn kept_note(kept: Option<boxcraft_engine::KeptDisk>) -> String {
     match kept {
         Some(kept) => format!(
-            "Its folder and disk were kept at {} ({} on this computer). File → Disks and media lists kept disks and moves one to BoxCraft Trash, as `boxcraft-cli kept-disks` does.",
+            "Its folder and disk were kept at {} ({} on this computer). File → Disks and media lists kept disks, makes one a machine again or moves it to BoxCraft Trash, as `boxcraft-cli kept-disks` does.",
             kept.path.display(),
             activity::bytes(kept.bytes_on_host)
         ),
