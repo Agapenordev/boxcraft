@@ -224,6 +224,7 @@ impl Manager {
             devices: &Default::default(),
             optical: None,
             installer: false,
+            disc_prompt: false,
             floppy: None,
             setup: None,
         })
