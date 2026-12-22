@@ -23,6 +23,7 @@ pub use media_library::{
     TrashedFrom,
 };
 mod network;
+pub use network::forwards_host;
 mod organize;
 pub(crate) use organize::now;
 mod persistent;
@@ -37,6 +38,7 @@ mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
 mod shares;
+pub use shares::shares_host;
 mod snaptree;
 pub use snaptree::{CurrentState, SnapshotNode, SnapshotRow, SnapshotTree, snapshot_listing};
 mod startable;

@@ -1361,8 +1361,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let mut manager = open()?;
             if clear || !rule.is_empty() {
                 // Only QEMU applies them. Clearing stays possible everywhere.
-                if !rule.is_empty() && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-                    return Err("Port forwarding requires a Linux x86-64 host. Rules saved elsewhere are kept and stay inactive here.".into());
+                if !rule.is_empty() {
+                    boxcraft_engine::forwards_host()?;
                 }
                 manager.set_forwards(id, rule)?;
             }
@@ -1379,13 +1379,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let mut manager = open()?;
             if clear || !folder.is_empty() {
                 // QEMU on Linux and Apple's framework serve folders. Hyper-V has no backend for them.
-                if !folder.is_empty()
-                    && !cfg!(any(
-                        all(target_os = "linux", target_arch = "x86_64"),
-                        all(target_os = "macos", target_arch = "aarch64")
-                    ))
-                {
-                    return Err("Shared folders require a Linux x86-64 or Apple silicon host. Folders saved elsewhere are kept and stay inactive here.".into());
+                if !folder.is_empty() {
+                    boxcraft_engine::shares_host()?;
                 }
                 manager.set_shares(id, folder)?;
             }
