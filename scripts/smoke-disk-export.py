@@ -5,6 +5,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import os
+
+# No preferences file of the person running this decides what a new machine gets.
+os.environ["BOXCRAFT_CONFIG_DIR"] = ""
 
 
 def call(*args):
@@ -30,7 +34,9 @@ def main(cli):
         for ext, driver in [("vdi", "vdi"), ("vhd", "vpc"), ("vmdk", "vmdk")]:
             destination = root / f"guest disk.{ext}"
             exported = call(*cli, "export-disk", id_, destination)
-            assert exported == {"format": ext, "image": str(destination.resolve())}
+            assert (exported["format"], exported["image"]) == (ext, str(destination.resolve()))
+            # The result says what a disk file leaves out: here the settings and the snapshot taken above.
+            assert exported["carried"] and any("Snapshots" in line for line in exported["not_carried"])
             info = call("qemu-img", "info", "--output=json", "-f", driver, destination)
             assert info["format"] == driver and info["virtual-size"] == 1024 ** 3
             assert "backing-filename" not in info
