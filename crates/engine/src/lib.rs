@@ -8,7 +8,7 @@ pub use guest_tools::{GuestTools, PACKAGES as GUEST_PACKAGES, SCOPE as GUEST_TOO
 mod autosnap;
 pub mod credits;
 mod describe;
-pub use describe::{Place, Setting, describe};
+pub use describe::{Here, Place, Runner, Setting, describe, describe_for};
 mod network;
 mod organize;
 pub(crate) use organize::now;

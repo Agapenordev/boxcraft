@@ -2,7 +2,7 @@
 //! definition as JSON is under Advanced. The engine describes, validates and saves it.
 use super::*;
 use crate::drives::Response;
-use boxcraft_engine::{Place, Refusal, Setting, describe};
+use boxcraft_engine::{Here, Place, Refusal, Runner, Setting, describe_for};
 use craft_ui::text::SelectableText;
 
 pub(super) struct Raw {
@@ -21,6 +21,8 @@ pub(super) struct Raw {
     advanced: bool,
     /// The start command for the saved definition, or why there is none.
     qemu: Option<Result<String, String>>,
+    /// What runs this machine here, found once: it decides which settings this computer reads.
+    runner: Runner,
 }
 
 /// The groups in page order, with the Settings button of those that have one.
@@ -42,9 +44,10 @@ fn own_page(place: Place, disk: bool) -> Option<&'static str> {
     }
 }
 
-/// Whether this computer reads the setting. A Linux-only one is kept as saved everywhere else.
+/// Whether this computer reads the setting for this machine. One it cannot honour yet stays with the
+/// settings in use, because the machine does not start while it is on.
 fn used_here(setting: &Setting) -> bool {
-    PERSISTENT_HOST || !setting.linux_only
+    setting.here != Here::Unused
 }
 
 /// The settings whose value differs, as (label, saved value, edited value).
@@ -98,6 +101,11 @@ fn row(ui: &mut Ui, setting: &Setting, was: Option<&str>, refusal: Option<&Refus
                 note(ui, &format!("Saved: {was}"));
             }
             note(ui, setting.about);
+            match (setting.here, setting.here.note()) {
+                (Here::Refused, Some(text)) => problem(ui, &text),
+                (_, Some(text)) => note(ui, &text),
+                _ => {}
+            }
             if let Some(refusal) = refusal.filter(|r| r.setting.as_deref().is_some_and(|path| setting.holds(path))) {
                 problem(ui, &refusal.message);
             }
@@ -137,6 +145,7 @@ impl Raw {
             error: String::new(),
             advanced: false,
             qemu,
+            runner: manager.runner(id),
         })
     }
 
@@ -149,14 +158,14 @@ impl Raw {
         self.error.clear();
         (self.draft, self.refusal) = match manager.check_raw_config(id, &self.text) {
             _ if self.text == self.saved => (None, None),
-            Ok(edited) => (Some(describe(&edited)), None),
+            Ok(edited) => (Some(describe_for(&edited, self.runner)), None),
             Err(refusal) => (None, Some(refusal)),
         };
     }
 
     pub fn show(&mut self, ui: &mut Ui, manager: &Manager, machine: &Machine) -> Response {
         self.check(manager, machine.id);
-        let saved = describe(machine);
+        let saved = describe_for(machine, self.runner);
         let shown = self.draft.as_ref().unwrap_or(&saved);
         let changed = changes(&saved, shown);
         let edited = self.text != self.saved;
@@ -239,11 +248,11 @@ impl Raw {
                 },
             );
             ui.add_space(14.);
-            if !PERSISTENT_HOST {
+            if shown.iter().any(|setting| !used_here(setting)) {
                 title(ui, "Kept for Linux computers");
                 caption(
                     ui,
-                    "BoxCraft on a Linux computer uses these settings. This computer keeps them as saved and does not read them. They can be changed under Advanced.",
+                    "BoxCraft on a Linux computer uses these settings. For this machine, this computer keeps them as saved and does not read them. They can be changed under Advanced.",
                 );
                 ui.add_space(6.);
                 for place in GROUPS.map(|group| group.0).into_iter().chain([Place::Forwarding, Place::RemoteDisplay]) {
@@ -338,7 +347,7 @@ mod tests {
         let mut manager = Manager::open(Some(dir.path().join("lab.json"))).unwrap();
         let id = manager.create(Definition { name: "Lab".into(), ..Default::default() }).unwrap();
         let mut page = Raw::new(&manager, id).unwrap();
-        let saved = describe(manager.get(id).unwrap());
+        let saved = describe_for(manager.get(id).unwrap(), manager.runner(id));
         page.check(&manager, id);
         assert!(page.draft.is_none() && page.refusal.is_none(), "an untouched page shows the saved settings");
 

@@ -104,6 +104,14 @@ fn walk_the_desktop_offscreen() {
                 }
                 None => log += &format!("NOT FOUND {rest}\n"),
             },
+            // Keyboard focus, as a screen reader or Tab puts it there. `key Enter` or `key Space` then presses it.
+            "focus" => match find(&fixture, rest, false) {
+                Some(target) => {
+                    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &target);
+                    fixture.settle();
+                }
+                None => log += &format!("NOT FOUND {rest}\n"),
+            },
             "double" => match fixture.by_label(rest) {
                 Some(target) => {
                     let pos = target.center();
@@ -294,6 +302,47 @@ fn a_disabled_start_says_why_and_machine_keys_run_only_the_commands_that_are_on(
     fixture.settle();
     assert_eq!(asked(&app), (false, true));
     assert_eq!(app.borrow().0.as_ref().expect("desktop").manager.machines().len(), 1);
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A command key pressed while the search field has the keys is not a manager command: the field is being typed in.
+#[test]
+fn machine_keys_do_nothing_while_a_text_field_has_the_keys() {
+    use craft_keymap::{Chord, Key, Mods};
+    let folder = std::env::temp_dir().join(format!("boxcraft-typing-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let mut manager = Manager::open(Some(library.clone())).expect("library");
+    manager.create(boxcraft_engine::Definition { name: "Keys".into(), ..Default::default() }).expect("machine");
+    let app = Rc::new(RefCell::new(Late(None, library)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    // Whether Remove asked its question, and whether another page (New machine, Settings) took the manager's place.
+    let state = |app: &Rc<RefCell<Late>>| {
+        let app = app.borrow();
+        let desktop = app.0.as_ref().expect("desktop");
+        (desktop.confirm_remove, desktop.busy())
+    };
+    let search = fixture.by_label("Search machines").expect("search field");
+    fixture.click(&search);
+    fixture.settle();
+    fixture.type_text("ke");
+    fixture.settle();
+    for key in [Key::R, Key::N, Key::S, Key::O, Key::L, Key::E] {
+        fixture.chord(Chord::new(Mods::CMD, key));
+        fixture.settle();
+        assert_eq!(state(&app), (false, false), "{key:?} ran a command from the search field");
+    }
+    assert_eq!(app.borrow().0.as_ref().expect("desktop").filter, "ke");
+    // Away from the field the same key asks its question again.
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    fixture.settle();
+    fixture.chord(Chord::new(Mods::CMD, Key::R));
+    fixture.settle();
+    assert_eq!(state(&app), (true, false));
     drop(fixture);
     let _ = std::fs::remove_dir_all(folder);
 }
