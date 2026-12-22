@@ -312,7 +312,7 @@ enum Command {
         #[arg(long, conflicts_with = "rule")]
         clear: bool,
     },
-    /// Show or set how many automatic snapshots a BIOS disk guest keeps (Linux x86-64). One is taken before each
+    /// Show or set how many automatic snapshots a BIOS disk guest keeps (Linux x86-64, or a QEMU disk on an Apple silicon Mac). One is taken before each
     /// start from disk and the oldest automatic ones are deleted. --keep 0 turns them off.
     AutoSnapshot {
         id: MachineId,

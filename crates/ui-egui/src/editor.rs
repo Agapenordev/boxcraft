@@ -1076,7 +1076,9 @@ impl Editor {
         }
         ui.add_space(14.);
         super::section(ui, "Snapshots");
-        let why = if !super::DISK_COPY_HOST {
+        let why = if super::APPLE_MANAGED_HOST {
+            "This window has no Snapshots page on a Mac. For a disk QEMU runs with BIOS firmware, such as an x86-64 one made with boxcraft-cli, use boxcraft-cli snapshot and auto-snapshot. Apple's Virtualization framework has no snapshots. The saved number is kept."
+        } else if !super::DISK_COPY_HOST {
             "This computer cannot take snapshots. The saved number is kept for one that can."
         } else if !self.fixed_disk {
             "Snapshots need a disk. Create one from the machine overview."

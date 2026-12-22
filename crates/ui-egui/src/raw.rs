@@ -244,6 +244,8 @@ impl Raw {
                 ui,
                 if DISK_COPY_HOST {
                     "Automatic snapshots are set on the Snapshots page, from the Machine menu."
+                } else if APPLE_MANAGED_HOST {
+                    "For a disk QEMU runs with BIOS firmware, boxcraft-cli auto-snapshot sets automatic snapshots. The saved number is kept."
                 } else {
                     "This computer cannot take snapshots. The saved number is kept for one that can."
                 },
