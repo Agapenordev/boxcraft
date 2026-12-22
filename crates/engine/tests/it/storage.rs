@@ -457,9 +457,16 @@ fn secure_boot_needs_uefi_and_a_machine_without_a_disk_just_saves_it() {
     use boxcraft_engine::SecureBoot;
     let tmp = tempfile::tempdir().unwrap();
     let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
-    let id = owner.create(Definition { name: "Lab".into(), firmware: Firmware::Bios, ..Default::default() }).unwrap();
+    // x86-64, which has BIOS on every host. Native is Arm64 on an Arm64 computer, where BIOS is refused.
+    let lab = |firmware| Definition {
+        name: "Lab".into(),
+        architecture: Architecture::X86_64,
+        firmware,
+        ..Default::default()
+    };
+    let id = owner.create(lab(Firmware::Bios)).unwrap();
     assert!(owner.set_secure_boot(id, SecureBoot::Capable, false).unwrap_err().contains("needs UEFI"));
-    owner.update(id, Definition { name: "Lab".into(), firmware: Firmware::Uefi, ..Default::default() }).unwrap();
+    owner.update(id, lab(Firmware::Uefi)).unwrap();
     // No disk, so no variables file to replace and nothing to confirm.
     owner.set_secure_boot(id, SecureBoot::Enforcing, false).unwrap();
     assert_eq!(owner.get(id).unwrap().config.secure_boot, SecureBoot::Enforcing);
@@ -990,7 +997,7 @@ fn an_arm64_uefi_machine_with_a_tpm_round_trips_without_its_tpm_and_variables_an
 /// disc is ever attached: another file is refused before a disk exists.
 #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
-fn guided_windows_setup_takes_only_the_pinned_driver_disc_and_only_for_a_virtio_adapter() {
+fn guided_windows_setup_takes_only_the_pinned_disc_or_a_matching_bundle_and_only_for_a_virtio_adapter() {
     use boxcraft_engine::guided::{Account, windows::Answers};
     let tmp = tempfile::tempdir().unwrap();
     let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
@@ -1017,8 +1024,16 @@ fn guided_windows_setup_takes_only_the_pinned_driver_disc_and_only_for_a_virtio_
     };
     let other = tmp.path().join(boxcraft_engine::catalog::virtio_win().filename);
     std::fs::write(&other, b"not the disc").unwrap();
-    let refused = owner.install_windows(id, &other, &answers, Some(&other)).err().unwrap();
+    let pinned = boxcraft_engine::DriverDisc::Pinned(other.clone());
+    let refused = owner.install_windows(id, &other, &answers, Some(&pinned)).err().unwrap();
     assert!(refused.contains(if mac { "not the pinned VirtIO driver disc" } else { "Arm64 machine" }), "{refused}");
     assert!(owner.get(id).unwrap().disk.is_none());
     assert_eq!(std::fs::read(&other).unwrap(), b"not the disc");
+    // A bundle whose files do not match the manifest built into BoxCraft is refused before a disk exists.
+    let bundle = tmp.path().join("virtio-win");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let damaged = boxcraft_engine::DriverDisc::Bundled(bundle);
+    let refused = owner.install_windows(id, &other, &answers, Some(&damaged)).err().unwrap();
+    assert!(refused.contains(if mac { "is missing" } else { "Arm64 machine" }), "{refused}");
+    assert!(owner.get(id).unwrap().disk.is_none());
 }

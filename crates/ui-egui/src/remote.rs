@@ -1,19 +1,17 @@
 //! Separately administered SSH host; never mix its machines with the local library.
 //! Either a BoxCraft provider or, when none answers, a node read through its own `pvesh`.
-use super::{caption, heading, section};
+use super::{action, caption, heading, problem, section};
 use boxcraft_engine::{Machine, MachineId};
 use boxcraft_provider::pve::{NOT_OFFERED, Node, NodeMachine, State, VmId};
 use boxcraft_provider::{
     BackendStatus, Destination, Failure, HostReport, MachineStatus, Remote, RemoteControl, detect, failure,
     machine_status,
 };
-use craft_behavior::IconId;
-use craft_theme::variant::Tone;
 use craft_theme::{TypeRole, Variant};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Politeness, Props as _, Show as _, Sizing, announce};
-use craft_ui::display::{Icon, Text};
+use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
+use craft_ui::display::Text;
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::text::TextField;
 use egui::{Context, ScrollArea, Ui};
@@ -33,8 +31,6 @@ pub(super) struct Page {
     node: Option<NodeHost>,
     pending: Option<Pending>,
     error: Option<String>,
-    /// The error last read out, so each new one is announced once.
-    announced: Option<String>,
     /// The error is a host without a provider: offer the setup guide.
     offer_setup: bool,
     notice: Option<String>,
@@ -110,7 +106,6 @@ impl Page {
         self.connected = None;
         self.node = None;
         self.error = None;
-        self.announced = None;
         self.offer_setup = false;
         self.notice = None;
         self.generation = self.generation.wrapping_add(1);
@@ -165,7 +160,7 @@ impl Page {
                 self.error = Some(message);
                 self.offer_setup = setup;
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.error = Some(format!("Remote request failed: {error}")),
         }
     }
 
@@ -274,12 +269,12 @@ impl Page {
         ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::NONE.inner_margin(18).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(760.));
-                if Button::new("Back to This Computer").variant(Variant::SECONDARY).show(ui).clicked() {
+                if action(ui, "Back to this computer", "arrow_left_fixed", Variant::GHOST) {
                     self.close();
                     return;
                 }
                 ui.add_space(12.);
-                heading(ui, "Remote Host");
+                heading(ui, "Remote host");
                 caption(ui, "View another computer’s machines over SSH: a BoxCraft library, or a node that answers pvesh. Local machines are unchanged.");
                 ui.add_space(10.);
                 let busy = self.pending.is_some();
@@ -306,6 +301,7 @@ impl Page {
                     self.notice = None;
                 }
                 caption(ui, "Configure SSH and verify the host key before connecting.");
+                ui.add_space(super::gaps(ui).inline);
                 let enter = field.submitted;
                 let ready = !busy && !self.alias.trim().is_empty();
                 if Button::new(if self.connected.is_some() || self.node.is_some() { "Refresh" } else { "Connect" })
@@ -317,23 +313,14 @@ impl Page {
                 {
                     self.connect(ui.ctx());
                 }
+                ui.add_space(super::gaps(ui).inline);
                 if draining {
                     caption(ui, "The previous connection is closing. You can enter a different host now.");
                 } else if busy {
                     caption(ui, "Waiting for the SSH host… Returning to this computer does not cancel a request.");
                 }
-                if self.error != self.announced {
-                    if let Some(error) = &self.error {
-                        announce(ui.ctx(), format!("Error: {error}"), Politeness::Assertive);
-                    }
-                    self.announced = self.error.clone();
-                }
                 if let Some(error) = &self.error {
-                    ui.add_space(6.);
-                    ui.horizontal_top(|ui| {
-                        Icon::new(IconId::new("x_circle").into()).tone(Tone::Bad).show(ui);
-                        ui.vertical(|ui| Text::new(error.clone()).role(TypeRole::BodyStrong).show(ui));
-                    });
+                    problem(ui, error);
                     if self.offer_setup
                         && Button::new("Open the setup guide").variant(Variant::SECONDARY).show(ui).clicked()
                     {

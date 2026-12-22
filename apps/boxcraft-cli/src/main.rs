@@ -4,7 +4,7 @@ mod rpc;
 
 use boxcraft_engine::{
     Architecture, Definition, DisplayAdapter, Firmware, Host, MachineId, Manager, Network, Serial, Sort,
-    check_vm_creation, inspect, plan_install,
+    check_vm_creation, inspect, plan_install_with,
 };
 use boxcraft_engine::{Control, SnapshotAction};
 use boxcraft_provider::pve::{NodePower, VmId};
@@ -63,9 +63,13 @@ enum Command {
         /// Allow viewing the current console of a running managed VM.
         #[arg(long)]
         allow_capture: bool,
-        /// Allow sending named keys to the selected machine. Requires --machine.
+        /// Allow keys, typed text and pointer gestures in the selected machine. Requires --machine.
         #[arg(long, requires = "machine")]
         allow_input: bool,
+        /// Allow keys, typed text and pointer gestures in every machine of the library, including
+        /// machines the session creates. With --machine it covers that machine only.
+        #[arg(long, conflicts_with = "allow_input")]
+        allow_library_input: bool,
     },
     /// Report the native virtualization backend and its availability, and which QEMU is in use.
     Host,
@@ -168,6 +172,11 @@ enum Command {
         /// Create the disk encrypted (Linux x86-64). Read one passphrase line from a pipe. It is not saved.
         #[arg(long, conflicts_with = "recover")]
         encrypt_stdin: bool,
+        /// Which engine the new disk belongs to, fixed once it exists: auto (QEMU where it can run this
+        /// machine, else the host's own), qemu, or native (Apple Virtualization on a Mac, Hyper-V on
+        /// Windows). A named engine that cannot run the machine here is refused with the reason.
+        #[arg(long, default_value = "auto", value_name = "auto|qemu|native", conflicts_with_all = ["recover", "encrypt_stdin"])]
+        engine: boxcraft_engine::EngineChoice,
     },
     /// Show whether a machine's disk is encrypted, or change that while it is powered off (Linux x86-64).
     /// Passphrases are read as lines from a pipe and never saved. Memory, snapshots with memory
@@ -563,6 +572,13 @@ enum Command {
         #[command(subcommand)]
         request: RemoteRequest,
     },
+    /// Print the application preferences as JSON, with the file they are saved in. They are per user, not
+    /// part of a library: what a new machine starts with, which library opens without --library, and how the
+    /// desktop checks for updates, closes and asks. `set` and `reset` change them, checked as the desktop checks.
+    Preferences {
+        #[command(subcommand)]
+        action: Option<PreferenceAction>,
+    },
     /// Serve read-only, line-delimited JSON-RPC on stdin and stdout.
     Rpc,
     /// Serve the local REST API on 127.0.0.1 until stopped. Read-only by default, no TLS.
@@ -648,7 +664,7 @@ struct Options {
     #[arg(long)]
     serial: Option<Serial>,
     /// true or false. Let the desktop console send host clipboard text to a guest running spice-vdagent.
-    /// A macOS host shares the clipboard automatically, and only when both directions are true.
+    /// On a Mac an Apple disk shares the clipboard automatically, and only when both directions are true.
     #[arg(long)]
     clipboard_to_guest: Option<bool>,
     /// true or false. Let the desktop console copy clipboard text from a guest running spice-vdagent.
@@ -703,6 +719,31 @@ struct Options {
     /// true or false. Favorites are listed first in their group.
     #[arg(long)]
     favorite: Option<bool>,
+}
+
+#[derive(Subcommand)]
+enum PreferenceAction {
+    /// Set one preference, such as `set new_machines.network disconnected` or `set updates.check_at_start true`.
+    Set { key: String, value: String },
+    /// Put one preference (`new_machines.cpus`), one section (`new_machines`) or, with no key, all of them back
+    /// to the default.
+    Reset { key: Option<String> },
+}
+
+/// Print the preferences, after the change when there is one. Only a change creates or writes the file.
+fn preferences(action: Option<PreferenceAction>) -> Result<Value, Box<dyn std::error::Error>> {
+    use boxcraft_engine::PreferenceStore;
+    let Some(action) = action else {
+        let (current, notes, file) = PreferenceStore::read();
+        return Ok(json!({"file": file, "preferences": current, "notes": notes}));
+    };
+    let mut store = PreferenceStore::open();
+    let next = match &action {
+        PreferenceAction::Set { key, value } => store.get().with_text(key, value)?,
+        PreferenceAction::Reset { key } => store.get().reset(key.as_deref())?,
+    };
+    store.replace(next)?;
+    Ok(json!({"file": store.file(), "preferences": store.get(), "notes": store.notes()}))
 }
 
 impl Options {
@@ -771,10 +812,23 @@ fn imported(manager: &Manager, id: MachineId, tpm_left_out: bool) -> Result<Valu
 }
 
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
-    let open = || Manager::open(cli.library.clone());
+    // Read only: nothing is created. What is wrong with the file goes to stderr, as every diagnostic does.
+    let (preferred, notes, _) = boxcraft_engine::PreferenceStore::read();
+    if !matches!(cli.command, Command::Preferences { .. }) {
+        notes.iter().for_each(|note| eprintln!("boxcraft-cli: {note}"));
+    }
+    // --library wins over the library chosen in the preferences, which wins over the per-user default.
+    let library = cli.library.clone().or_else(|| preferred.library());
+    let open = || Manager::open(library.clone());
     let value = match cli.command {
-        Command::Mcp { machine, allow_write, allow_capture, allow_input } => {
-            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, allow_input)?;
+        Command::Preferences { action } => preferences(action)?,
+        Command::Mcp { machine, allow_write, allow_capture, allow_input, allow_library_input } => {
+            let input = match (allow_input, allow_library_input) {
+                (_, true) => boxcraft_mcp::Input::Library,
+                (true, false) => boxcraft_mcp::Input::Machine,
+                (false, false) => boxcraft_mcp::Input::Off,
+            };
+            boxcraft_mcp::serve(library, machine, allow_write, allow_capture, input)?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
@@ -790,7 +844,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             check_vm_creation()?;
             json!({"empty_vm_created_and_released": true})
         }
-        Command::Plan { iso } => json!(plan_install(&iso)?),
+        Command::Plan { iso } => json!(plan_install_with(&iso, &preferred.new_machine())?),
         Command::Inspect { path } if boxcraft_engine::ExistingKind::of(&path).is_some() => {
             json!(boxcraft_engine::inspect_existing(&path)?)
         }
@@ -846,16 +900,17 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Download { id, directory } => {
             json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
         }
-        Command::Disk { id, recover, encrypt_stdin } => {
+        Command::Disk { id, recover, encrypt_stdin, engine } => {
             let mut manager = open()?;
             let disk = if recover {
                 manager.recover_disk(id)?
             } else if encrypt_stdin {
                 manager.allocate_encrypted_disk(id, &passphrases(1)?[0])?
             } else {
-                manager.allocate_disk(id)?
+                manager.allocate_disk_on(id, engine)?
             };
-            json!({"disk":disk,"directory":manager.disk_dir(id)?,"encrypted":manager.disk_encrypted(id)?})
+            let engine = manager.disk_engine(id).map(boxcraft_engine::DiskEngine::label);
+            json!({"disk":disk,"directory":manager.disk_dir(id)?,"encrypted":manager.disk_encrypted(id)?,"engine":engine})
         }
         Command::DiskEncryption { id, encrypt, decrypt, change } => {
             let manager = open()?;
@@ -960,71 +1015,48 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 }
                 .into());
             }
-            let recipe = boxcraft_engine::guided::recipe_for(&iso);
-            let account = boxcraft_engine::guided::Account { user: &user, hostname: &hostname, password: line };
-            if recipe.is_none() && windows::media(&iso).is_some() {
-                if !unverified_media {
-                    return Err(format!(
-                        "{} SHA-256 of this file: {}. Then pass --unverified-media.",
-                        windows::UNVERIFIED,
-                        windows::sha256(&iso)?
-                    )
-                    .into());
-                }
-                let answers = windows::Answers {
-                    account,
-                    edition: edition.as_deref(),
-                    product_key: key,
-                    accept_license,
-                    unverified_media,
-                };
-                let target = manager.windows_target(id)?;
-                let wanted = manager.windows_wants_drivers(id);
-                if no_virtio_drivers && !wanted {
-                    return Err("--no-virtio-drivers applies to an Arm64 machine only. This machine's network adapter needs no added driver.".into());
-                }
-                let drivers = wanted && !no_virtio_drivers;
-                eprintln!("{}", windows::notice(target, drivers));
-                if wanted && !drivers {
-                    eprintln!(
-                        "The VirtIO driver disc is left out, as asked. Windows will have no network until its VirtIO network driver is added: see `boxcraft-cli guest-tools {id}`."
-                    );
-                }
-                // The notice above has said what is fetched and from where, before anything is.
-                let disc = if drivers {
-                    eprintln!("Pass --no-virtio-drivers to install without the disc.");
-                    let mut last = "";
-                    Some(manager.driver_disc(&mut |phase, _, _| {
-                        if phase != last {
-                            eprintln!("VirtIO driver disc: {phase}");
-                            last = phase;
-                        }
-                        true
-                    })?)
-                } else {
-                    None
-                };
-                let _session = manager.install_windows(id, &iso, &answers, disc.as_deref())?;
-                return Ok(Some(
-                    json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":"Windows 11, unverified media","virtio_drivers":disc}),
-                ));
+            use boxcraft_engine::install::{Refusal, Report, Request};
+            let request = Request {
+                iso: &iso,
+                account: boxcraft_engine::guided::Account { user: &user, hostname: &hostname, password: line },
+                online,
+                edition: edition.as_deref(),
+                product_key: key,
+                accept_license,
+                unverified_media,
+                no_virtio_drivers,
+            };
+            let started = manager
+                .guided_install(id, &request, &mut |report| {
+                    match report {
+                        Report::Notice(notice) => eprintln!("{notice}"),
+                        Report::DriversLeftOut => eprintln!(
+                            "The VirtIO driver disc is left out, as asked. Windows will have no network until its VirtIO network driver is added: see `boxcraft-cli guest-tools {id}`."
+                        ),
+                        Report::PreparingDrivers => eprintln!("Pass --no-virtio-drivers to install without the disc."),
+                        Report::DriverPhase(phase) => eprintln!("VirtIO driver disc: {phase}"),
+                        Report::Phase(phase) => eprintln!("{phase}"),
+                    }
+                    true
+                })
+                .map_err(|refusal| match refusal {
+                    Refusal::UnverifiedMedia { sha256 } => {
+                        format!("{} SHA-256 of this file: {sha256}. Then pass --unverified-media.", windows::UNVERIFIED)
+                    }
+                    Refusal::Online { notice } => format!("{notice} Pass --online to agree."),
+                    Refusal::WindowsOnly => "--edition, --product-key-stdin, --accept-license, --unverified-media and --no-virtio-drivers apply to Windows media only".into(),
+                    Refusal::DriversNotNeeded => "--no-virtio-drivers applies to an Arm64 machine only. This machine's network adapter needs no added driver.".into(),
+                    Refusal::Other(reason) => reason,
+                })?;
+            let _session = started.session;
+            let mut done = json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":started.recipe});
+            if started.windows {
+                done["virtio_drivers"] = json!(started.virtio_drivers);
             }
-            if edition.is_some() || product_key_stdin || accept_license || unverified_media || no_virtio_drivers {
-                return Err("--edition, --product-key-stdin, --accept-license, --unverified-media and --no-virtio-drivers apply to Windows media only".into());
+            if let Some(guest_agent) = started.guest_agent {
+                done["guest_agent"] = json!(guest_agent);
             }
-            if let Some(notice) = recipe.and_then(|recipe| recipe.online_notice()).filter(|_| !online) {
-                return Err(format!("{notice} Pass --online to agree.").into());
-            }
-            let mut last = String::new();
-            let _session = manager.install(id, &iso, &account, online, &mut |phase| {
-                if phase != last {
-                    eprintln!("{phase}");
-                    last = phase.to_owned()
-                }
-                true
-            })?;
-            let recipe = recipe.map(|recipe| recipe.name());
-            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":recipe})
+            done
         }
         Command::Log { id } => {
             let log = open()?.launch_log(id)?;
@@ -1131,7 +1163,8 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 }
                 manager.set_shares(id, folder)?;
             }
-            let shares: Vec<_> = manager.get(id)?.shares.iter().map(|share| json!({"tag":share.tag,"path":share.path,"read_only":share.read_only,"guest_mount":share.mount_command()})).collect();
+            let virtiofs = manager.shares_over_virtiofs(id);
+            let shares: Vec<_> = manager.get(id)?.shares.iter().map(|share| json!({"tag":share.tag,"path":share.path,"read_only":share.read_only,"guest_mount":share.mount_command(virtiofs)})).collect();
             json!({"id":id,"shares":shares})
         }
         Command::SendKey { id, key, confirm } => {
@@ -1263,10 +1296,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             } else if name.is_some() {
                 return Err("List does not take a snapshot name".into());
             }
-            let snapshots = manager.snapshots(id)?;
-            let automatic: Vec<_> =
-                snapshots.iter().filter(|name| boxcraft_engine::is_automatic_snapshot(name)).collect();
-            json!({"snapshots":snapshots,"automatic":automatic})
+            boxcraft_engine::snapshot_listing(&manager.snapshot_tree(id)?)
         }
         Command::Devices => json!(boxcraft_engine::devices()),
         Command::GpuReadiness => json!(boxcraft_engine::gpu_readiness()),
@@ -1317,8 +1347,10 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Create { name, iso, options } => {
             let mut manager = open()?;
             // Without media or --guest nothing says what will run, so the label claims no system.
-            let unknown = || Definition { guest: "Other".into(), ..Default::default() };
-            let defaults = iso.as_deref().map(plan_install).transpose()?.map_or_else(unknown, |plan| plan.config);
+            // The preferences say what a new machine starts with. An installer's own suggestions and any option win.
+            let new = preferred.new_machine();
+            let plan = iso.as_deref().map(|iso| plan_install_with(iso, &new)).transpose()?;
+            let defaults = plan.map_or_else(|| Definition { guest: "Other".into(), ..new }, |plan| plan.config);
             let id = manager.create(options.apply(defaults, Some(name)))?;
             json!(manager.get(id)?)
         }
@@ -1429,7 +1461,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             })?
         }
         Command::Rest { port, token_file, machine, allow_write } => {
-            rest::serve(cli.library, machine, allow_write, port, &token_file)?;
+            rest::serve(library, machine, allow_write, port, &token_file)?;
             return Ok(None);
         }
         Command::Rpc => {
