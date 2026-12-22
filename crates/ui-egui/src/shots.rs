@@ -298,6 +298,41 @@ fn a_disabled_start_says_why_and_machine_keys_run_only_the_commands_that_are_on(
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// A field's accessible name starts with the text it shows, so voice control reaches it by what is on screen.
+#[test]
+fn the_download_pages_search_field_is_named_by_what_it_shows() {
+    let folder = std::env::temp_dir().join(format!("boxcraft-search-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let app = Rc::new(RefCell::new(Late(None, folder.join("library.json"))));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    let download = find(&fixture, "Download ISO", false).expect("Download ISO");
+    fixture.click(&download);
+    fixture.settle();
+    fixture.idle(2);
+    // Each empty text field on the page, by its name, and the text drawn inside it: its placeholder.
+    let tree = fixture.tree();
+    let fields: Vec<(&str, Vec<&str>)> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key).is_some_and(|role| format!("{role:?}").contains("TextInput")))
+        .filter_map(|key| {
+            let rect = fixture.target(key)?.rect;
+            let shown = fixture.texts().iter().filter(|run| rect.contains_rect(run.rect)).map(|run| run.text.as_str());
+            Some((tree.name_of(key).unwrap_or_default(), shown.collect()))
+        })
+        .collect();
+    assert!(fields.iter().any(|(_, shown)| !shown.is_empty()), "no field shows a placeholder: {fields:?}");
+    for (name, shown) in &fields {
+        for text in shown {
+            assert!(name.starts_with(text), "a field shows {text:?} but is named {name:?}");
+        }
+    }
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Every action of a machine's page is in the row under its name: Shared folders follows Settings,
 /// Remove ends the row, nothing is left under the sections, and a narrow window wraps the row.
 #[test]
