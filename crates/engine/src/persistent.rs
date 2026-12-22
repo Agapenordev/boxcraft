@@ -1049,7 +1049,7 @@ mod unsupported {
             _: MachineId,
             _: &Path,
             _: &crate::guided::windows::Answers,
-            _: Option<&Path>,
+            _: Option<&crate::DriverDisc>,
         ) -> Result<LiveSession, String> {
             unavailable()
         }
@@ -1059,7 +1059,7 @@ mod unsupported {
         pub fn driver_disc(
             &self,
             _: &mut dyn FnMut(&'static str, u64, u64) -> bool,
-        ) -> Result<std::path::PathBuf, String> {
+        ) -> Result<crate::DriverDisc, String> {
             unavailable()
         }
         pub fn windows_target(&self, _: MachineId) -> Result<crate::guided::windows::Target, String> {
