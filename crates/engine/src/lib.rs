@@ -77,6 +77,7 @@ pub use boxcraft_host::{
     renderer, secure_boot_available, tpm_available, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
+pub use boxcraft_host::{Memory as HostMemory, memory as host_memory};
 pub use boxcraft_host::{PointerButton, PointerStep};
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;
@@ -99,6 +100,9 @@ pub enum Error {
     Missing(MachineId),
     #[error("{0}")]
     ManagedDisk(String),
+    /// A setting this computer cannot give a guest, which the definition's own limits allow.
+    #[error("{0}")]
+    Host(String),
 }
 
 pub struct Manager {
@@ -131,6 +135,7 @@ impl Manager {
     }
 
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
+        boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         firmware_change(None, &config).map_err(boxcraft_io::Error::from)?;
         let id = MachineId::new_v4();
         let mut next = self.library.clone();
@@ -163,6 +168,10 @@ impl Manager {
         firmware_change(Some(&current.config), &config).map_err(boxcraft_io::Error::from)?;
         if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
             return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
+        }
+        // A machine saved on a bigger computer keeps its memory through other edits and is refused at start.
+        if current.config.memory_mib != config.memory_mib {
+            boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         }
         let _lease = if labels(&current.config) == labels(&config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;

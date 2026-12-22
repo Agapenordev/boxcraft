@@ -642,6 +642,7 @@ struct Options {
     /// Unset, host passthrough exposes it when the host kernel allows nesting and baseline does not.
     #[arg(long)]
     nested: Option<bool>,
+    /// Memory in MiB, at most what this computer has.
     #[arg(long)]
     memory_mib: Option<u32>,
     #[arg(long)]
@@ -697,7 +698,7 @@ struct Options {
     /// A guest without the virtio balloon driver ignores it.
     #[arg(long)]
     balloon: Option<bool>,
-    /// true or false. Start a Linux disk guest even when the host has less memory available than the guest is given.
+    /// true or false. Start a disk guest on Linux or a Mac even when the host has less memory available than the guest is given.
     #[arg(long)]
     overcommit: Option<bool>,
     /// true or false. Start this Linux disk guest in the background when the BoxCraft desktop opens or

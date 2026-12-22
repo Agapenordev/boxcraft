@@ -256,6 +256,7 @@ fn boot(config: &Definition, iso: &Path, devices: &Passthrough, embedded: bool) 
 }
 fn checked(config: &Definition, iso: &Path, devices: &Passthrough) -> Result<(std::path::PathBuf, Firmware), String> {
     config.validate().map_err(|e| e.to_string())?;
+    crate::memory_exists(config)?;
     crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
     let iso = iso.canonicalize().map_err(|e| format!("Cannot locate ISO ({e})"))?;
@@ -365,6 +366,7 @@ pub fn boot_hyperv_disk(
 ) -> Result<LiveSession, String> {
     use std::process::Stdio;
     config.validate().map_err(|e| e.to_string())?;
+    crate::memory_exists(config)?;
     crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
     let local = |path: &Path| {
@@ -479,6 +481,8 @@ pub fn boot_apple_disk(
     use boxcraft_model::Network;
     use std::process::Stdio;
     config.validate().map_err(|e| e.to_string())?;
+    crate::memory_exists(config)?;
+    crate::memory_free(config, crate::memory().available_mib)?;
     crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
     let nat = match config.network {

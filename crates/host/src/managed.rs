@@ -1214,6 +1214,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         return Err(BRIDGED.into());
     }
     cfg.validate().map_err(text)?;
+    crate::memory_exists(cfg)?;
     crate::qemu_disk(cfg)?;
     if cfg.tpm && !guided {
         crate::tpm_for(cfg)?;
@@ -1226,6 +1227,10 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
             return Err(
                 "Sound for a QEMU disk guest needs a Linux host so far. Turn Sound off in Settings → Sound.".into()
             );
+        }
+        // Windows has no free memory check yet.
+        if cfg!(target_os = "macos") {
+            crate::memory_free(cfg, crate::memory().available_mib)?;
         }
         return Ok(());
     }
@@ -1243,32 +1248,19 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
             || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| Path::new(&dir).join("pulse/native").exists());
         sound_backend(&String::from_utf8_lossy(&[out.stdout, out.stderr].concat()), server)?;
     }
-    memory_fits(cfg, fs::read_to_string("/proc/meminfo").ok().as_deref())
+    crate::memory_free(cfg, crate::memory().available_mib)
 }
 
 // The stats need the guest's driver. Polling costs the guest one small virtqueue message every five seconds.
 const BALLOON: [&str; 2] = ["-device", "virtio-balloon-pci,id=balloon0,guest-stats-polling-interval=5"];
 const BALLOON_PATH: &str = "/machine/peripheral/balloon0";
 
-/// Refuse a guest larger than the memory the host kernel says it can hand out without swapping.
-/// An unreadable `/proc/meminfo` refuses nothing.
-fn memory_fits(cfg: &Definition, meminfo: Option<&str>) -> Result<(), String> {
-    let available = meminfo
-        .and_then(|text| text.lines().find_map(|line| line.strip_prefix("MemAvailable:")))
-        .and_then(|rest| rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
-        .map(|kib| kib / 1024);
-    match available {
-        Some(available) if !cfg.overcommit && u64::from(cfg.memory_mib) > available => Err(format!(
-            "This machine is set to {} MiB of memory and this computer has {available} MiB available. Starting it could push the computer into swap or make the kernel stop programs. Lower the memory in Settings → System, close other programs, or allow starting without enough free memory there (edit --overcommit true).",
-            cfg.memory_mib
-        )),
-        _ => Ok(()),
-    }
-}
-
 #[test]
 fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     let meminfo = "MemTotal:       16000000 kB\nMemFree:          100000 kB\nMemAvailable:    4194304 kB\n";
+    let memory_fits = |cfg: &Definition, text: Option<&str>| {
+        crate::memory_free(cfg, text.and_then(|text| crate::meminfo(text).available_mib))
+    };
     let guest = |memory_mib, overcommit| Definition { memory_mib, overcommit, ..Default::default() };
     assert_eq!(memory_fits(&guest(4096, false), Some(meminfo)), Ok(()));
     let refused = memory_fits(&guest(4097, false), Some(meminfo)).unwrap_err();
@@ -1277,6 +1269,7 @@ fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
     // Without a readable figure nothing is refused.
     assert_eq!(memory_fits(&guest(4097, false), None), Ok(()));
     assert_eq!(memory_fits(&guest(4097, false), Some("MemAvailable: lots\n")), Ok(()));
+    assert_eq!(crate::meminfo(meminfo).total_mib, Some(15625));
 }
 
 // Playback only: the codec has no input and `in.voices=0` keeps QEMU from opening a capture stream.
@@ -2362,6 +2355,12 @@ fn forwarding_only_listens_on_loopback() {
     // Bridged stays saved intent: nothing here may reach a privileged helper.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
+    // A definition saved on a computer with more memory is refused before anything is looked up or started.
+    let total = crate::memory().total_mib.and_then(|mib| u32::try_from(mib).ok()).filter(|&mib| mib < 16_777_216);
+    if let Some(total) = total {
+        let big = Definition { name: "Lab".into(), memory_mib: total + 1, overcommit: true, ..Default::default() };
+        assert!(preflight(&big, false).unwrap_err().contains(&format!("has {total} MiB")));
+    }
 }
 
 #[cfg(unix)]

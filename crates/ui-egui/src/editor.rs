@@ -780,15 +780,19 @@ impl Editor {
 
     fn system_page(&mut self, ui: &mut Ui) {
         self.hardware(ui);
-        // Only a QEMU disk boot on Linux has the balloon and the host memory check, and only QEMU reads the clock.
+        // A disk boot on Linux or a Mac has the host memory check. Only a QEMU disk boot on Linux has
+        // the balloon, and only QEMU reads the clock.
         if !super::PERSISTENT_HOST {
+            let offered = if cfg!(target_os = "macos") {
+                ui.add_space(super::gaps(ui).section);
+                super::section(ui, "Memory management");
+                self.overcommit(ui);
+                "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock"
+            } else {
+                "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock"
+            };
             ui.add_space(super::gaps(ui).section);
-            caption(
-                ui,
-                &format!(
-                    "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock are offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"
-                ),
-            );
+            caption(ui, &format!("{offered} are offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"));
             return;
         }
         ui.add_space(14.);
@@ -798,19 +802,23 @@ impl Editor {
             ui,
             "Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.",
         );
-        Checkbox::new(Bind::bound(&mut self.overcommit))
-            .label("Allow starting without enough free host memory")
-            .show(ui);
-        caption(
-            ui,
-            "Off by default. A start is refused when the memory above exceeds what this computer has available, because the computer would swap or the kernel would stop programs.",
-        );
+        self.overcommit(ui);
         ui.add_space(14.);
         super::section(ui, "Clock");
         choices(ui, "Hardware clock", &mut self.clock, Clock::ALL, Clock::label);
         caption(
             ui,
             "What the guest's hardware clock reads at the next start from disk. UTC suits Linux guests. Windows guests expect host local time. When a paused guest is resumed, BoxCraft sets its clock from this computer if the guest runs qemu-guest-agent, and says so when it does not. A host sleep is not detected: run boxcraft-cli sync-time afterwards.",
+        );
+    }
+
+    fn overcommit(&mut self, ui: &mut Ui) {
+        Checkbox::new(Bind::bound(&mut self.overcommit))
+            .label("Allow starting without enough free host memory")
+            .show(ui);
+        caption(
+            ui,
+            "Off by default. A start is refused when the memory above exceeds what this computer has available, because the computer would swap or the kernel would stop programs.",
         );
     }
 
