@@ -4,7 +4,7 @@ use boxcraft_engine::{
     MachineId, Network, NetworkCard, Place, Processor, SecureBoot, Serial, Setting, SetupPlan, Status,
     agent_by_default, describe, live_compatibility,
 };
-use craft_behavior::{Selection, keyed};
+use craft_behavior::{IconId, Selection, keyed};
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
@@ -13,7 +13,7 @@ use craft_ui::display::Text;
 use craft_ui::list::{List, ListRow};
 use craft_ui::pickers::ComboBox;
 use craft_ui::style::TypeRole;
-use craft_ui::text::TextField;
+use craft_ui::text::{SelectableText, TextField};
 use egui::Ui;
 use std::path::PathBuf;
 
@@ -36,6 +36,7 @@ const GUEST_OS: &[&str] = &[
     "Linux",
     "FreeBSD",
     "FreeDOS",
+    "macOS",
     "Other",
 ];
 
@@ -146,6 +147,9 @@ const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. 
 pub struct Editor {
     pub id: Option<MachineId>,
     pub iso: Option<PathBuf>,
+    /// A new macOS guest: what Apple's framework said about its restore image, asked off the frame loop.
+    macos: Option<crate::macos::MacosPlan>,
+    macos_job: Option<std::sync::mpsc::Receiver<Result<crate::macos::MacosPlan, String>>>,
     /// The image in drive A: and whether the guest may write to it. Linux disk guests only.
     pub floppy: Option<(PathBuf, bool)>,
     iso_boot_modes: Option<(bool, bool)>,
@@ -175,6 +179,10 @@ pub struct Editor {
     architecture: Architecture,
     firmware: Firmware,
     display: DisplayAdapter,
+    /// The host render node a 3D display draws with. None lets BoxCraft pick at start.
+    render_node: Option<String>,
+    /// Whether a 3D display can start here, read when the Display page first needs it.
+    readiness_3d: Option<boxcraft_engine::Readiness3d>,
     monitors: u8,
     clipboard: Clipboard,
     auto_snapshots: u8,
@@ -233,6 +241,8 @@ enum BootOffer {
     None,
     Live,
     LiveAndInstall,
+    /// Install only, as for macOS.
+    Install,
 }
 
 impl Editor {
@@ -240,6 +250,8 @@ impl Editor {
         Self {
             id,
             iso: None,
+            macos: None,
+            macos_job: None,
             floppy: None,
             iso_boot_modes: None,
             fixed_disk: false,
@@ -265,6 +277,8 @@ impl Editor {
             architecture: config.architecture,
             firmware: config.firmware,
             display: config.display,
+            render_node: config.render_node,
+            readiness_3d: None,
             monitors: config.monitors,
             auto_snapshots: config.auto_snapshots,
             clipboard: config.clipboard,
@@ -375,6 +389,44 @@ impl Editor {
         );
     }
 
+    /// Ask Apple's framework about the latest macOS restore image for this Mac, or about a local `.ipsw`.
+    /// The answer fills in the page as an installer's suggestions do.
+    pub fn choose_macos(&mut self, ipsw: Option<PathBuf>) {
+        self.hint = "Asking Apple's framework about the macOS restore image…".into();
+        self.macos_job = Some(crate::macos::fetch_macos(ipsw));
+    }
+
+    /// Take what a macOS restore image needs, keeping what the user changed, as [`Self::suggest`] does.
+    fn suggest_macos(&mut self, plan: crate::macos::MacosPlan) {
+        let old = self.suggested.clone();
+        let next = boxcraft_engine::suggest_macos(&plan.image, old.clone());
+        if self.name.is_empty() || self.name == old.name {
+            self.name.clone_from(&next.name);
+        }
+        self.guest.clone_from(&next.guest);
+        self.guest_overridden = false;
+        for (field, old, new) in [
+            (&mut self.cpus, old.cpus.to_string(), next.cpus.to_string()),
+            (&mut self.memory, old.memory_mib.to_string(), next.memory_mib.to_string()),
+            (&mut self.disk, old.disk_gib.to_string(), next.disk_gib.to_string()),
+        ] {
+            if *field == old {
+                *field = new;
+            }
+        }
+        self.architecture = next.architecture;
+        self.firmware = next.firmware;
+        self.network = next.network;
+        self.tpm = false;
+        self.secure_boot = SecureBoot::Off;
+        self.expanded = false;
+        self.hint = plan.summary();
+        self.iso = plan.ipsw.clone();
+        self.iso_boot_modes = None;
+        self.suggested = next;
+        self.macos = Some(plan);
+    }
+
     pub fn definition(&self) -> Result<Definition, String> {
         let definition = Definition {
             name: self.name.trim().to_owned(),
@@ -386,6 +438,7 @@ impl Editor {
             architecture: self.architecture,
             firmware: self.firmware,
             display: self.display,
+            render_node: self.render_node.clone(),
             monitors: self.monitors,
             clipboard: self.clipboard,
             auto_snapshots: self.auto_snapshots,
@@ -421,6 +474,19 @@ impl Editor {
     }
 
     fn boot_offer(&self, status: &Status, session_open: bool) -> Result<BootOffer, String> {
+        // A macOS guest is installed from its restore image and never previewed.
+        if self.id.is_none()
+            && let Some(plan) = &self.macos
+        {
+            if session_open {
+                return Err("Finish or detach the current session before starting another.".into());
+            }
+            let config = self.definition()?;
+            return match boxcraft_engine::macos_refusal(&config, Some(&plan.image)) {
+                Some(refusal) => Err(refusal),
+                None => Ok(BootOffer::Install),
+            };
+        }
         if self.id.is_some() || self.iso.is_none() {
             return Ok(BootOffer::None);
         }
@@ -495,6 +561,9 @@ impl Editor {
                         "This preview boots the ISO without a writable disk or network. Changes are discarded at power off."
                     }
                     Ok(BootOffer::None) => "Choose or download an ISO to start the machine from here.",
+                    Ok(BootOffer::Install) => {
+                        "Review the macOS install next: Apple's restore image, the new disk and how setup is finished."
+                    }
                     Err(reason) => reason,
                 },
             );
@@ -504,7 +573,7 @@ impl Editor {
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
-            let install = matches!(boot, Ok(BootOffer::LiveAndInstall));
+            let install = matches!(boot, Ok(BootOffer::LiveAndInstall | BootOffer::Install));
             if install && action(ui, "Create and Install…", "drive", Variant::PRIMARY) {
                 event = Some(Event::Save(Some(AfterSave::ReviewInstall)));
             }
@@ -540,8 +609,34 @@ impl Editor {
     }
 
     fn setup(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+        if let Some(job) = &self.macos_job {
+            match job.try_recv() {
+                Ok(Ok(plan)) => {
+                    self.macos_job = None;
+                    self.suggest_macos(plan);
+                }
+                Ok(Err(why)) => {
+                    self.macos_job = None;
+                    self.hint = why;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.macos_job = None;
+                    self.hint = "Apple's framework did not answer.".into();
+                }
+            }
+        }
         heading(ui, "New virtual machine");
-        caption(ui, "Choose an installer for suggested settings, or fill in the details yourself.");
+        caption(
+            ui,
+            if super::APPLE_MANAGED_HOST {
+                "Choose an installer or a macOS restore image for suggested settings, or fill in the details yourself."
+            } else {
+                "Choose an installer for suggested settings, or fill in the details yourself."
+            },
+        );
         ui.add_space(12.);
         ui.horizontal(|ui| {
             if action(ui, "Choose ISO", "folder_open", Variant::SECONDARY) {
@@ -549,6 +644,17 @@ impl Editor {
             }
             if action(ui, "Download ISO", "arrow_line_down", Variant::GHOST) {
                 *event = Some(Event::Catalog);
+            }
+            // Apple's framework runs macOS on a Mac with Apple silicon only.
+            if super::APPLE_MANAGED_HOST
+                && Button::new("macOS from Apple")
+                    .icon(IconId::new("monitor"))
+                    .variant(Variant::GHOST)
+                    .enabled(self.macos_job.is_none())
+                    .show(ui)
+                    .clicked()
+            {
+                self.choose_macos(None);
             }
             if let Some(iso) = &self.iso {
                 Text::new(iso.file_name().unwrap_or_default().to_string_lossy().into_owned()).show(ui);
@@ -773,15 +879,19 @@ impl Editor {
 
     fn system_page(&mut self, ui: &mut Ui) {
         self.hardware(ui);
-        // Only a QEMU disk boot on Linux has the balloon and the host memory check, and only QEMU reads the clock.
+        // A disk boot on Linux or a Mac has the host memory check. Only a QEMU disk boot on Linux has
+        // the balloon, and only QEMU reads the clock.
         if !super::PERSISTENT_HOST {
+            let offered = if cfg!(target_os = "macos") {
+                ui.add_space(super::gaps(ui).section);
+                super::section(ui, "Memory management");
+                self.overcommit(ui);
+                "Sockets, the CPU model, nested virtualization, the memory balloon and the hardware clock"
+            } else {
+                "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock"
+            };
             ui.add_space(super::gaps(ui).section);
-            caption(
-                ui,
-                &format!(
-                    "Sockets, the CPU model, nested virtualization, the memory balloon, starting without enough free memory and the hardware clock are offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"
-                ),
-            );
+            caption(ui, &format!("{offered} are offered for QEMU disk guests on Linux x86-64. {ELSEWHERE}"));
             return;
         }
         ui.add_space(14.);
@@ -791,19 +901,23 @@ impl Editor {
             ui,
             "Off by default. At the next disk boot the console's Devices menu can lower the running guest's memory to as little as a quarter, 256 MiB at least, and give it back. The guest needs the virtio balloon driver, which Linux includes; a guest without it keeps all its memory.",
         );
-        Checkbox::new(Bind::bound(&mut self.overcommit))
-            .label("Allow starting without enough free host memory")
-            .show(ui);
-        caption(
-            ui,
-            "Off by default. A start is refused when the memory above exceeds what this computer has available, because the computer would swap or the kernel would stop programs.",
-        );
+        self.overcommit(ui);
         ui.add_space(14.);
         super::section(ui, "Clock");
         choices(ui, "Hardware clock", &mut self.clock, Clock::ALL, Clock::label);
         caption(
             ui,
             "What the guest's hardware clock reads at the next start from disk. UTC suits Linux guests. Windows guests expect host local time. When a paused guest is resumed, BoxCraft sets its clock from this computer if the guest runs qemu-guest-agent, and says so when it does not. A host sleep is not detected: run boxcraft-cli sync-time afterwards.",
+        );
+    }
+
+    fn overcommit(&mut self, ui: &mut Ui) {
+        Checkbox::new(Bind::bound(&mut self.overcommit))
+            .label("Allow starting without enough free host memory")
+            .show(ui);
+        caption(
+            ui,
+            "Off by default. A start is refused when the memory above exceeds what this computer has available, because the computer would swap or the kernel would stop programs.",
         );
     }
 
@@ -814,7 +928,7 @@ impl Editor {
             readout(ui, "This machine gets", self.display.resolved(self.architecture).label());
             caption(
                 ui,
-                "Standard VGA is the compatible choice for guests without a VirtIO display driver. Resize guest to window needs VirtIO. Automatic gives 64-bit guests VirtIO and 32-bit guests Standard VGA. The setting applies at the next start.",
+                "Standard VGA is the compatible choice for guests without a VirtIO display driver. Resize guest to window needs VirtIO. Automatic gives 64-bit guests VirtIO and 32-bit guests Standard VGA. VirtIO 3D draws the guest's OpenGL, and Vulkan with the second 3D choice, on a GPU of this computer. The setting applies at the next start.",
             );
             ui.add_space(14.);
             choices(ui, "Monitors", &mut self.monitors, &[1, 2], |count| if count == 2 { "2" } else { "1" });
@@ -830,6 +944,7 @@ impl Editor {
                 "The adapter and the monitors are offered here for QEMU guests on Linux x86-64. Hyper-V and Virtualization.framework guests get their own display and ignore both. For a QEMU guest on this computer, set the adapter with boxcraft-cli edit --display.",
             );
         }
+        self.acceleration(ui);
         ui.add_space(14.);
         super::section(ui, "Remote display");
         let why = if !super::PERSISTENT_HOST {
@@ -841,6 +956,98 @@ impl Editor {
             self.link(ui, event, Linked::RemoteDisplay, "Remote display…", why);
         } else {
             caption(ui, why);
+        }
+    }
+
+    /// Whether a 3D display can start on this computer, the render node it uses and what it would draw with.
+    fn acceleration(&mut self, ui: &mut Ui) {
+        ui.add_space(super::gaps(ui).section);
+        super::section(ui, "3D acceleration");
+        let ready = self.readiness_3d.get_or_insert_with(|| boxcraft_engine::readiness_3d(false)).clone();
+        let state = |why: &Option<String>| if why.is_none() { "Available" } else { "Off" };
+        readout(ui, "OpenGL", state(&ready.opengl));
+        if let Some(why) = &ready.opengl {
+            caption(ui, why);
+        }
+        readout(ui, "Vulkan", state(&ready.vulkan));
+        if let Some(why) = ready.vulkan.as_ref().filter(|why| ready.opengl.as_ref() != Some(*why)) {
+            caption(ui, why);
+        }
+        if let Some(install) = &ready.install {
+            caption(ui, install);
+        }
+        if let Some(command) = &ready.install_command {
+            SelectableText::new("Install command", command).mono().show(ui);
+            if action(ui, "Copy install command", "copy", Variant::GHOST) {
+                ui.ctx().copy_text(command.clone());
+            }
+        }
+        if super::PERSISTENT_HOST && !ready.render_nodes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                field_label(ui, "Render node");
+                let automatic = self.render_node.is_none();
+                if Button::new("Automatic")
+                    .variant(if automatic { Variant::PRIMARY } else { Variant::SECONDARY })
+                    .selected(automatic)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.render_node = None;
+                }
+                for node in &ready.render_nodes {
+                    let chosen = self.render_node.as_deref() == Some(node.path.as_str());
+                    let mut label = node.path.clone();
+                    if let Some(name) = node.name.as_ref().or(node.driver.as_ref()) {
+                        label.push_str(&format!("  ·  {name}"));
+                    }
+                    let mut button = Button::new(label)
+                        .variant(if chosen { Variant::PRIMARY } else { Variant::SECONDARY })
+                        .selected(chosen);
+                    if !node.accessible {
+                        button = button.enabled(false).tooltip(TooltipSpec::new(node.path.clone()).disabled_text(
+                            "BoxCraft cannot open this node. Join the group that owns it, usually render.",
+                        ));
+                    }
+                    if button.show(ui).clicked() {
+                        self.render_node = Some(node.path.clone());
+                    }
+                }
+            });
+            if self.render_node.is_none() {
+                let default = ready.default_node.as_deref().unwrap_or("none that BoxCraft can open");
+                caption(ui, &format!("Automatic uses the host's boot GPU when it can, now {default}."));
+            }
+        } else if let Some(node) = &self.render_node {
+            readout(ui, "Saved render node", node);
+        }
+        if self.display.is_3d() {
+            let config = Definition {
+                display: self.display,
+                architecture: self.architecture,
+                render_node: self.render_node.clone(),
+                memory_mib: self.memory.trim().parse().unwrap_or(2048),
+                ..Default::default()
+            };
+            match boxcraft_engine::renderer(&config) {
+                Some(Ok(renderer)) => readout(ui, "Renderer", &renderer),
+                Some(Err(why)) => {
+                    readout(ui, "Renderer", "None: this machine will not start with 3D here");
+                    // The host's reason is already said above. A reason of this machine's own, such as its node, is not.
+                    let host = if self.display == DisplayAdapter::Venus { &ready.vulkan } else { &ready.opengl };
+                    if host.is_none() {
+                        caption(ui, &why);
+                    }
+                }
+                None => {}
+            }
+        }
+        caption(
+            ui,
+            "3D gives the guest close access to this computer's GPU: use it only for guests you trust. A Linux guest needs Mesa's virgl driver for OpenGL and its Venus driver for Vulkan, which current desktop distributions include. Windows has no driver for it, so Windows guests are refused. Saving a 3D guest's state to disk is not expected to work.",
+        );
+        caption(ui, ready.note);
+        if ready.supported && action(ui, "Check again", "refresh", Variant::GHOST) {
+            self.readiness_3d = Some(boxcraft_engine::readiness_3d(true));
         }
     }
 
@@ -901,9 +1108,9 @@ impl Editor {
         caption(
             ui,
             if super::PERSISTENT_HOST {
-                "Handing a USB device or a GPU of this computer to the guest is chosen for one start at a time and is never saved: choose USB & GPU on the machine overview before starting from disk."
+                "Handing a USB device or a GPU of this computer to the guest is chosen for one start at a time and is never saved: choose USB & GPU on the machine overview before starting from disk. Under each GPU it lists the host preparation for this computer, step by step, with the commands to run yourself."
             } else {
-                "Handing a USB device or a GPU of this computer to the guest is offered for QEMU disk guests on Linux x86-64."
+                "Handing a USB device or a GPU of this computer to the guest is offered for QEMU disk guests on Linux x86-64. There, USB & GPU on the machine overview and boxcraft-cli gpu-readiness --steps guide the host preparation."
             },
         );
     }
