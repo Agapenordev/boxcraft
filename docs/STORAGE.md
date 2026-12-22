@@ -221,7 +221,7 @@ BoxCraft records the new capacity in `spec.json`, replaces the image and then up
 
 ## Add data disks
 
-On Linux x86-64, a powered-off machine with a system disk can get extra empty disks. A 64-bit machine takes up to 3, and a 32-bit machine or a 64-bit one with its disk controller set to IDE takes 1, because they use the drive slots the system disk and the optical drives leave free. They appear in the guest as further IDE or SATA disks after the system disk, in the order shown.
+On Linux x86-64, and on an Apple silicon Mac for a disk QEMU runs, a powered-off machine with a system disk can get extra empty disks. A 64-bit machine takes up to 3, and a 32-bit machine or a 64-bit one with its disk controller set to IDE takes 1, because they use the drive slots the system disk and the optical drives leave free. They appear in the guest as further IDE or SATA disks after the system disk, in the order shown. An Arm64 guest sees them as VirtIO disks (`vdb` and on), and Windows on Arm as NVMe disks.
 
 ![The Storage tab of Machine settings on Linux with one 4 GiB data disk, an ISO in the optical drive and an image in the floppy drive](settings-storage.png)
 
@@ -255,7 +255,7 @@ What the other disk operations do with data disks:
 | Remove and trash disk | Moves the data disks to Trash together with the system disk. |
 | Remove definition only | Leaves all files in place. |
 
-Data disks are not available for UEFI boot order changes, hot-plug, existing or imported images, other bus types, or on Apple and Windows hosts. Those hosts refuse to start or edit the disk of a machine whose library entry has data disks.
+Data disks are not available for UEFI boot order changes, hot-plug, existing or imported images, other bus types, or for a disk run by Apple's Virtualization framework or by Hyper-V. Those refuse to start or edit the disk of a machine whose library entry has data disks, and say which engine runs it.
 
 ## Keep a disc in the optical drive
 

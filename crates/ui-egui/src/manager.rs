@@ -563,6 +563,7 @@ impl Desktop {
                     editor.qemu_disk = self.manager.disk_engine(id) == Some(boxcraft_engine::DiskEngine::Qemu);
                     editor.runs_on_qemu = self.manager.runs_on_qemu(id);
                     editor.no_serial_port = self.manager.serial_port(id).err();
+                    editor.no_data_disks = self.manager.data_disks(id).err();
                     editor.disk_usage = self.manager.disk_usage(id).ok();
                     editor.iso = self.media.get(&id).cloned();
                     editor.floppy =
