@@ -42,6 +42,14 @@ The test for a good console is whether someone can get into a guest, operate it 
 - <a id="several-guests-at-once"></a>**Several guests at once.** On Linux and on an Apple silicon Mac, starting or reconnecting to a machine does not wait for the guest already in the console. That guest keeps running with its session open in the window, the list shows each one as **Running**, and selecting a machine and choosing **Show console** brings its own console back. A QEMU disk guest can also be detached and then runs without the window. An Apple guest and a live ISO session cannot: they run only while the window is open, the page says so, and closing BoxCraft asks about each of them in turn. Guests that run outside the window stay listed and controllable while a console is open. On Windows the window still holds one Hyper-V guest at a time, and a start button on a machine's page that is unavailable says in a line beside it which guest holds the console and how to free it. Every unavailable start button there gives its reason this way: a request still working, an open page, a host without a hypervisor, firmware this host cannot run, or nothing to boot from.
 - The manager samples disk reads and writes for the attached persistent guest while its details are visible. Totals come from QEMU, update about every three seconds and cover the current run. An unavailable reading is hidden.
 
+![The Display tab of Machine settings on Linux with the adapter choices Automatic, Standard VGA and VirtIO and one or two monitors](settings-display.png)
+
+![The console of a running Alpine guest on Linux while its traffic is recorded: the header shows Capturing traffic with the size and the status line warns that the file can hold passwords](traffic-capture.png)
+
+![The Traffic captures page on Linux listing one pcap file with its size, a Delete action and Show folder](traffic-captures.png)
+
+![The Guest tools section of a running Ubuntu Server guest on Linux showing Guest agent Detected with the reported OS, hostname and IP addresses](guest-info.png)
+
 ### Host shortcuts
 
 Hold **Ctrl+Alt** to release guest input first. The guest has priority while captured, including for Alt, F10 and F11. Close an open menu before using a host shortcut. These keys apply while the console shows. In the manager, Ctrl+P also pauses a background guest, but reset is Ctrl+T there and Ctrl+R asks to remove the selected machine.
@@ -83,6 +91,8 @@ On Windows the desktop console sends the pointer to Hyper-V's synthetic mouse: a
 On Linux, **Machine → Remote display…** lets another VNC client see and control a disk guest while it runs. It is off for every machine until you turn it on, and the menu item is not shown on Windows or macOS.
 
 The protection is weak. VNC's password check uses 8 characters at most, a recorded sign-in can be cracked offline, nothing slows down guessing and the connection is not encrypted. Keep the address `127.0.0.1`, which only programs on this computer can reach, and connect from another computer through an SSH tunnel such as `ssh -L 5901:127.0.0.1:5901 you@this-computer`. Any other address needs a tick box on the page, or `--expose-to-network`, every time the listener is opened.
+
+![The Remote display page on Linux for a powered-off machine: a warning that VNC is weakly protected, then the port and the address 127.0.0.1](remote-display.png)
 
 - Choose a port from 1024 to 65535 and a password of exactly 8 letters, digits or symbols. **Turn on** opens the listener on a running guest at once. For a machine that is off, **Save** keeps the port and address, and after the next start from disk BoxCraft asks for the password before showing the console. **Continue without it** leaves the listener closed for that session.
 - The password is never saved. BoxCraft asks again after each start.
