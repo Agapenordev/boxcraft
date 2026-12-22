@@ -4,7 +4,7 @@ mod rpc;
 
 use boxcraft_engine::{
     Architecture, Definition, DisplayAdapter, Firmware, Host, MachineId, Manager, Network, Serial, Sort,
-    check_vm_creation, inspect, plan_install,
+    check_vm_creation, inspect, plan_install_with,
 };
 use boxcraft_engine::{Control, SnapshotAction};
 use boxcraft_provider::pve::{NodePower, VmId};
@@ -569,6 +569,13 @@ enum Command {
         #[command(subcommand)]
         request: RemoteRequest,
     },
+    /// Print the application preferences as JSON, with the file they are saved in. They are per user, not
+    /// part of a library: what a new machine starts with, which library opens without --library, and how the
+    /// desktop checks for updates, closes and asks. `set` and `reset` change them, checked as the desktop checks.
+    Preferences {
+        #[command(subcommand)]
+        action: Option<PreferenceAction>,
+    },
     /// Serve read-only, line-delimited JSON-RPC on stdin and stdout.
     Rpc,
     /// Serve the local REST API on 127.0.0.1 until stopped. Read-only by default, no TLS.
@@ -711,6 +718,31 @@ struct Options {
     favorite: Option<bool>,
 }
 
+#[derive(Subcommand)]
+enum PreferenceAction {
+    /// Set one preference, such as `set new_machines.network disconnected` or `set updates.check_at_start true`.
+    Set { key: String, value: String },
+    /// Put one preference (`new_machines.cpus`), one section (`new_machines`) or, with no key, all of them back
+    /// to the default.
+    Reset { key: Option<String> },
+}
+
+/// Print the preferences, after the change when there is one. Only a change creates or writes the file.
+fn preferences(action: Option<PreferenceAction>) -> Result<Value, Box<dyn std::error::Error>> {
+    use boxcraft_engine::PreferenceStore;
+    let Some(action) = action else {
+        let (current, notes, file) = PreferenceStore::read();
+        return Ok(json!({"file": file, "preferences": current, "notes": notes}));
+    };
+    let mut store = PreferenceStore::open();
+    let next = match &action {
+        PreferenceAction::Set { key, value } => store.get().with_text(key, value)?,
+        PreferenceAction::Reset { key } => store.get().reset(key.as_deref())?,
+    };
+    store.replace(next)?;
+    Ok(json!({"file": store.file(), "preferences": store.get(), "notes": store.notes()}))
+}
+
 impl Options {
     fn apply(self, current: Definition, name: Option<String>) -> Definition {
         Definition {
@@ -777,15 +809,23 @@ fn imported(manager: &Manager, id: MachineId, tpm_left_out: bool) -> Result<Valu
 }
 
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
-    let open = || Manager::open(cli.library.clone());
+    // Read only: nothing is created. What is wrong with the file goes to stderr, as every diagnostic does.
+    let (preferred, notes, _) = boxcraft_engine::PreferenceStore::read();
+    if !matches!(cli.command, Command::Preferences { .. }) {
+        notes.iter().for_each(|note| eprintln!("boxcraft-cli: {note}"));
+    }
+    // --library wins over the library chosen in the preferences, which wins over the per-user default.
+    let library = cli.library.clone().or_else(|| preferred.library());
+    let open = || Manager::open(library.clone());
     let value = match cli.command {
+        Command::Preferences { action } => preferences(action)?,
         Command::Mcp { machine, allow_write, allow_capture, allow_input, allow_library_input } => {
             let input = match (allow_input, allow_library_input) {
                 (_, true) => boxcraft_mcp::Input::Library,
                 (true, false) => boxcraft_mcp::Input::Machine,
                 (false, false) => boxcraft_mcp::Input::Off,
             };
-            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, input)?;
+            boxcraft_mcp::serve(library, machine, allow_write, allow_capture, input)?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
@@ -801,7 +841,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             check_vm_creation()?;
             json!({"empty_vm_created_and_released": true})
         }
-        Command::Plan { iso } => json!(plan_install(&iso)?),
+        Command::Plan { iso } => json!(plan_install_with(&iso, &preferred.new_machine())?),
         Command::Inspect { path } if boxcraft_engine::ExistingKind::of(&path).is_some() => {
             json!(boxcraft_engine::inspect_existing(&path)?)
         }
@@ -1304,8 +1344,10 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Create { name, iso, options } => {
             let mut manager = open()?;
             // Without media or --guest nothing says what will run, so the label claims no system.
-            let unknown = || Definition { guest: "Other".into(), ..Default::default() };
-            let defaults = iso.as_deref().map(plan_install).transpose()?.map_or_else(unknown, |plan| plan.config);
+            // The preferences say what a new machine starts with. An installer's own suggestions and any option win.
+            let new = preferred.new_machine();
+            let plan = iso.as_deref().map(|iso| plan_install_with(iso, &new)).transpose()?;
+            let defaults = plan.map_or_else(|| Definition { guest: "Other".into(), ..new }, |plan| plan.config);
             let id = manager.create(options.apply(defaults, Some(name)))?;
             json!(manager.get(id)?)
         }
@@ -1407,7 +1449,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             remote_request(&destination, ssh_config.as_deref(), allow_power, request)?
         }
         Command::Rest { port, token_file, machine, allow_write } => {
-            rest::serve(cli.library, machine, allow_write, port, &token_file)?;
+            rest::serve(library, machine, allow_write, port, &token_file)?;
             return Ok(None);
         }
         Command::Rpc => {

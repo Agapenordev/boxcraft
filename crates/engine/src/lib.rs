@@ -21,6 +21,11 @@ mod network;
 mod organize;
 pub(crate) use organize::now;
 mod persistent;
+mod preferences;
+pub use preferences::{
+    Closing, Confirmations, ConsoleInput, LibraryChoice, NewMachines, OnClose, PREFERENCES_DIR_ENV, PreferenceStore,
+    Preferences, Updates as UpdatePreferences, default_library, library_choice,
+};
 mod raw;
 pub use raw::Refusal;
 mod remote_display;
@@ -58,7 +63,7 @@ impl DriverDisc {
         }
     }
 }
-pub use setup::{SetupPlan, plan_install};
+pub use setup::{SetupPlan, plan_install, plan_install_with};
 use std::path::{Path, PathBuf};
 pub use storage::{DiskRemoval, EngineChoice, EngineOffer, KeptDisk, disk_engines, keep_hyperv_disks};
 pub use support::SupportBundle;

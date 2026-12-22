@@ -675,7 +675,7 @@ fn a_disk_in_trash_is_deleted_only_after_the_question_is_answered() {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("private");
     }
     std::fs::write(trash.join("disk.qcow2"), [7; 64]).expect("disk");
-    let app = Rc::new(RefCell::new(Late(None, library)));
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
     let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
     fixture.window(egui::vec2(1000., 700.));
     fixture.settle();

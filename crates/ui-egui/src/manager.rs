@@ -52,6 +52,8 @@ enum Command {
     Log,
     Captures,
     Support,
+    /// The application preferences, which are not a machine's Settings.
+    Preferences,
 }
 
 impl Command {
@@ -84,6 +86,8 @@ impl Command {
             Self::Log => Key::L,
             Self::Remove => Key::R,
             Self::Export => Key::E,
+            // Where every desktop keeps its preferences.
+            Self::Preferences => Key::Comma,
             Self::StartBackground => Key::B,
             // Command and A alone selects all text in a field, so adding takes Shift as well.
             Self::AddExisting => return Some(Chord::new(Mods { shift: true, ..Mods::CMD }, Key::A)),
@@ -100,7 +104,10 @@ impl Command {
 }
 
 /// The Keyboard shortcuts page: each group's keys in this system's notation, with what they do.
-pub(super) fn shortcuts() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+/// The preferences decide whether a click on the display captures input and whether a reset asks first.
+pub(super) fn shortcuts(
+    preferences: &boxcraft_engine::Preferences,
+) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
     let key = |command: Command| command.shortcut_text().unwrap_or_default();
     let host = |keys: &str| super::commands::host_keys(keys);
     vec![
@@ -113,6 +120,7 @@ pub(super) fn shortcuts() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
                 (key(Command::Inspect), "Inspect an appliance"),
                 (key(Command::AddExisting), "Add an existing machine or disk"),
                 (key(Command::Export), "Export the selected powered-off machine"),
+                (key(Command::Preferences), "BoxCraft preferences"),
             ],
         ),
         (
@@ -123,14 +131,20 @@ pub(super) fn shortcuts() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
                 (key(Command::Log), "Troubleshooting log"),
                 (key(Command::Remove), "Remove, after a question"),
                 (key(Command::Pause), "Pause or resume, while it runs in the background"),
-                (key(Command::Reset), "Reset, after a question"),
+                (
+                    key(Command::Reset),
+                    if preferences.confirmations.reset { "Reset, after a question" } else { "Reset" },
+                ),
                 (key(Command::StartBackground), "Start from its disk in the background, without its console"),
             ],
         ),
         (
             "Console",
             vec![
-                (host("Click or Ctrl+G"), "Send input to the guest"),
+                (
+                    host(if preferences.console.capture_on_click { "Click or Ctrl+G" } else { "Ctrl+G" }),
+                    "Send input to the guest",
+                ),
                 (host("Ctrl+Alt"), "Release input"),
                 ("F10".into(), "Console menus"),
                 ("F11".into(), "Full screen"),
@@ -182,7 +196,8 @@ fn manager_shortcuts_use_the_command_key_of_each_system() {
     assert!(add.mods.cmd && add.mods.shift && add.key == craft_keymap::Key::A);
     assert_eq!(add.spoken(Platform::Linux), "Ctrl+Shift+A");
     // The shortcuts page names every key in this system's notation, and no row is left without one.
-    let rows: Vec<_> = shortcuts().into_iter().flat_map(|(_, rows)| rows).collect();
+    let preferences = boxcraft_engine::Preferences::default();
+    let rows: Vec<_> = shortcuts(&preferences).into_iter().flat_map(|(_, rows)| rows).collect();
     let new = if cfg!(target_os = "macos") { "Cmd+N" } else { "Ctrl+N" };
     assert!(rows.iter().any(|(keys, what)| keys == new && *what == "New machine"), "{rows:?}");
     assert!(rows.iter().all(|(keys, _)| !keys.is_empty()), "{rows:?}");
@@ -337,7 +352,8 @@ impl ToolbarState {
         let live = background || running || connect;
         Some(match command {
             _ if !available => "Close the open page or wait for the current task first.",
-            Home | Download | Inspect | AddExisting | DisksAndMedia | Reload | About | Updates | Support | Detach => {
+            Home | Download | Inspect | AddExisting | DisksAndMedia | Reload | About | Updates | Support | Detach
+            | Preferences => {
                 return None;
             }
             Pause | Shutdown | Reset | Connect if running => "This guest runs in this window. Use its console.",
@@ -470,6 +486,7 @@ impl Desktop {
     fn execute(&mut self, cmd: Command) {
         let selected = self.selection;
         self.about = false;
+        self.preferences.open = false;
         self.shortcuts = false;
         self.support = None;
         self.preview = None;
@@ -480,7 +497,8 @@ impl Desktop {
         self.message.clear();
         match cmd {
             Command::DisksAndMedia => self.open_media_library(),
-            Command::New => self.editor = Some(Editor::new(None, Definition::default())),
+            Command::New => self.editor = Some(Editor::new(None, self.new_machine())),
+            Command::Preferences => self.open_preferences(),
             Command::Download => self.catalog = Some(Default::default()),
             Command::Inspect => self.dialogs.ask(
                 FileDialog::open().title("Inspect a virtual appliance").filter("Virtual appliance", &["ova", "ovf"]),
@@ -559,11 +577,12 @@ impl Desktop {
             }
             // Cutting the power of a suspended guest is dropping its saved memory. The question comes first.
             Command::DiscardState => self.confirm_power = Some(Control::PowerOff),
-            Command::Reset => self.confirm_power = Some(Control::Reset),
+            // Asked first, unless the preferences turned that question off.
+            Command::Reset => self.power_request(Control::Reset),
             Command::PowerOff => match self.session.as_mut().filter(|r| Some(r.id) == selected) {
                 // The console asks before it cuts power, so the question is the same from either place.
-                Some(running) => running.ask_power_off(),
-                None => self.confirm_power = Some(Control::PowerOff),
+                Some(running) => running.power_off(),
+                None => self.power_request(Control::PowerOff),
             },
             Command::Forwarding => {
                 if let Some(id) = selected
@@ -697,7 +716,8 @@ impl Desktop {
     }
 
     fn toolbar_state_for(&self, selection: Option<MachineId>, available: bool) -> ToolbarState {
-        let selected = available && selection.is_some() && self.preview.is_none() && !self.about;
+        let selected =
+            available && selection.is_some() && self.preview.is_none() && !self.about && !self.preferences.open;
         let guest = selection.and_then(|id| self.guest(id));
         let active = guest.is_some();
         let machine = selection.and_then(|id| self.manager.get(id).ok());
@@ -752,6 +772,7 @@ impl Desktop {
             && self.catalog.is_none()
             && self.preview.is_none()
             && !self.about
+            && !self.preferences.open
             && !self.dialogs.is_open()
             && self.dialogs.queued() == 0
             && self.manager.get(id).is_ok();
@@ -878,6 +899,8 @@ impl Desktop {
                             item(ui, "Add existing machine or disk…", AddExisting, available);
                             item(ui, "Disks and media…", DisksAndMedia, available);
                             item(ui, "Reload library", Reload, available);
+                            Divider::horizontal().show(ui);
+                            item(ui, "Preferences…", Preferences, available);
                         }),
                         MenuTitle::new("&Machine", |ui| {
                             let mut last = None;
@@ -961,8 +984,8 @@ impl Desktop {
             }
             // The menus' keys, for the commands with no toolbar button. On a Mac the system menu runs them.
             if show_window_menu && !craft_ui::menu::bar::is_open(ui.ctx()) {
-                let add = (Command::AddExisting, available);
-                for (cmd, enabled) in state.machine_items().into_iter().map(|item| (item.2, item.3)).chain([add]) {
+                let others = [(Command::AddExisting, available), (Command::Preferences, available)];
+                for (cmd, enabled) in state.machine_items().into_iter().map(|item| (item.2, item.3)).chain(others) {
                     if enabled
                         && let Some(chord) = cmd.shortcut()
                         && ui.input_mut(|i| i.consume_shortcut(&chord.to_egui_shortcut()))
@@ -1804,6 +1827,7 @@ fn native_command(id: &str, blocked: bool, state: ToolbarState) -> Option<Comman
         "boxcraft.help" if !blocked => Some(Shortcuts),
         "boxcraft.updates" if !blocked => Some(Updates),
         "boxcraft.support" if !blocked => Some(Support),
+        "boxcraft.preferences" if !blocked => Some(Preferences),
         id => state
             .machine_items()
             .into_iter()
@@ -1821,8 +1845,18 @@ fn native_layout(state: ToolbarState) -> craft_menu::Layout {
     let item = |id, title| Item::new(id, title).enabled(state.available).into();
     let file = |id, title, command| keyed(Item::new(id, title).enabled(state.available), command).into();
     let bar = MenuBar::new(vec![
-        Menu::new("BoxCraft", vec![Item::new("boxcraft.about", "About BoxCraft").role(ItemRole::About).into()])
-            .role(MenuRole::App),
+        Menu::new(
+            "BoxCraft",
+            vec![
+                Item::new("boxcraft.about", "About BoxCraft").role(ItemRole::About).into(),
+                // The Mac layout names it Settings… and gives it Command and comma, as the system does.
+                Item::new("boxcraft.preferences", "Preferences…")
+                    .role(ItemRole::Settings)
+                    .enabled(state.available)
+                    .into(),
+            ],
+        )
+        .role(MenuRole::App),
         Menu::new(
             "File",
             vec![
@@ -1923,6 +1957,10 @@ fn native_menu_keeps_system_items_and_disables_unavailable_actions() {
     let items = idle.bar.items();
     assert!(items.iter().any(|item| item.label == "About BoxCraft" && item.enabled));
     assert!(items.iter().any(|item| matches!(Builtin::of(&item.command), Some(Builtin::Quit))));
+    // The preferences carry the system's own key for them, which is not the key of a machine's Settings.
+    let preferences = items.iter().find(|item| item.command.id == "boxcraft.preferences").expect("preferences");
+    assert_eq!(preferences.shortcut, Command::Preferences.shortcut());
+    assert_ne!(preferences.shortcut, Command::Settings.shortcut());
     assert!(items.iter().any(|item| item.command.id == "boxcraft.download" && item.enabled));
     // The Command shortcuts sit on the native items, so the menu shows them and AppKit delivers them.
     for (id, command) in [
@@ -2105,7 +2143,7 @@ fn a_disk_machine_starts_in_the_background_only_where_a_guest_outlives_its_conso
     }
     let key = Command::StartBackground.shortcut().expect("a key");
     assert_eq!(key, craft_keymap::Chord::new(craft_keymap::Mods::CMD, craft_keymap::Key::B));
-    let listed = shortcuts()
+    let listed = shortcuts(&boxcraft_engine::Preferences::default())
         .into_iter()
         .flat_map(|(_, rows)| rows)
         .any(|(keys, _)| Some(keys) == Command::StartBackground.shortcut_text());
