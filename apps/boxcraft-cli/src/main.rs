@@ -1204,7 +1204,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let unknown = || Definition { guest: "Other".into(), ..Default::default() };
             let defaults = iso.as_deref().map(plan_install).transpose()?.map_or_else(unknown, |plan| plan.config);
             let id = manager.create(options.apply(defaults, Some(name)))?;
-            json!(manager.get(id)?)
+            let machine = manager.get(id)?;
+            // A definition allocates nothing, so it is saved. `disk` refuses until the capacity fits.
+            if let Some(reason) = manager.disk_space_shortfall(machine.config.disk_gib) {
+                eprintln!("boxcraft-cli: warning: {reason} The definition was saved without a disk.");
+            }
+            json!(machine)
         }
         Command::Edit { id, name, replace_variables, options } => {
             let mut manager = open()?;
