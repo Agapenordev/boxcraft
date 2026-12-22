@@ -407,6 +407,19 @@ impl ToolbarState {
             .into_iter()
             .filter_map(|(_, label, command, enabled)| (enabled && command != Command::New).then_some((label, command)))
     }
+
+    /// The row menu: every available action, and the ones people look for there shown off with the
+    /// reason, so Export on a running machine says to power it off instead of being missing.
+    fn context_menu_items(self) -> impl Iterator<Item = (&'static str, Command, Option<&'static str>)> {
+        self.machine_items().into_iter().filter_map(move |(_, label, command, enabled)| match command {
+            Command::New => None,
+            _ if enabled => Some((label, command, None)),
+            Command::Settings | Command::Snapshots | Command::Clone | Command::Export => {
+                self.unavailable(command).map(|why| (label, command, Some(why)))
+            }
+            _ => None,
+        })
+    }
 }
 
 /// Shown for a guest that runs outside this window and has no console to open, as a detached Apple guest.
@@ -795,12 +808,17 @@ impl Desktop {
         let mut picked = None;
         Menu::context(format!("{name} actions"), response).id_salt(id.as_u128()).show(ui, |ui, _| {
             let mut last = None;
-            for (label, command) in state.context_items() {
+            for (label, command, why) in state.context_menu_items() {
                 if last.is_some_and(|group| group != command.group()) {
                     Divider::horizontal().show(ui);
                 }
                 last = Some(command.group());
-                if MenuItem::new(label).show(ui).ran {
+                let item = MenuItem::new(label);
+                let item = match why {
+                    Some(why) => item.disabled_reason(why),
+                    None => item,
+                };
+                if item.show(ui).ran && why.is_none() {
                     picked = Some(MenuPick::Command(command));
                 }
             }
@@ -2034,6 +2052,24 @@ fn machine_start_routes_iso_and_disk_to_the_reviewed_installer() {
 }
 
 #[cfg(test)]
+#[test]
+fn row_menu_shows_export_off_with_the_reason_on_a_running_machine() {
+    let running = ToolbarState {
+        available: true,
+        connect: true,
+        reconnect: true,
+        disk: true,
+        running: true,
+        ..Default::default()
+    };
+    let items: Vec<_> = running.context_menu_items().collect();
+    let export = items.iter().find(|(_, command, _)| *command == Command::Export).expect("Export is listed");
+    assert!(export.2.is_some_and(|why| why.contains("Power off")), "{export:?}");
+    // Everything it offers is what the row can run, and only those run when picked.
+    let offered: Vec<_> = items.iter().filter(|item| item.2.is_none()).map(|item| item.1).collect();
+    assert_eq!(offered, running.context_items().map(|(_, command)| command).collect::<Vec<_>>());
+}
+
 #[test]
 fn row_context_lists_only_the_available_machine_actions() {
     let commands = |state: ToolbarState| state.context_items().map(|(_, command)| command).collect::<Vec<_>>();
