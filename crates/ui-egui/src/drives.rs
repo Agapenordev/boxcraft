@@ -742,7 +742,7 @@ impl Desktop {
                 }
                 Err(error) => {
                     // A power-off that failed leaves the machine running, so nothing is removed later.
-                    if self.remove_when_off == Some(id) {
+                    if self.remove_when_off.is_some_and(|pending| pending.id == id) {
                         self.remove_when_off = None;
                     }
                     error
@@ -784,7 +784,7 @@ impl Desktop {
             }
             self.next_probe = Some(Instant::now() + Duration::from_secs(2));
             // A background guest that was asked to power off for removal has now stopped.
-            if let Some(id) = self.remove_when_off
+            if let Some(id) = self.remove_when_off.map(|pending| pending.id)
                 && self.job.is_none()
                 && !self.background.contains(&id)
                 && self.guest(id).is_none()
@@ -854,7 +854,7 @@ impl Snapshots {
             Text::new(prompt).show(ui);
             let mut result = Response::None;
             ui.horizontal_wrapped(|ui| {
-                if Button::new("Cancel").show(ui).clicked() {
+                if super::cancel(ui) {
                     self.confirm = None;
                 }
                 if action(ui, if restore { "Restore" } else { "Delete snapshot" }, "warning", Variant::DANGER)
@@ -875,7 +875,7 @@ impl Snapshots {
             let ready = !to.trim().is_empty() && to.trim() != from;
             let mut result = Response::None;
             ui.horizontal_wrapped(|ui| {
-                if Button::new("Cancel").show(ui).clicked() {
+                if super::cancel(ui) {
                     self.rename = None;
                 }
                 if Button::new("Rename snapshot").variant(Variant::PRIMARY).enabled(ready).show(ui).clicked()
@@ -1236,8 +1236,12 @@ fn clone_view(ui: &mut Ui, name: &mut String, source: &Machine, manager: &Manage
     );
     ui.add_space(12.);
     section(ui, "Name of copy");
+    // Opened from Clone or its shortcut, the page starts in its one field.
+    let focus = super::opened(ui, ui.make_persistent_id("clone opened"));
     ui.allocate_ui(egui::vec2(ui.available_width(), 32.), |ui| {
-        TextField::new("Name of copy", Bind::bound(name)).placeholder("New machine name").sizing(Sizing::Fill).show(ui);
+        let field =
+            TextField::new("Name of copy", Bind::bound(name)).placeholder("New machine name").sizing(Sizing::Fill);
+        if focus { field.request_focus(craft_ui::runtime::focus::FocusRequest::Take) } else { field }.show(ui);
     });
     ui.add_space(12.);
     section(ui, "Full clone");
@@ -1271,7 +1275,7 @@ fn clone_view(ui: &mut Ui, name: &mut String, source: &Machine, manager: &Manage
         {
             result = Response::Run(Request::Clone(suggestion.to_owned()));
         }
-        if Button::new("Cancel").show(ui).clicked() {
+        if super::cancel(ui) {
             result = Response::Back;
         }
     });
