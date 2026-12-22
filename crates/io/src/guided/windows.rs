@@ -100,6 +100,30 @@ fn add_drivers_command(media: Media, install: bool) -> String {
     )
 }
 
+/// Where the disc keeps the QEMU guest agent's installer. It is the only build on the disc, for
+/// x64, and runs on Windows on Arm through its x64 emulation.
+pub const GUEST_AGENT: &str = r"guest-agent\qemu-ga-x86_64.msi";
+
+/// Commands, each run elevated in the guest, that install the QEMU guest agent from the disc as
+/// a service starting at boot, without the VSS provider its installer fails to register on Arm.
+/// For an answer file: `&` is written `&amp;`. Without the disc they do nothing.
+fn guest_agent_commands() -> Vec<String> {
+    const STAGE: &str = r"C:\Windows\Temp\boxcraft-qga";
+    const HOME: &str = r"C:\Program Files\Qemu-ga";
+    vec![
+        format!(
+            r#"cmd /c "for %d in ({DISC_LETTERS}) do @if exist %d:\{GUEST_AGENT} start "" /wait msiexec /a %d:\{GUEST_AGENT} /qn TARGETDIR={STAGE}""#
+        ),
+        format!(
+            r#"cmd /c "if exist "{STAGE}\QEMU Guest Agent\Qemu-ga\qemu-ga.exe" xcopy /e /i /q /y "{STAGE}\QEMU Guest Agent\Qemu-ga" "{HOME}""#
+        ),
+        format!(
+            r#"cmd /c "if exist "{HOME}\qemu-ga.exe" sc create QEMU-GA binPath= "\"{HOME}\qemu-ga.exe\" -d --retry-path" start= auto DisplayName= "QEMU Guest Agent""#
+        ),
+        format!(r#"cmd /c "rd /s /q {STAGE}""#),
+    ]
+}
+
 /// Run in the guest by an administrator: adds every driver of the driver disc for this Windows,
 /// the network driver among them, and installs each on its device. For a command typed at a prompt.
 pub fn add_drivers(media: Media) -> String {
@@ -109,7 +133,7 @@ pub fn add_drivers(media: Media) -> String {
 /// Said before guided setup attaches the driver disc. `bundled` says whether it is made from the
 /// drivers this package carries, or downloaded.
 pub fn drivers_notice(bundled: bool) -> String {
-    const AFTER: &str = "From the first start from disk the machine has VirtIO graphics, whose driver is among them, for screen sizes other than 800 × 600, unless its display was chosen in Settings.";
+    const AFTER: &str = "From the first start from disk the machine has VirtIO graphics, whose driver is among them, for screen sizes other than 800 × 600, unless its display was chosen in Settings. The first sign-in also installs the disc's QEMU guest agent as a service, so BoxCraft can set the guest's clock and ask for its address.";
     let disc = crate::catalog::virtio_win();
     if bundled {
         return format!(
@@ -251,6 +275,30 @@ pub fn autounattend(answers: &Answers, target: Target, drivers: bool) -> Result<
     } else {
         String::new()
     };
+    // The first sign-in runs elevated, so it installs the QEMU guest agent from the disc as a
+    // service that starts with the next boot. Its installer is x64 and fails on Windows on Arm
+    // when it registers its VSS provider, so the files are only extracted (`/a`) and the service
+    // is made with the same command line the installer gives it. Snapshots of a running guest are
+    // never made through VSS, so nothing BoxCraft does needs the provider. The last command signs
+    // the end of setup and powers off.
+    let mut first_logon = vec![
+        r#"reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f"#
+            .to_owned(),
+    ];
+    if !drivers.is_empty() {
+        first_logon.extend(guest_agent_commands());
+    }
+    first_logon.push(format!(r#"cmd /c "echo {MARKER}&gt;COM1 &amp; shutdown /s /t 0""#));
+    let first_logon: String = first_logon
+        .iter()
+        .enumerate()
+        .map(|(i, command)| {
+            format!(
+                r#"<SynchronousCommand wcm:action="add"><Order>{}</Order><CommandLine>{command}</CommandLine></SynchronousCommand>"#,
+                i + 1
+            )
+        })
+        .collect();
     Ok(format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -280,7 +328,7 @@ pub fn autounattend(answers: &Answers, target: Target, drivers: bool) -> Result<
 <OOBE>{hide_eula}<HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
 <UserAccounts><LocalAccounts><LocalAccount wcm:action="add"><Name>{user}</Name><Group>Administrators</Group><Password><Value>{password}</Value><PlainText>true</PlainText></Password></LocalAccount></LocalAccounts></UserAccounts>
 <AutoLogon><Enabled>true</Enabled><LogonCount>1</LogonCount><Username>{user}</Username><Password><Value>{password}</Value><PlainText>true</PlainText></Password></AutoLogon>
-<FirstLogonCommands><SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f</CommandLine></SynchronousCommand><SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>cmd /c "echo {MARKER}&gt;COM1 &amp; shutdown /s /t 0"</CommandLine></SynchronousCommand></FirstLogonCommands>
+<FirstLogonCommands>{first_logon}</FirstLogonCommands>
 </component>
 </settings>
 </unattend>
@@ -484,8 +532,12 @@ mod tests {
             assert!(text.contains("<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>"));
             assert!(text.contains("<HideOnlineAccountScreens>true</HideOnlineAccountScreens>"));
         }
+        // The first sign-in installs the guest agent from the disc before the last command powers off.
+        let (agent, last) = (arm.find("sc create QEMU-GA").unwrap(), arm.find("shutdown /s").unwrap());
+        assert!(oobe < agent && agent < last && arm.contains(GUEST_AGENT));
+        assert!(arm.contains("msiexec /a") && !arm.contains("msiexec /i"), "only extracted, never run");
         let without = autounattend(&answers(), Target::Arm { tpm: true }, false).unwrap();
-        assert!(!without.contains("pnputil") && !without.contains("NetKVM"));
+        assert!(!without.contains("pnputil") && !without.contains("NetKVM") && !without.contains("QEMU-GA"));
         // The review names the disc and where it comes from only when it is used.
         let told = notice(Target::Arm { tpm: true }, Some(false));
         assert!(told.contains(crate::catalog::virtio_win().url) && told.contains("SHA-256 is checked"));
