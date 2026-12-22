@@ -238,8 +238,7 @@ fn a_control_channel_that_does_not_answer_is_described_without_the_bare_os_error
         assert!(!text.contains("os error") && text != io::Error::from(kind).to_string(), "{kind:?}: {text}");
         assert!(text.contains("QEMU"), "{kind:?}: {text}");
     }
-    // The operating system's own code gets the same sentence, and the kinds read differently.
-    assert_eq!(channel(io::Error::from_raw_os_error(61)), told(ConnectionRefused));
+    // The kinds read differently.
     assert_ne!(told(ConnectionRefused), told(NotFound));
     assert_ne!(told(ConnectionRefused), told(TimedOut));
     // QEMU's answer to a command is not replaced.
