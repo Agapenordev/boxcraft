@@ -713,7 +713,8 @@ impl Editor {
         );
         ui.add_space(14.);
         super::section(ui, "Clipboard");
-        if super::PERSISTENT_HOST {
+        // QEMU's console asks for each direction itself, on Linux and on a Mac alike.
+        if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
             Checkbox::new(Bind::bound(&mut self.clipboard.to_guest))
                 .label("Allow sending host clipboard text to the guest")
                 .show(ui);
@@ -724,11 +725,6 @@ impl Editor {
                 ui,
                 "Off by default. The guest must run spice-vdagent, otherwise nothing is shared. Text only, up to 64 KiB, from the console's Devices menu after the next disk boot.",
             );
-        } else if super::APPLE_MANAGED_HOST && self.qemu_disk && !self.clipboard.both() {
-            caption(
-                ui,
-                "Not offered for this machine: its disk belongs to QEMU, which shares the clipboard on Linux only so far.",
-            );
         } else if super::APPLE_MANAGED_HOST {
             // A one-way choice saved on another host stays as it is until this box changes.
             let was = self.clipboard.both();
@@ -736,12 +732,6 @@ impl Editor {
             Checkbox::new(Bind::bound(&mut both)).label("Share the clipboard with the guest").show(ui);
             if both != was {
                 self.clipboard = Clipboard { to_guest: both, to_host: both };
-            }
-            if self.qemu_disk {
-                caption(
-                    ui,
-                    "This machine's disk belongs to QEMU, which shares the clipboard on Linux only so far: it will not start until this is turned off.",
-                );
             }
             caption(
                 ui,

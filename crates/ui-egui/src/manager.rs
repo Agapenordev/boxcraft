@@ -1740,13 +1740,13 @@ impl Desktop {
                         ui,
                         "This disk belongs to Apple Virtualization: no snapshots, clone, resize, export, suspend or Trash. A disk never changes its engine.",
                     ),
-                    Some(boxcraft_engine::DiskEngine::Qemu) if shared || !cfg.clipboard.is_off() => caption(
+                    Some(boxcraft_engine::DiskEngine::Qemu) if shared => caption(
                         ui,
-                        "This disk belongs to QEMU, which has no shared folders or shared clipboard on a Mac yet. This machine has one of them saved and will not start until it is turned off in Shared folders or Settings.",
+                        "This disk belongs to QEMU, which has no shared folders on a Mac yet. This machine has some saved and will not start until they are removed in Shared folders.",
                     ),
                     Some(boxcraft_engine::DiskEngine::Qemu) => caption(
                         ui,
-                        "This disk belongs to QEMU: no shared folders or shared clipboard on a Mac yet. A disk never changes its engine.",
+                        "This disk belongs to QEMU: no shared folders on a Mac yet. A disk never changes its engine.",
                     ),
                     _ => {}
                 }

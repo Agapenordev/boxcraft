@@ -98,7 +98,7 @@ fn engine_line(engine: DiskEngine, config: &Definition, firmware: Option<Firmwar
             // An offline snapshot covers the disk only, so a UEFI machine, whose variables are a second file, has none.
             let (gives, lacks) = if firmware == Some(Firmware::Bios) { ("snapshots, ", "") } else { ("", "snapshots, ") };
             format!(
-                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, and a guest that keeps running in the background and can be reconnected. Lacks {lacks}shared folders and a shared clipboard.",
+                "{}   ·   A QCOW2 disk. Gives {gives}clone, resize, export, Trash, suspend, clipboard text in the directions you allow, from the console's Devices menu, and a guest that keeps running in the background and can be reconnected. Lacks {lacks}shared folders.",
                 qemu_label(config)
             )
         }
@@ -329,18 +329,11 @@ impl Review {
             )
             .show(ui);
         }
-        // A QEMU disk guest on a Mac refuses to start with either of these on.
-        if self.engine == Some(DiskEngine::Qemu) && super::APPLE_MANAGED_HOST {
-            let (clipboard, shares) = (!config.clipboard.is_off(), !machine.shares.is_empty());
-            let what = match (clipboard, shares) {
-                (true, true) => "a shared clipboard and shared folders",
-                (true, false) => "a shared clipboard",
-                (false, true) => "shared folders",
-                (false, false) => return,
-            };
-            Text::new(format!(
-                "This machine has {what}, which QEMU does not offer on a Mac yet. With a QEMU disk it will not start until they are turned off. Apple Virtualization has both."
-            ))
+        // A QEMU disk guest on a Mac refuses to start with shared folders.
+        if self.engine == Some(DiskEngine::Qemu) && super::APPLE_MANAGED_HOST && !machine.shares.is_empty() {
+            Text::new(
+                "This machine has shared folders, which QEMU does not offer on a Mac yet. With a QEMU disk it will not start until they are removed. Apple Virtualization has them.",
+            )
             .show(ui);
         }
     }

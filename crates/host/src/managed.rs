@@ -1385,7 +1385,8 @@ fn unavailable_here(plan: &Boot<'_>, run: &Instance) -> Result<(), String> {
         (two_monitors(plan), "A second monitor"),
         // An Arm64 guest on a Mac gets one from swtpm. `preflight` has checked that it is there.
         (wants_tpm(plan) && crate::tpm_for(cfg).is_err(), "A TPM"),
-        (!run.clipboard.is_off(), "Clipboard sharing"),
+        // A Mac's QEMU relays it over the display connection as on Linux. QEMU for Windows is untried.
+        (!run.clipboard.is_off() && !cfg!(target_os = "macos"), "Clipboard sharing"),
         (run.balloon, "The memory balloon"),
         (cfg.remote_display.is_some() && plan.setup.is_none(), "The remote display"),
         (cfg.serial != Default::default() && plan.setup.is_none(), "A serial port"),
@@ -2943,6 +2944,16 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     assert!(
         unavailable_here(&plan(true), &balloon).unwrap_err().starts_with("The memory balloon for a QEMU disk guest")
     );
+    // A Mac's QEMU relays clipboard text over the console's display connection, as on Linux, and
+    // the guest gets the agent port for it. One direction is enough.
+    let sharing: Instance = serde_json::from_value(json!({
+        "id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":false,"clipboard":{"to_host":true}
+    }))
+    .unwrap();
+    assert_eq!(unavailable_here(&plan(true), &sharing).is_ok(), cfg!(target_os = "macos"));
+    let args: Vec<_> =
+        command(&plan(true), &sharing).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    assert!(has(&args, "virtserialport,chardev=vdagent,name=com.redhat.spice.0"), "{args:?}");
 }
 
 #[test]
