@@ -920,7 +920,10 @@ impl Running {
         let screen = egui::Frame::NONE.fill(Color32::BLACK);
         egui::CentralPanel::default().frame(screen).show(ui, |ui| {
             let Some(texture) = &self.texture else {
-                ui.centered_and_justified(|ui| {
+                // craft-ui's `Text` lays out from the left inside a justified layout, so centre it as the machine page's preview does.
+                let height = ui.available_height();
+                ui.vertical_centered(|ui| {
+                    ui.add_space(height * 0.5);
                     Text::new("Connecting to the display…").show(ui);
                 });
                 return;
