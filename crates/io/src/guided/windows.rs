@@ -115,10 +115,10 @@ fn guest_agent_commands() -> Vec<String> {
             r#"cmd /c "for %d in ({DISC_LETTERS}) do @if exist %d:\{GUEST_AGENT} start "" /wait msiexec /a %d:\{GUEST_AGENT} /qn TARGETDIR={STAGE}""#
         ),
         format!(
-            r#"cmd /c "if exist "{STAGE}\QEMU Guest Agent\Qemu-ga\qemu-ga.exe" xcopy /e /i /q /y "{STAGE}\QEMU Guest Agent\Qemu-ga" "{HOME}""#
+            r#"cmd /c "if exist "{STAGE}\QEMU Guest Agent\Qemu-ga\qemu-ga.exe" xcopy /e /i /q /y "{STAGE}\QEMU Guest Agent\Qemu-ga" "{HOME}"""#
         ),
         format!(
-            r#"cmd /c "if exist "{HOME}\qemu-ga.exe" sc create QEMU-GA binPath= "\"{HOME}\qemu-ga.exe\" -d --retry-path" start= auto DisplayName= "QEMU Guest Agent""#
+            r#"cmd /c "if exist "{HOME}\qemu-ga.exe" sc create QEMU-GA binPath= "\"{HOME}\qemu-ga.exe\" -d --retry-path" start= auto DisplayName= "QEMU Guest Agent"""#
         ),
         format!(r#"cmd /c "rd /s /q {STAGE}""#),
     ]
@@ -545,6 +545,12 @@ mod tests {
         let port = arm.find(r"\\.\Global\boxcraft.install").unwrap();
         assert!(agent < port && port < last);
         assert!(arm.contains("msiexec /a") && !arm.contains("msiexec /i"), "only extracted, never run");
+        // `cmd /c "..."` drops its first and last quote, so a command whose own closing quote is missing
+        // loses a path's: a copy to Program Files then fails on the space.
+        for command in guest_agent_commands().iter().chain([&add_drivers(Media::Arm64)]) {
+            assert!(command.starts_with(r#"cmd /c ""#) && command.ends_with('"'), "{command}");
+            assert_eq!(command.matches('"').count() % 2, 0, "{command}");
+        }
         let without = autounattend(&answers(), Target::Arm { tpm: true }, false).unwrap();
         assert!(!without.contains("pnputil") && !without.contains("NetKVM") && !without.contains("QEMU-GA"));
         assert!(!without.contains("boxcraft.install"));
