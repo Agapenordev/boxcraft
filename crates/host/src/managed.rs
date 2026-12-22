@@ -2903,16 +2903,19 @@ fn an_arm_disk_guest_gets_the_virt_board_with_virtio_drives_and_boot_indexes_and
     assert_eq!(has(&installer, "-daemonize"), cfg!(unix));
     // What has only been checked on Linux is refused by name before QEMU starts, never left out.
     assert_eq!(unavailable_here(&plan(true), &run), Ok(()));
-    let balloon = Definition { balloon: true, ..config.clone() };
-    let refused = unavailable_here(&Boot { config: &balloon, ..plan(true) }, &run).unwrap_err();
-    assert!(refused.starts_with("The memory balloon for a QEMU disk guest"), "{refused}");
-    // A start from disk refuses each saved setting with the reason `create` and `edit` give for it.
-    for config in [
-        Definition { sound: true, ..config.clone() },
-        Definition { serial: boxcraft_model::Serial::Log, ..config.clone() },
+    // Off Linux, a start from disk refuses each saved setting with the reason `create` and `edit` give for it.
+    // Linux has them all and never asks.
+    for (config, what) in [
+        (Definition { balloon: true, ..config.clone() }, "The memory balloon for a QEMU disk guest"),
+        (Definition { sound: true, ..config.clone() }, "Sound for a QEMU disk guest"),
+        (Definition { serial: boxcraft_model::Serial::Log, ..config.clone() }, "A serial port for a QEMU disk guest"),
     ] {
         let saved = unsupported(&config).into_iter().next().map(|(_, why)| why);
-        assert_eq!(saved.is_some(), cfg!(not(target_os = "linux")));
+        assert_eq!(
+            saved.as_ref().is_some_and(|why| why.starts_with(what)),
+            cfg!(not(target_os = "linux")),
+            "{saved:?}"
+        );
         assert_eq!(unavailable_here(&Boot { config: &config, ..plan(false) }, &run).err(), saved);
     }
 }
