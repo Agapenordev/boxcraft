@@ -46,6 +46,8 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::NetworkDelay => "config.network_delay_ms",
         Invalid::SecureBoot => "config.secure_boot",
         Invalid::Monitors(_) => "config.monitors",
+        Invalid::Display(_) => "config.display",
+        Invalid::RenderNode => "config.render_node",
         Invalid::Firmware(_) => "config.firmware",
         Invalid::RemotePort => "config.remote_display",
         Invalid::DiskProfile => "config.disk_gib",
@@ -194,6 +196,9 @@ impl Manager {
         }
         if self.is_running(id) {
             return Err(Refusal::plain("Shut down the machine before editing its configuration"));
+        }
+        if edited.config.memory_mib != current.config.memory_mib {
+            boxcraft_host::memory_exists(&edited.config).map_err(|message| fixed("config.memory_mib", &message))?;
         }
         let mut next = self.library.clone();
         let slot = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Refusal::plain("Machine not found"))?;
