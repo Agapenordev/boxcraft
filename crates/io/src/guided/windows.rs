@@ -529,7 +529,8 @@ mod tests {
         assert!(!autounattend(&answers(), Target::Uefi, false).unwrap().contains("arm64"));
         // With Secure Boot firmware, Setup checks it itself, and with the TPM too nothing is skipped.
         let checked = autounattend(&answers(), Target::Arm { tpm: true, secure_boot: true }, false).unwrap();
-        assert!(!checked.contains("LabConfig") && !checked.contains("Bypass"), "{checked}");
+        // No message: the answer file holds the account and its password.
+        assert!(!checked.contains("LabConfig") && !checked.contains("Bypass"));
         let no_tpm = autounattend(&answers(), Target::Arm { tpm: false, secure_boot: true }, false).unwrap();
         assert!(no_tpm.contains("BypassTPMCheck") && !no_tpm.contains("BypassSecureBootCheck"));
         // The review names what is skipped, and nothing more.
