@@ -323,6 +323,16 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_in_the_place_of_a_partial_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(format!("image.iso{PARTIAL_SUFFIX}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept"), b"mine").unwrap();
+        assert!(partial(dir.path(), "image.iso").is_err());
+        assert_eq!(fs::read(folder.join("kept")).unwrap(), b"mine");
+    }
+
+    #[test]
     fn no_clobber_or_unlisted_sources() {
         let dir = tempfile::tempdir().unwrap();
         let mut ids = std::collections::HashSet::new();
