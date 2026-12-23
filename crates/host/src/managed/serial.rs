@@ -12,7 +12,6 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
     time::{Duration, Instant},
 };
 #[cfg(windows)]
@@ -168,56 +167,64 @@ fn holder(chardevs: &serde_json::Value) -> Option<bool> {
 }
 
 /// A connection to a running guest's serial socket, the only client QEMU serves until it is dropped.
-/// A thread reads what the guest writes; `take` collects it.
+/// A thread reads what the guest writes into a buffer of at most `HELD` bytes; `take` collects it.
 pub struct Terminal {
     stream: UnixStream,
-    output: mpsc::Receiver<Vec<u8>>,
+    output: std::sync::Arc<std::sync::Mutex<Output>>,
+}
+
+/// What the reading thread has collected and not yet taken.
+#[derive(Default)]
+struct Output {
+    bytes: std::collections::VecDeque<u8>,
     closed: bool,
 }
+
+/// The most output held between two calls of `Terminal::take`, as while a window is minimized and
+/// draws nothing. Older bytes are dropped first.
+const HELD: usize = 256 * 1024;
 
 impl Terminal {
     /// Send bytes to the guest's serial port as typed.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        if self.closed {
+        if self.held().closed {
             return Err("The serial port is closed. The guest may have stopped.".into());
         }
         self.stream.write_all(bytes).map_err(port_error)
     }
-    /// What the guest wrote since the last call, and whether the connection has ended.
+    /// What the guest wrote since the last call, at most the last `HELD` bytes, and whether the
+    /// connection has ended.
     pub fn take(&mut self) -> (Vec<u8>, bool) {
-        let mut data = Vec::new();
-        loop {
-            match self.output.try_recv() {
-                Ok(chunk) => data.extend_from_slice(&chunk),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    break;
-                }
-            }
-        }
-        (data, self.closed)
+        let mut output = self.held();
+        (output.bytes.drain(..).collect(), output.closed)
     }
-}
-
-impl Terminal {
+    fn held(&self) -> std::sync::MutexGuard<'_, Output> {
+        // A thread that panicked holding the lock left whole bytes behind.
+        self.output.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     /// Read the guest's side of a connected socket on a thread of its own.
     fn over(stream: UnixStream, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
         let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
         reader.set_read_timeout(None).map_err(|e| e.to_string())?;
-        let (sender, output) = mpsc::channel();
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Output::default()));
+        let shared = output.clone();
         std::thread::spawn(move || {
             let mut buffer = [0; 4096];
+            let keep = |chunk: &[u8], closed: bool| {
+                let mut output = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                output.bytes.extend(chunk);
+                let over = output.bytes.len().saturating_sub(HELD);
+                output.bytes.drain(..over);
+                output.closed |= closed;
+            };
             while let Ok(read @ 1..) = reader.read(&mut buffer) {
-                if sender.send(buffer[..read].to_vec()).is_err() {
-                    break;
-                }
+                keep(&buffer[..read], false);
                 wake();
             }
-            drop(sender);
+            keep(&[], true);
             wake();
         });
-        Ok(Self { stream, output, closed: false })
+        Ok(Self { stream, output })
     }
 }
 
@@ -289,18 +296,20 @@ fn a_terminal_passes_typing_and_output_and_notices_the_guest_leaving() {
     let mut typed = [0; 3];
     guest.read_exact(&mut typed).unwrap();
     assert_eq!(&typed, b"ls\r");
-    guest.write_all(b"kest> ").unwrap();
+    // More than is held while nobody takes it: the oldest bytes give way.
+    let mut flood = vec![b'x'; HELD + 4096];
+    flood.extend_from_slice(b"kest> ");
+    guest.write_all(&flood).unwrap();
     drop(guest);
-    let mut seen = Vec::new();
+    // Nothing is taken until the guest has gone, as while a minimized window draws nothing.
     for _ in 0..250 {
-        let (data, closed) = terminal.take();
-        seen.extend(data);
-        if closed {
+        if terminal.held().closed {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(seen, b"kest> ");
+    let (seen, closed) = terminal.take();
+    assert!(closed && seen.len() <= HELD && seen.ends_with(b"xkest> "), "{}", seen.len());
     assert!(terminal.take().1 && terminal.send(b"x").is_err());
     assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
 }
