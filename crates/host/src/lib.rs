@@ -4,6 +4,7 @@ mod console;
 mod devices;
 mod emulation;
 mod gl;
+pub mod gpu_partition;
 #[cfg(target_os = "windows")]
 mod hyperv;
 mod keys;

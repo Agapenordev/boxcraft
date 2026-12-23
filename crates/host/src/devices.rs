@@ -207,6 +207,9 @@ pub struct GpuReadiness {
     pub gpus: Vec<Gpu>,
     /// Said with every report until the steps have been followed on physical hardware.
     pub note: &'static str,
+    /// Hyper-V GPU partitioning, reported on a Windows host only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partitioning: Option<crate::gpu_partition::GpuPartitioning>,
 }
 
 /// Every passthrough report says this until the steps have been followed on a real card.
@@ -216,6 +219,8 @@ pub const NOT_CHECKED_ON_HARDWARE: &str = "GPU passthrough and these steps have 
 pub fn gpu_readiness() -> GpuReadiness {
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         gpu_readiness_at(std::path::Path::new("/"))
+    } else if cfg!(target_os = "windows") {
+        GpuReadiness { partitioning: Some(crate::gpu_partition::host_report()), ..Default::default() }
     } else {
         GpuReadiness::default()
     }
@@ -640,6 +645,7 @@ fn gpu_readiness_at(root: &std::path::Path) -> GpuReadiness {
         host,
         gpus,
         note: NOT_CHECKED_ON_HARDWARE,
+        partitioning: None,
     }
 }
 

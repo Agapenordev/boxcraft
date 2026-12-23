@@ -209,7 +209,7 @@ impl Manager {
             "boxcraft": env!("CARGO_PKG_VERSION"),
             "host": Host::probe(),
             "tools": tools,
-            "gpu_readiness": if gpu.supported { json!(gpu) } else { json!("not available on this host") },
+            "gpu_readiness": if gpu.supported || gpu.partitioning.is_some() { json!(gpu) } else { json!("not available on this host") },
             "readiness_3d": crate::readiness_3d(false),
             "library": {"machines": self.machines().len(), "included": machines.len()},
         });

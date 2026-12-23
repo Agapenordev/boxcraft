@@ -31,6 +31,8 @@ tempfile.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 uds_windows = "1.2"
 win32job = "2.1"
+# The Hyper-V WMI provider for GPU partitioning, through a safe API and no script host. MIT OR Apache-2.0.
+wmi = { version = "0.18", default-features = false }
 
 # Linux reads /proc/meminfo. Other hosts have no file to read for the memory they have.
 [target.'cfg(not(target_os = "linux"))'.dependencies]

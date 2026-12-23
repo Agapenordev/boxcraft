@@ -48,6 +48,8 @@ enum Command {
     PowerOff,
     /// Drop a suspended guest's saved memory, after a question.
     DiscardState,
+    /// Copy the host's GPU driver into a running Hyper-V guest that has a GPU partition.
+    GpuDrivers,
     Reveal,
     Log,
     Captures,
@@ -63,7 +65,7 @@ impl Command {
         match self {
             Start | StartDisk | StartBackground | Install | Connect | Console | Pause | Shutdown | Suspend | Reset
             | PowerOff | DiscardState => 1,
-            Settings | Media | Eject | Forwarding | Shares | RemoteDisplay | RawConfig => 2,
+            Settings | Media | Eject | Forwarding | Shares | RemoteDisplay | RawConfig | GpuDrivers => 2,
             Snapshots | Clone | Export | Encryption | Reveal | Log | Captures => 3,
             Remove => 4,
             _ => 0,
@@ -344,6 +346,8 @@ impl ToolbarState {
             // Works on a running guest too. Only QEMU on Linux and on a Mac has one, so other hosts do not list it.
             ("boxcraft.remote-display", "Remote display…", RemoteDisplay, available && disk && remote_display),
             ("boxcraft.raw-config", "Configuration…", RawConfig, idle),
+            // Only Hyper-V has GPU partitions. The engine says so when the machine has none.
+            ("boxcraft.gpu-drivers", "Copy GPU driver to guest", GpuDrivers, running && disk && HYPERV_MANAGED_HOST),
             ("boxcraft.snapshots", "Snapshots…", Snapshots, (manage || connect) && snapshots),
             ("boxcraft.clone", "Clone…", Clone, manage && disk && clone),
             // Any powered-off machine with a disk. The engine says which disks and firmware it exports.
@@ -359,6 +363,7 @@ impl ToolbarState {
         .filter(|item| match item.2 {
             Captures => PERSISTENT_HOST,
             RemoteDisplay => PERSISTENT_HOST || APPLE_MANAGED_HOST,
+            GpuDrivers => HYPERV_MANAGED_HOST,
             _ => true,
         })
         .collect()
@@ -386,6 +391,8 @@ impl ToolbarState {
             Suspend if !live => "Select a machine that is running.",
             Suspend if !disk => "Only a guest that runs from a disk can be suspended.",
             Suspend => return None,
+            GpuDrivers if !running => "Start the machine from disk in this window first.",
+            GpuDrivers => return None,
             DiscardState if !self.suspended => "This machine has no saved state.",
             StartBackground if running => {
                 "This guest runs in this window. Where its console can be detached, Detach console leaves it running in the background."
@@ -617,6 +624,11 @@ impl Desktop {
             Command::Suspend => {
                 if let Some(id) = selected {
                     self.begin(id, Request::Suspend);
+                }
+            }
+            Command::GpuDrivers => {
+                if let Some(id) = selected {
+                    self.begin(id, Request::GpuDrivers);
                 }
             }
             // Cutting the power of a suspended guest is dropping its saved memory. The question comes first.
@@ -1445,6 +1457,9 @@ impl Desktop {
                 run(ui, "Settings", "settings", Variant::SECONDARY, state.idle, Command::Settings);
                 if console && persistent {
                     run(ui, "Detach console", "arrow_left_fixed", Variant::SECONDARY, true, Command::Detach);
+                }
+                if HYPERV_MANAGED_HOST && running.is_some() && cfg.gpu_partition {
+                    run(ui, "Copy GPU driver to guest", "monitor", Variant::SECONDARY, true, Command::GpuDrivers);
                 }
                 if background && BACKGROUND_HOST {
                     let toggle = if paused { ("Resume", "play") } else { ("Pause", "pause") };
