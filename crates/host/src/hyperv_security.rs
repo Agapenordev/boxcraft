@@ -23,8 +23,9 @@ pub const HGS: &str = r"root\Microsoft\Windows\Hgs";
 /// The name Hyper-V's own tools give the local guardian of a VM that is not shielded.
 pub const GUARDIAN: &str = "UntrustedGuardian";
 
-/// The Secure Boot template a guest's firmware starts with. The identifiers are the ones Hyper-V reports in
-/// `SecureBootTemplateId` for its built-in templates; Hyper-V refuses an identifier it does not know.
+/// The Secure Boot template a guest's firmware starts with. The identifiers are the ones `Get-VMFirmware` is
+/// known to show in `SecureBootTemplateId` for these built-in templates. No Microsoft page lists them and they
+/// are not yet checked on hardware; Hyper-V refuses an identifier it does not know, and the start says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
     /// Microsoft's Windows production CA only: Windows boots, other loaders are refused.

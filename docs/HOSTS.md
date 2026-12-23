@@ -310,7 +310,7 @@ If a step fails, the start is refused with the step named, the script removes th
 
 **Permissions.** Hyper-V Administrators membership covers the Hyper-V calls. Making the local guardian writes certificates to the computer's certificate store, which may need an administrator. If Windows refuses, the start says so: an administrator can make the guardian once by turning on the TPM of any Generation 2 VM in Hyper-V Manager (**Settings → Security**). BoxCraft never elevates itself.
 
-**Template identifiers.** The template identifiers BoxCraft sends are the ones Hyper-V reports for its built-in templates: `1734c6e8-…` for Microsoft Windows and `272e7447-…` for the UEFI CA. Hyper-V refuses one it does not know, and the start then names Secure Boot as the step that failed.
+**Template identifiers.** BoxCraft sends `1734c6e8-…` for Microsoft Windows and `272e7447-…` for the UEFI CA. They are the identifiers `Get-VMFirmware` is known to show for those built-in templates. No Microsoft page lists them, and they have not been checked on the test PC yet. Hyper-V refuses one it does not know, and the start then names Secure Boot as the step that failed.
 
 ## Cross-architecture software emulation
 
