@@ -335,12 +335,25 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Print the last 64 KiB a disk guest wrote to its serial port (Linux x86-64 or a QEMU disk on an Apple silicon Mac, serial set to log).
+    /// Print the last 64 KiB a disk guest wrote to its serial port (Linux x86-64 or a QEMU disk on an Apple silicon Mac, serial set to log or socket).
     /// The guest chooses this text. It can contain secrets.
     SerialLog { id: MachineId },
     /// Print the private Unix socket of a disk guest's serial port (Linux x86-64 or a QEMU disk on an Apple silicon Mac, serial set to socket).
     /// On macOS, a long path also gets a directory and relative path for local tools. One client at a time.
     SerialSocket { id: MachineId },
+    /// Type text on a running disk guest's serial port (serial set to socket) and print the lines it writes back.
+    /// Connects to the socket, sends, reads for --wait-ms and lets go. Refused while another program holds the socket.
+    SerialSend {
+        id: MachineId,
+        /// Sent as UTF-8 bytes, at most 4096. Use --enter to end the line.
+        text: String,
+        /// Press Enter after the text: a carriage return, as a serial terminal sends.
+        #[arg(long)]
+        enter: bool,
+        /// How long to collect the guest's answer, in milliseconds, at most 10000.
+        #[arg(long, default_value_t = 1000)]
+        wait_ms: u64,
+    },
     /// Read CPU count, memory, disk I/O counters and device presence for the current boot.
     Activity { id: MachineId },
     /// Set the memory target in MiB of a running Linux disk guest started with --balloon true, between a quarter
@@ -1457,6 +1470,13 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let socket = manager.serial_socket(id)?;
             // QEMU leaves the socket file behind when it stops.
             serial_socket_response(id, &socket, manager.is_running(id) && socket.exists(), cfg!(target_os = "macos"))
+        }
+        Command::SerialSend { id, mut text, enter, wait_ms } => {
+            if enter {
+                text.push('\r');
+            }
+            let lines = open()?.serial_send(id, &text, std::time::Duration::from_millis(wait_ms))?;
+            json!({"id":id,"sent":text.len(),"lines":lines})
         }
         Command::Autostart => {
             let (mut started, mut failed) = (Vec::new(), Vec::new());
