@@ -308,7 +308,7 @@ Power off the machine before changing its network mode or rules. This example fo
 
 Start the guest and connect to `127.0.0.1:2222` on the host once the guest SSH service is listening. Each rule binds only to IPv4 loopback. This works for disk guests that QEMU runs: on Linux x86-64, and on an Apple silicon Mac for a QCOW2 disk, whether an Arm64 guest on Apple's hypervisor or an x86 guest under emulation. A machine whose disk Apple's framework or Hyper-V runs is refused with the reason, and its saved rules stay inactive. Rules apply at the next start from disk, not to a running guest. Choose TCP or UDP, a host port from 1024 to 65535 and a guest port from 1 to 65535. Each protocol and host port pair must be unique within the machine. A host port that another program or guest already uses refuses the start, and the message names the port and its rule.
 
-Each edit replaces the entire list. Repeat `--rule` in one command to save up to 32 rules, or use `"$cli" forward "$id" --clear` to remove all of them. Disconnected and Internal modes keep the rules inactive. Disposable ISO sessions and guided installation leave networking disabled.
+Each edit replaces the entire list. Repeat `--rule` in one command to save up to 32 rules, or use `"$cli" forward "$id" --clear` to remove all of them. Disconnected, Internal and Bridged modes keep the rules inactive. Disposable ISO sessions and guided installation leave networking disabled.
 
 ## Isolate a guest with Host-only or Internal
 
@@ -327,7 +327,27 @@ Both modes are for Linux x86-64 disk guests and take effect at the next start.
 
 **A slow link** can be simulated on a Linux x86-64 disk guest in NAT, Host-only or Internal mode. **Settings → Network → Hold packets (ms)**, or `"$cli" edit "$id" --network-delay-ms 100`, makes QEMU hold the adapter's packets in both directions and release them together every 100 ms from the next start. `"$cli" network-delay "$id" 100` changes a running guest at once for that session, and `0` turns it off. A reply from another machine arrives between one and two intervals later than it would have, 1.5 on average. A reply from QEMU's own gateway address `10.0.2.2` arrives up to one interval later. Transfers slow down sharply, to about 2 MB/s at 20 ms and 0.3 MB/s at 100 ms in a test download, but that is a side effect you cannot set. There is no fixed latency, bandwidth limit, packet loss or per-direction setting: QEMU has no mechanism for those that works without administrator rights.
 
-**Bridged** can be saved but does not start. Putting a guest directly on the LAN needs a bridge interface on the host and a privileged helper, such as `qemu-bridge-helper` with the bridge allowed in `/etc/qemu/bridge.conf`. BoxCraft runs as an ordinary user and does not set those up or use them.
+**Bridged** puts the guest on the LAN: see [the next section](#put-a-guest-on-the-lan-with-bridged).
+
+## Put a guest on the LAN with Bridged
+
+A Bridged guest joins a network the host already has and gets its address from the LAN's DHCP server, like another computer. It joins what an administrator set up: BoxCraft never creates a bridge, a tap device or a virtual switch, never edits network configuration and never runs with administrator rights. Port forwarding rules do not apply. The choice takes effect at the next start from disk.
+
+```sh
+"$cli" bridges
+"$cli" edit "$id" --network bridged --bridge br0
+```
+
+`bridges` lists what this host offers, and for each one that cannot be used, why and what an administrator would change. **Settings → Network → Bridged** shows the same list as choices, with the reasons below them and **Check again** to read the host anew. A start is refused before the guest runs when the saved name is missing or cannot be used, with the same reason. MCP has `list_bridges` and the `bridge` setting.
+
+**Linux.** A disk guest that QEMU runs can join:
+
+- A **bridge**, such as `br0` or libvirt's `virbr0`, through `qemu-bridge-helper`. The helper must be setuid root and runnable by your account, and `/etc/qemu/bridge.conf` must allow the bridge. Otherwise the refusal names the line to add, such as `allow br0`, or the command for the helper, such as `chmod u+s /usr/lib/qemu/qemu-bridge-helper`. BoxCraft looks for the helper beside the QEMU it runs, then in `/usr/lib/qemu` and `/usr/libexec`. When the file has both an `allow` and a `deny` line for the bridge, or BoxCraft cannot read it or a file it includes, the helper decides when the guest starts. A helper given its rights by file capabilities instead of setuid is refused.
+- A **tap device** your account owns, made beforehand with `ip tuntap add tap0 mode tap user $USER`. QEMU opens it directly, with no helper and no scripts. A tap not attached to a bridge reaches only what the host routes to it, and the choice says so.
+
+**Windows.** A disk guest that Hyper-V runs joins an **External virtual switch**, chosen by name. BoxCraft lists the switches through Hyper-V's WMI provider and adds the adapter to the temporary VM the same way, with the machine's MAC address, before the VM starts. The Default Switch and Internal or Private switches are listed with why they cannot be used. Creating an External switch needs an administrator, in Hyper-V Manager's Virtual Switch Manager. The console's cable command does not apply to a bridged adapter. This has not yet been tried on a Windows computer.
+
+**Mac.** Refused, on both engines. Apple's Virtualization framework bridges a guest only for an app Apple has granted the restricted `com.apple.vm.networking` entitlement. On macOS 27.4 a test program signed ad hoc with that entitlement was killed at launch, and without it the configuration was refused. QEMU's `vmnet-bridged` and `vmnet-shared` networks, through Homebrew's QEMU 11.2, stopped with "cannot create vmnet interface: general failure (possibly not enough privileges)" without root. The vmnet network objects of macOS 26 and later offer shared and host modes only. Choose NAT.
 
 ## Share a host folder with a Linux guest
 

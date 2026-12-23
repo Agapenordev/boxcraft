@@ -321,6 +321,10 @@ pub struct Editor {
     balloon: bool,
     overcommit: bool,
     network_delay: String,
+    /// What a Bridged guest joins, by name.
+    bridge: String,
+    /// What this host offers a Bridged guest, read when the Network page first needs it and on Check again.
+    bridging: Option<boxcraft_engine::Bridging>,
     /// Carried through unchanged. It is edited on the Remote display page.
     remote_display: Option<boxcraft_engine::RemoteDisplay>,
     notes: String,
@@ -433,6 +437,8 @@ impl Editor {
             balloon: config.balloon,
             overcommit: config.overcommit,
             network_delay: config.network_delay_ms.to_string(),
+            bridge: config.bridge,
+            bridging: None,
             remote_display: config.remote_display,
             notes: config.notes,
             group: config.group,
@@ -601,6 +607,7 @@ impl Editor {
                 .map_err(|_| Refused::at(Field::Memory, "Enter memory in whole MiB"))?,
             disk_gib: self.disk.trim().parse().map_err(|_| Refused::at(Field::Disk, "Enter disk size in whole GiB"))?,
             network: self.network,
+            bridge: self.bridge.trim().to_owned(),
             architecture: self.architecture,
             firmware: self.firmware,
             display: self.display,
@@ -1721,10 +1728,11 @@ impl Editor {
                 }
             }
         });
+        self.bridge_choices(ui);
         if super::PERSISTENT_HOST {
             caption(ui, network_note(self.network));
-            // Only where QEMU builds the adapter. Hidden while Disconnected or Bridged, which have none.
-            if matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal) {
+            // Only where QEMU builds the adapter. Hidden while Disconnected, which has none.
+            if matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal | Network::Bridged) {
                 choices(ui, "Network card", &mut self.network_card, NetworkCard::ALL, NetworkCard::label);
                 caption(
                     ui,
@@ -1747,14 +1755,63 @@ impl Editor {
             }
         }
     }
+    /// The bridges, tap devices or switches a Bridged guest can join, each that cannot be used with its reason.
+    /// On a host that cannot bridge, only the reason.
+    fn bridge_choices(&mut self, ui: &mut Ui) {
+        let found = self.bridging.get_or_insert_with(boxcraft_engine::bridging).clone();
+        if !found.supported {
+            if let Some(why) = &found.refused {
+                caption(ui, why);
+            }
+            return;
+        }
+        if self.network != Network::Bridged {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            field_label(ui, "Bridge");
+            for uplink in &found.uplinks {
+                let chosen = self.bridge == uplink.name;
+                if Button::new(format!("{} ({})", uplink.name, uplink.kind.label()))
+                    .variant(if chosen { Variant::PRIMARY } else { Variant::SECONDARY })
+                    .selected(chosen)
+                    .enabled(uplink.refused.is_none())
+                    .show(ui)
+                    .clicked()
+                {
+                    self.bridge = uplink.name.clone();
+                }
+            }
+        });
+        for uplink in &found.uplinks {
+            match (&uplink.refused, &uplink.note) {
+                (Some(why), _) => caption(ui, &format!("{} cannot be used: {why}", uplink.name)),
+                (None, Some(note)) if self.bridge == uplink.name => caption(ui, note),
+                _ => {}
+            }
+        }
+        if let Some(why) = &found.refused {
+            caption(ui, why);
+        }
+        let saved = self.bridge.trim();
+        if saved.is_empty() {
+            caption(ui, "Choose what the guest joins. A Bridged guest without one does not start.");
+        } else if !found.uplinks.iter().any(|uplink| uplink.name == saved) {
+            caption(ui, &format!("{saved} is not on this computer now, so the guest would not start."));
+        }
+        if action(ui, "Check again", "refresh", Variant::GHOST) {
+            self.bridging = Some(boxcraft_engine::bridging());
+        }
+    }
 }
 
-/// Whether a disk guest on this host can start with the mode. Only QEMU on Linux goes beyond NAT.
+/// Whether a disk guest on this host can start with the mode. Only QEMU on Linux goes beyond NAT, and
+/// Hyper-V also bridges. A Mac cannot bridge, and says why below the choices.
 pub(super) fn network_offered(mode: Network) -> bool {
     match mode {
         Network::Disconnected | Network::Nat => true,
         Network::HostOnly | Network::Internal => super::PERSISTENT_HOST || !super::DISK_NETWORK_HOST,
-        Network::Bridged => !super::DISK_NETWORK_HOST,
+        Network::Bridged => super::PERSISTENT_HOST || super::HYPERV_MANAGED_HOST || !super::DISK_NETWORK_HOST,
     }
 }
 
@@ -1772,7 +1829,7 @@ fn network_note(mode: Network) -> &'static str {
             "Internal: a private segment shared with the other running Internal guests of this library, with no route to this computer, the LAN or the internet. There is no DHCP, so set addresses in the guests."
         }
         Network::Bridged => {
-            "Bridged cannot start: it needs a host bridge and a privileged helper, and BoxCraft runs without administrator rights."
+            "Bridged: the guest joins the LAN as a computer of its own and gets its address from the LAN's DHCP server. Port forwarding does not apply."
         }
     }
 }
@@ -1928,15 +1985,15 @@ mod tests {
 
     #[test]
     fn only_network_modes_that_can_start_are_offered() {
-        use super::{network_note, network_offered};
+        use super::network_offered;
         assert!(network_offered(Network::Disconnected) && network_offered(Network::Nat));
         let (linux, managed) = (crate::PERSISTENT_HOST, crate::DISK_NETWORK_HOST);
         for mode in [Network::HostOnly, Network::Internal] {
             // Hyper-V and Apple disks refuse these modes, so their hosts keep the buttons disabled.
             assert_eq!(network_offered(mode), linux || !managed);
         }
-        assert_eq!(network_offered(Network::Bridged), !managed);
-        assert!(network_note(Network::Bridged).contains("cannot start"));
+        // A Mac has disks of its own and cannot bridge them.
+        assert_eq!(network_offered(Network::Bridged), linux || crate::HYPERV_MANAGED_HOST || !managed);
     }
 
     #[test]

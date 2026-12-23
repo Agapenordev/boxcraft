@@ -504,8 +504,18 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
                     "No internet or local network. This computer reaches the guest through port forwarding."
                 }
                 Mode::Internal => "A private network shared only with other running Internal guests of this library.",
-                Mode::Bridged => "The guest would join the local network directly. BoxCraft cannot start this mode.",
+                Mode::Bridged => {
+                    "The guest joins the local network directly, through the host bridge, tap device or External virtual switch named in Bridge."
+                }
             },
+            Network,
+            false,
+        ),
+        row(
+            "config.bridge",
+            "Bridge",
+            if c.bridge.is_empty() { "None chosen".into() } else { c.bridge.clone() },
+            "What a Bridged guest joins: a host bridge or tap device on Linux, an External virtual switch on Windows.",
             Network,
             false,
         ),

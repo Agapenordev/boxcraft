@@ -161,7 +161,9 @@ host; the [Status](#status) table says what Windows and macOS can do.
   UDP port forwards on the host's loopback address, Host-only, or an Internal segment shared with
   the library's other Internal guests. On Windows NAT uses Hyper-V's Default Switch, without port
   forwarding. On Apple silicon NAT is optional, and a QEMU disk guest also gets loopback port
-  forwards as on Linux. Bridged networking does not start on any host. On
+  forwards as on Linux. Bridged puts a guest on the LAN through a bridge or tap device the host
+  already has on Linux, or an External Hyper-V switch on Windows; BoxCraft never creates one. A
+  Mac refuses it, as Apple reserves bridging for apps it grants an entitlement. On
   Linux a running disk guest's traffic can be recorded to a pcap file for Wireshark or tcpdump.
 - **Guest integration, off until you turn it on.** On Linux a disk guest can mount host folders
   with a printed command, exchange clipboard text in the directions you allow, receive a file
@@ -343,7 +345,8 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
   (guided setup on Linux skips them, and on a Mac it skips the Secure Boot check);
 - releases, installers, signed updates and guest tools of BoxCraft's own;
 - suspend to disk and linked clones;
-- bridged networking, multiple network adapters and a network editor;
+- bridged networking on a Mac and checked on Linux and Windows hardware, multiple network adapters
+  and a network editor;
 - more than two displays, 3D acceleration off Linux and seamless windows. On Linux, 3D displays exist but have not been run on a real GPU.
 
 Disk encryption and a second monitor exist on Linux only.

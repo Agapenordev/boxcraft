@@ -1279,11 +1279,26 @@ fn guest_information_a_guest_file_and_a_command_come_back_through_the_agent() {
     assert_eq!(exec(&mut host, &["/bin/true".into()], Duration::ZERO).unwrap_err(), NO_AGENT);
 }
 
-const BRIDGED: &str = "Bridged networking needs a host bridge and a privileged helper, which BoxCraft does not set up. Choose another network mode before starting a disk guest";
+/// The `-netdev` value for a Bridged QEMU disk guest: the saved bridge or tap device, or why it cannot start.
+#[cfg(target_os = "linux")]
+fn bridged(cfg: &Definition) -> Result<String, String> {
+    crate::bridge::linux::start(&cfg.bridge)
+}
+
+/// QEMU bridges a disk guest on Linux only. On a Mac the reason is Apple's, see [`crate::bridge::MAC`].
+#[cfg(not(target_os = "linux"))]
+fn bridged(_: &Definition) -> Result<String, String> {
+    Err(if cfg!(target_os = "macos") {
+        crate::bridge::MAC
+    } else {
+        "Bridged networking for a disk QEMU runs is available on Linux only."
+    }
+    .into())
+}
 
 pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     if !guided && cfg.network == Network::Bridged {
-        return Err(BRIDGED.into());
+        bridged(cfg)?;
     }
     cfg.validate().map_err(text)?;
     crate::cpus_fit(cfg)?;
@@ -1992,7 +2007,8 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
             (false, Network::Internal) => internal(plan.dir.parent().unwrap_or(plan.dir)),
             (false, Network::Nat) => nat(plan.forwards, false)?,
             (false, Network::HostOnly) => nat(plan.forwards, true)?,
-            (false, _) => return Err(BRIDGED.into()),
+            (false, Network::Bridged) => bridged(cfg)?,
+            (false, Network::Disconnected) => return Err("A disconnected guest has no network adapter".into()),
         };
         let (model, _) = network_card(cfg);
         cmd.args(["-netdev", &netdev, "-device"])
@@ -2757,7 +2773,7 @@ fn forwarding_only_listens_on_loopback() {
     assert_ne!(segment, internal(Path::new("/b/lab.json.machines")));
     let port: u32 = segment.split([':', ',']).nth(3).unwrap().parse().unwrap();
     assert!((49152..65536).contains(&port));
-    // Bridged stays saved intent: nothing here may reach a privileged helper.
+    // Bridged without a usable bridge is refused before QEMU starts, with the reason.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
     // A definition saved on a computer with more CPUs is refused before anything is looked up or started.

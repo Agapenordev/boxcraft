@@ -44,6 +44,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::Disk => "config.disk_gib",
         Invalid::AutoSnapshots => "config.auto_snapshots",
         Invalid::NetworkDelay => "config.network_delay_ms",
+        Invalid::Bridge => "config.bridge",
         Invalid::SecureBoot => "config.secure_boot",
         Invalid::Monitors(_) => "config.monitors",
         Invalid::Display(_) => "config.display",

@@ -233,6 +233,7 @@ impl LibraryTools {
         };
         let data = match name {
             "host_capabilities" => json!(Host::probe()),
+            "list_bridges" => json!(boxcraft_engine::bridging()),
             "plan_installer" => json!(plan_install(&file("iso", Access::Read)?)?),
             "machine_log" => {
                 let id = id()?;

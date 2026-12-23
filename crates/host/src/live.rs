@@ -387,11 +387,14 @@ pub fn boot_hyperv_disk(
         }
         Ok(path.to_owned())
     };
-    let nat = match config.network {
-        boxcraft_model::Network::Disconnected => false,
-        boxcraft_model::Network::Nat => true,
-        _ => return Err("Hyper-V disks support disconnected or NAT networking".into()),
+    // A bridged adapter is added by BoxCraft itself through WMI, on the External switch the machine names.
+    let (nat, switch) = match config.network {
+        boxcraft_model::Network::Disconnected => (false, None),
+        boxcraft_model::Network::Nat => (true, None),
+        boxcraft_model::Network::Bridged => (false, Some(crate::bridge::hyperv::start(&config.bridge)?)),
+        _ => return Err("Hyper-V disks support disconnected, NAT or bridged networking".into()),
     };
+    let legacy_nic = config.architecture.resolved() == Architecture::X86;
     let gpu = config.gpu_partition;
     if gpu {
         if let Some(reason) = crate::gpu_partition::refusal(&config.guest, firmware) {
@@ -404,12 +407,12 @@ pub fn boot_hyperv_disk(
     }
     let mut command = super::platform::command(if embedded { "console" } else { "live" })?;
     command
-        .env("BOXCRAFT_GPU", if gpu { "1" } else { "0" })
+        .env("BOXCRAFT_HANDOFF", if gpu || switch.is_some() { "1" } else { "0" })
         .env("BOXCRAFT_FIRMWARE", firmware.label())
         .env("BOXCRAFT_NAT", if nat { "1" } else { "0" })
         .env("BOXCRAFT_MAC", mac(id).replace(':', ""))
         // Systems old enough for the 32-bit profile rarely have a driver for Hyper-V's own adapter.
-        .env("BOXCRAFT_NIC", if config.architecture.resolved() == Architecture::X86 { "legacy" } else { "synthetic" })
+        .env("BOXCRAFT_NIC", if legacy_nic { "legacy" } else { "synthetic" })
         .env("BOXCRAFT_DISK", local(image)?)
         .env("BOXCRAFT_GIB", config.disk_gib.to_string())
         .env("BOXCRAFT_CPUS", config.cpus.to_string())
@@ -428,8 +431,9 @@ pub fn boot_hyperv_disk(
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Cannot start the Hyper-V console ({e})"))?;
-        if gpu {
-            add_gpu_partition(&mut child)?;
+        let adapter = switch.as_deref().map(|switch| (switch, mac(id), legacy_nic));
+        if gpu || adapter.is_some() {
+            hand_off(&mut child, gpu, adapter)?;
         }
         let console = super::hyperv::attach(&mut child)?;
         return Ok(LiveSession {
@@ -442,11 +446,12 @@ pub fn boot_hyperv_disk(
             _disk_lock: Some(lock),
         });
     }
-    let piped = || if gpu { Stdio::piped() } else { Stdio::null() };
+    let handoff = gpu || switch.is_some();
+    let piped = || if handoff { Stdio::piped() } else { Stdio::null() };
     let mut child =
         command.stdin(piped()).stdout(piped()).spawn().map_err(|e| format!("Cannot open the Hyper-V console ({e})"))?;
-    if gpu {
-        add_gpu_partition(&mut child)?;
+    if handoff {
+        hand_off(&mut child, gpu, switch.as_deref().map(|switch| (switch, mac(id), legacy_nic)))?;
         // The script reads nothing more and writes nothing more there. Its input closes with this handle.
         drop(child.stdin.take());
         if let Some(mut rest) = child.stdout.take() {
@@ -464,10 +469,11 @@ pub fn boot_hyperv_disk(
     })
 }
 
-/// Wait for the script to define the VM, add its GPU partition through WMI while it is off, then let the
-/// script start it. On failure the script removes the VM it created and the disk is left as it was.
+/// Wait for the script to define the VM, add its GPU partition and its bridged adapter (switch path, MAC,
+/// emulated) through WMI while it is off, then let the script start it. On failure the script removes the
+/// VM it created and the disk is left as it was.
 #[cfg(target_os = "windows")]
-fn add_gpu_partition(child: &mut std::process::Child) -> Result<(), String> {
+fn hand_off(child: &mut std::process::Child, gpu: bool, adapter: Option<(&str, String, bool)>) -> Result<(), String> {
     use std::io::{Read, Write};
     let mut stdout = child.stdout.take().ok_or("The Hyper-V script has no output")?;
     // One line, read a byte at a time so nothing after it is taken from the console's reader.
@@ -477,8 +483,18 @@ fn add_gpu_partition(child: &mut std::process::Child) -> Result<(), String> {
         line.push(byte[0]);
     }
     child.stdout = Some(stdout);
-    let added =
-        crate::gpu_partition::announced(&String::from_utf8_lossy(&line)).and_then(crate::gpu_partition::assign_to);
+    let adapter = adapter.map(|(switch, mac, legacy)| (switch.to_owned(), mac, legacy));
+    let added = crate::gpu_partition::announced(&String::from_utf8_lossy(&line)).and_then(|vm| {
+        if gpu {
+            crate::gpu_partition::assign_to(vm.clone())?;
+        }
+        match adapter {
+            Some((switch, mac, legacy)) => crate::gpu_partition::wmi::with_v2(move |v2| {
+                crate::bridge::hyperv::connect(v2?, &vm, &switch, &mac, legacy)
+            }),
+            None => Ok(()),
+        }
+    });
     if let Some(stdin) = child.stdin.as_mut() {
         let _ = writeln!(stdin, "{}", if added.is_ok() { "go" } else { "stop" }).and_then(|()| stdin.flush());
     }
@@ -591,6 +607,7 @@ pub fn boot_apple_disk(
     let nat = match config.network {
         Network::Disconnected => false,
         Network::Nat => true,
+        Network::Bridged => return Err(crate::bridge::MAC.into()),
         _ => return Err("Apple VM disks support disconnected or NAT networking".into()),
     };
     // The helper never opens a window. Without a console of ours it listens on a private socket instead.
