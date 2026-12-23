@@ -135,6 +135,25 @@ verify_sha256() {
 if has tar; then
   mkdir -p "$WORK/tar"
   cp -R "$STAGE/usr" "$WORK/tar/$BASENAME"
+  if [[ "$IS_NIGHTLY" = 1 ]]; then
+    # nightly_smoke.py requires the tarball entrypoint (bin/boxcraft) to be a regular file, not a symlink.
+    rm -f "$WORK/tar/$BASENAME/bin/boxcraft"
+    cat >"$WORK/tar/$BASENAME/bin/boxcraft" <<'TAR_WRAPPER'
+#!/bin/sh
+set -eu
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+real_bin="$dir/../lib/boxcraft/boxcraft"
+if [ "${1:-}" = "--launch-profile" ] || [ "${1:-}" = "--profile-root" ] || [ "${1:-}" = "--version" ] || [ "${1:-}" = "-V" ]; then
+  exec "$real_bin" "$@"
+fi
+profile_root="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/boxcraft-nightly"
+if [ "${1:-}" = "--" ]; then
+  exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_root" "$@"
+fi
+exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_root" -- "$@"
+TAR_WRAPPER
+    chmod 755 "$WORK/tar/$BASENAME/bin/boxcraft"
+  fi
   tar -C "$WORK/tar" -czf "$DIST/$BASENAME.tar.gz" "$BASENAME"
   echo "wrote $DIST/$BASENAME.tar.gz"
 fi
