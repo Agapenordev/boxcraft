@@ -269,7 +269,14 @@ impl ToolbarState {
         }
     }
 
+    /// Settings and the configuration page open on a powered-off machine, and on a running one with only what
+    /// the engine lets a running guest change editable.
+    fn settings(self) -> bool {
+        self.idle || self.running || self.connect || (self.available && self.background)
+    }
+
     fn machine_items(self) -> Vec<(&'static str, &'static str, Command, bool)> {
+        let settings = self.settings();
         use Command::*;
         let Self {
             nightly: _,
@@ -338,14 +345,14 @@ impl ToolbarState {
             ("boxcraft.reset", "Reset…", Reset, connect),
             ("boxcraft.power-off", "Power off…", PowerOff, connect || running),
             ("boxcraft.discard-state", "Discard saved state…", DiscardState, idle && suspended),
-            ("boxcraft.settings", "Settings…", Settings, idle),
+            ("boxcraft.settings", "Settings…", Settings, settings),
             ("boxcraft.media", "Choose ISO…", Media, idle && !macos),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
             ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && forwarding),
             ("boxcraft.shares", "Shared folders…", Shares, idle && SHARES_HOST),
             // Works on a running guest too. Only QEMU on Linux and on a Mac has one, so other hosts do not list it.
             ("boxcraft.remote-display", "Remote display…", RemoteDisplay, available && disk && remote_display),
-            ("boxcraft.raw-config", "Configuration…", RawConfig, idle),
+            ("boxcraft.raw-config", "Configuration…", RawConfig, settings),
             // Only Hyper-V has GPU partitions. The engine says so when the machine has none.
             ("boxcraft.gpu-drivers", "Copy GPU driver to guest", GpuDrivers, running && disk && HYPERV_MANAGED_HOST),
             ("boxcraft.snapshots", "Snapshots…", Snapshots, (manage || connect) && snapshots),
@@ -388,6 +395,7 @@ impl ToolbarState {
             // These work on a running machine too, or depend on more than this state knows.
             New | Pause | Shutdown | Reset | PowerOff | Connect | Console => return None,
             Reveal | Log | Captures | RemoteDisplay | Remove | Snapshots => return None,
+            Settings | RawConfig if self.settings() => return None,
             Suspend if !live => "Select a machine that is running.",
             Suspend if !disk => "Only a guest that runs from a disk can be suspended.",
             Suspend => return None,
@@ -457,11 +465,8 @@ const MACOS_INSTALL_NOTE: &str =
 const MACOS_NO_ISO: &str = "A macOS guest installs from Apple's restore image, not an ISO. Use Install macOS….";
 const NO_CONSOLE: &str = "This guest runs in the background without a console this window can open. Its power buttons work from here and the preview shows its screen. To use it in this window, shut it down and start it here.";
 /// Why no machine starts in the background on a host where a guest ends with its console.
-const NO_BACKGROUND_HOST: &str = if HYPERV_MANAGED_HOST {
-    "On Windows a guest runs only while its console is open, so it cannot start in the background. Use Start VM."
-} else {
-    "On this computer a guest runs only while its console is open, so it cannot start in the background."
-};
+const NO_BACKGROUND_HOST: &str =
+    "On this computer a guest runs only while its console is open, so it cannot start in the background.";
 /// Said beside the choice, before it is taken, for a disk of the host's own engine.
 const BACKGROUND_NO_CONSOLE: &str = "Start in background runs this machine without a console. Its disk uses Apple Virtualization, so this window then shows its screen as a preview and sends power requests, but cannot open its console until the guest is shut down and started with Start VM. A QEMU disk guest can be reconnected instead.";
 /// The same for a QEMU disk, which keeps a console that can be opened later.
@@ -582,6 +587,7 @@ impl Desktop {
                 {
                     let mut editor = Editor::new(Some(id), m.config.clone());
                     editor.fixed_disk = m.disk.is_some();
+                    editor.running = self.guest(id).is_some() || self.background.contains(&id);
                     editor.qemu_disk = self.manager.disk_engine(id) == Some(boxcraft_engine::DiskEngine::Qemu);
                     editor.runs_on_qemu = self.manager.runs_on_qemu(id);
                     editor.no_serial_port = self.manager.serial_port(id).err();
@@ -1490,7 +1496,7 @@ impl Desktop {
                         choice = Some(Choice::Run(command));
                     }
                 };
-                run(ui, "Settings", "settings", Variant::SECONDARY, state.idle, Command::Settings);
+                run(ui, "Settings", "settings", Variant::SECONDARY, state.settings(), Command::Settings);
                 if console && persistent {
                     run(ui, "Detach console", "arrow_left_fixed", Variant::SECONDARY, true, Command::Detach);
                 }
@@ -2461,7 +2467,15 @@ fn row_context_lists_only_the_available_machine_actions() {
     let background = ToolbarState { available: true, connect: true, reconnect: true, ..Default::default() };
     assert_eq!(
         commands(background),
-        [Command::Connect, Command::Pause, Command::Shutdown, Command::Reset, Command::PowerOff]
+        [
+            Command::Connect,
+            Command::Pause,
+            Command::Shutdown,
+            Command::Reset,
+            Command::PowerOff,
+            Command::Settings,
+            Command::RawConfig
+        ]
     );
     let paused = ToolbarState { paused: true, ..background };
     assert!(paused.context_items().any(|item| item == ("Resume", Command::Pause)));
@@ -2471,14 +2485,18 @@ fn row_context_lists_only_the_available_machine_actions() {
     }
     // A detached guest without a console to open still takes every power request.
     let detached = ToolbarState { reconnect: false, ..background };
-    assert_eq!(commands(detached), [Command::Pause, Command::Shutdown, Command::Reset, Command::PowerOff]);
+    assert_eq!(
+        commands(detached),
+        [Command::Pause, Command::Shutdown, Command::Reset, Command::PowerOff, Command::Settings, Command::RawConfig]
+    );
     assert!(ToolbarState { paused: true, ..detached }.context_items().any(|item| item == ("Resume", Command::Pause)));
     // A guest in this window's console can be powered off or removed from its row.
     let running = commands(ToolbarState { available: true, console: true, running: true, ..Default::default() });
     for command in [Command::Console, Command::PowerOff, Command::Remove] {
         assert!(running.contains(&command), "{command:?}");
     }
-    assert!(!running.contains(&Command::Settings));
+    // Settings opens on a running guest too, with only what the engine lets it change editable.
+    assert!(running.contains(&Command::Settings) && running.contains(&Command::RawConfig));
     assert!(commands(ToolbarState { background: true, ..background }).contains(&Command::Remove));
     assert!(commands(ToolbarState::default()).is_empty());
 
@@ -2599,7 +2617,7 @@ fn double_click_runs_the_primary_action_and_disabled_commands_say_why() {
     let idle = ToolbarState { media: false, ..live };
     let reasons = [
         nothing.unavailable(Command::Settings),
-        background.unavailable(Command::Settings),
+        background.unavailable(Command::Export),
         idle.unavailable(Command::Start),
         idle.unavailable(Command::Clone),
         nothing.unavailable(Command::Pause),

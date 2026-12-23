@@ -150,24 +150,33 @@ impl Preferences {
         let mut found = Vec::new();
         let new = &self.new_machines;
         if !matches!(new.network, Network::Nat | Network::Disconnected) {
-            found.push(("new_machines.network", "choose nat or disconnected".to_owned()));
+            found.push(("new_machines.network", "Choose nat or disconnected.".to_owned()));
         }
-        // The model's own limits, one field at a time so each is named.
+        // This computer's bounds, the ones a machine gets at create, then the model's own limits, one field at
+        // a time so each is named. A new machine with no --cpus or --memory-mib would otherwise be refused
+        // for a value the user never typed there.
         let model = Definition { name: "New".into(), ..Default::default() };
-        for (key, candidate) in [
-            ("new_machines.cpus", Definition { cpus: new.cpus, ..model.clone() }),
-            ("new_machines.memory_mib", Definition { memory_mib: new.memory_mib, ..model.clone() }),
-            ("new_machines.disk_gib", Definition { disk_gib: new.disk_gib, ..model.clone() }),
+        for (key, here, candidate) in [
+            ("new_machines.cpus", boxcraft_host::cpus_here(new.cpus), Definition { cpus: new.cpus, ..model.clone() }),
+            (
+                "new_machines.memory_mib",
+                boxcraft_host::memory_here(new.memory_mib),
+                Definition { memory_mib: new.memory_mib, ..model.clone() },
+            ),
+            ("new_machines.disk_gib", Ok(()), Definition { disk_gib: new.disk_gib, ..model.clone() }),
         ] {
-            if let Err(error @ (Invalid::Cpus | Invalid::Memory | Invalid::Disk | Invalid::Topology)) =
+            if let Err(why) = here {
+                found.push((key, why));
+            } else if let Err(error @ (Invalid::Cpus | Invalid::Memory | Invalid::Disk | Invalid::Topology)) =
                 candidate.validate()
             {
-                found.push((key, error.to_string()));
+                found.push((key, format!("{error}.")));
             }
         }
         let path = &self.library.path;
         if !path.is_empty() && (!Path::new(path).is_absolute() || path.chars().any(char::is_control)) {
-            found.push(("library.path", "give the full path of a library file, or nothing for the default".to_owned()));
+            found
+                .push(("library.path", "Give the full path of a library file, or nothing for the default.".to_owned()));
         }
         found
     }
@@ -234,6 +243,25 @@ impl Preferences {
             disk_gib: new.disk_gib,
             ..Default::default()
         }
+    }
+
+    /// The definition a new machine starts from in `manager`'s library: a preferred disk larger than the
+    /// library's volume can hold falls back to the default size when that one fits, with why.
+    pub fn new_machine_in(&self, manager: &crate::Manager) -> (Definition, Option<String>) {
+        let mut new = self.new_machine();
+        let fallback = Definition::default().disk_gib;
+        if let Some(why) = manager.disk_space_shortfall(new.disk_gib)
+            && new.disk_gib > fallback
+            && manager.disk_space_shortfall(fallback).is_none()
+        {
+            let note = format!(
+                "{why} A new machine starts with a {fallback} GiB disk instead of the {} GiB in your preferences.",
+                new.disk_gib
+            );
+            new.disk_gib = fallback;
+            return (new, Some(note));
+        }
+        (new, None)
     }
 
     /// Whether closing the desktop window leaves this machine's guest running without the question.
@@ -317,7 +345,7 @@ fn in_range(loaded: Preferences, notes: &mut Vec<String>) -> Preferences {
         return loaded;
     }
     for (key, problem) in problems {
-        notes.push(format!("The preference {key} was not valid, so its default is in use: {problem}."));
+        notes.push(format!("The preference {key} was not valid here, so its default is in use. {problem}"));
         if let Some((section, name)) = key.split_once('.')
             && let Some(slot) = json.get_mut(section).and_then(|values| values.get_mut(name))
             && let Some(default) = defaults.get(section).and_then(|values| values.get(name))
@@ -407,6 +435,11 @@ mod tests {
         folder.join("config.toml")
     }
 
+    /// A virtual CPU count other than the default that this computer can run, when it has more than one CPU.
+    fn cpus_here() -> u16 {
+        boxcraft_host::cpu_count().and_then(|n| u16::try_from(n).ok()).unwrap_or(2).clamp(1, 2)
+    }
+
     #[test]
     fn a_change_is_read_back_and_keys_this_version_does_not_know_stay_in_the_file() {
         let folder = tempfile::tempdir().unwrap();
@@ -419,11 +452,11 @@ mod tests {
         let mut store = PreferenceStore::open_at(folder.path());
         assert!(store.notes().is_empty(), "{:?}", store.notes());
         assert!(!store.get().console.capture_on_click);
-        let next = store.get().with_text("new_machines.cpus", "4").unwrap();
+        let next = store.get().with_text("new_machines.disk_gib", "64").unwrap();
         store.replace(next).unwrap();
 
         let reopened = PreferenceStore::open_at(folder.path());
-        assert_eq!(reopened.get().new_machines.cpus, 4);
+        assert_eq!(reopened.get().new_machines.disk_gib, 64);
         assert!(!reopened.get().console.capture_on_click);
         let saved = std::fs::read_to_string(file(folder.path())).unwrap();
         for kept in ["later = \"kept\"", "[future]", "answer = 42", "# mine"] {
@@ -520,14 +553,15 @@ mod tests {
     fn a_new_machine_and_the_power_questions_follow_the_preferences() {
         let defaults = Preferences::default();
         assert_eq!(defaults.new_machine(), Definition::default());
+        let cpus = cpus_here();
         let mine = defaults
             .with_text("new_machines.network", "disconnected")
-            .and_then(|p| p.with_text("new_machines.cpus", "4"))
-            .and_then(|p| p.with_text("new_machines.memory_mib", "8192"))
+            .and_then(|p| p.with_text("new_machines.cpus", &cpus.to_string()))
+            .and_then(|p| p.with_text("new_machines.memory_mib", "1024"))
             .and_then(|p| p.with_text("new_machines.disk_gib", "64"))
             .unwrap();
         let new = mine.new_machine();
-        assert_eq!((new.network, new.cpus, new.memory_mib, new.disk_gib), (Network::Disconnected, 4, 8192, 64));
+        assert_eq!((new.network, new.cpus, new.memory_mib, new.disk_gib), (Network::Disconnected, cpus, 1024, 64));
         assert!(Definition { name: "New".into(), ..new }.validate().is_ok());
 
         // The machine's own choice still keeps it running. The preference covers the machines without one.
@@ -540,6 +574,64 @@ mod tests {
         assert!(defaults.asks_before(&Control::Reset) && defaults.asks_before(&Control::PowerOff));
         let quiet = defaults.with_text("confirmations.reset", "false").unwrap();
         assert!(!quiet.asks_before(&Control::Reset) && quiet.asks_before(&Control::PowerOff));
+    }
+
+    #[test]
+    fn hardware_this_computer_cannot_run_is_refused_when_set_and_falls_back_when_loaded() {
+        let defaults = Preferences::default();
+        let host = (boxcraft_host::cpu_count(), boxcraft_host::memory().total_mib);
+        let over = [
+            host.0
+                .and_then(|n| u16::try_from(n + 1).ok())
+                .filter(|&n| n <= 1024)
+                .map(|n| ("new_machines.cpus", n.to_string())),
+            host.1
+                .and_then(|mib| u32::try_from(mib + 1).ok())
+                .filter(|&mib| mib <= 16_777_216)
+                .map(|mib| ("new_machines.memory_mib", mib.to_string())),
+        ];
+        for (key, value) in over.into_iter().flatten() {
+            // The same bound a machine gets at create, in words that say what this computer has.
+            let refused = defaults.with_text(key, &value).unwrap_err();
+            assert!(refused.contains("This computer has") && refused.contains(&format!("not {value}")), "{refused}");
+            // A file saved on a bigger computer opens with the default and a note, so New starts with what fits.
+            let folder = tempfile::tempdir().unwrap();
+            let (section, name) = key.split_once('.').unwrap();
+            std::fs::write(file(folder.path()), format!("schema_version = 1\n[{section}]\n{name} = {value}\n"))
+                .unwrap();
+            let store = PreferenceStore::open_at(folder.path());
+            assert_eq!(store.get().new_machines, defaults.new_machines);
+            assert!(
+                store.notes().iter().any(|note| note.contains(key) && note.contains("This computer has")),
+                "{:?}",
+                store.notes()
+            );
+            let mut manager = crate::Manager::open(Some(folder.path().join("library.json"))).unwrap();
+            assert!(manager.create(Definition { name: "New".into(), ..store.get().new_machine() }).is_ok());
+        }
+        // Above this computer but past the model's own limit too: the host's words, not the fixed range.
+        if let Some(total) = host.1 {
+            let refused = defaults.with_text("new_machines.memory_mib", "20489999").unwrap_err();
+            assert!(refused.contains(&format!("has {total} MiB")), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_preferred_disk_the_volume_cannot_hold_falls_back_on_the_new_form_with_a_note() {
+        let folder = tempfile::tempdir().unwrap();
+        let manager = crate::Manager::open(Some(folder.path().join("library.json"))).unwrap();
+        let Some(free) = manager.free_bytes() else { return };
+        let defaults = Preferences::default();
+        let fallback = defaults.new_machine().disk_gib;
+        let huge = u32::try_from(free / (1 << 30) + 1).unwrap_or(u32::MAX).min(1_048_576);
+        let preferred = defaults.with_text("new_machines.disk_gib", &huge.to_string()).unwrap();
+        let (new, note) = preferred.new_machine_in(&manager);
+        if manager.disk_space_shortfall(fallback).is_none() && huge > fallback {
+            assert!(new.disk_gib < huge && manager.disk_space_shortfall(new.disk_gib).is_none());
+            assert!(note.is_some_and(|note| note.contains(&huge.to_string())));
+        }
+        // A size that fits is kept as it is.
+        assert_eq!(defaults.new_machine_in(&manager), (defaults.new_machine(), None));
     }
 
     #[test]

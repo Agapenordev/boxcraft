@@ -4,6 +4,7 @@
 //! well-known distribution paths.
 //! A Secure Boot build is used only for a machine that asks for one, and is found only through a
 //! descriptor, which is what says that the build needs SMM and whether its template has keys enrolled.
+//! Arm64 guests use the build that ships with QEMU, or a Secure Boot build a descriptor names.
 use crate::SecureBoot;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -167,29 +168,32 @@ fn blank_template(code: &Path, made: &Path) -> Option<PathBuf> {
 /// `share` is set for a descriptor from BoxCraft's bundled QEMU: its files sit beside the
 /// descriptor folder whatever install prefix the descriptor names. `made` is where a blank variables
 /// template goes when the descriptor names one its package did not install.
-fn descriptor(root: &Path, share: Option<&Path>, made: Option<&Path>, file: &Path) -> Option<Pair> {
+fn descriptor(root: &Path, share: Option<&Path>, made: Option<&Path>, file: &Path, arm: bool) -> Option<Pair> {
     if fs::metadata(file).ok()?.len() > 1 << 20 {
         return None;
     }
     let json: serde_json::Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
     let has = |key: &str, value: &str| json[key].as_array().is_some_and(|all| all.iter().any(|v| v == value));
-    let q35 = json["targets"].as_array()?.iter().any(|target| {
-        target["architecture"] == "x86_64"
+    // The board BoxCraft starts: Q35 for x86-64, `virt` for Arm64.
+    let (architecture, board) = if arm { ("aarch64", "virt") } else { ("x86_64", "pc-q35") };
+    let fits = json["targets"].as_array()?.iter().any(|target| {
+        target["architecture"] == architecture
             && target["machines"]
                 .as_array()
-                .is_some_and(|all| all.iter().any(|m| m.as_str().is_some_and(|m| m.starts_with("pc-q35"))))
+                .is_some_and(|all| all.iter().any(|m| m.as_str().is_some_and(|m| m.starts_with(board))))
     });
     let mapping = &json["mapping"];
     let split = mapping["nvram-template"]["mode"].as_str().is_none_or(|mode| mode == "split");
-    if !has("interface-types", "uefi") || !q35 || mapping["device"] != "flash" || !split {
+    if !has("interface-types", "uefi") || !fits || mapping["device"] != "flash" || !split {
         return None;
     }
     // Every Secure Boot build distributions ship for x86-64 needs SMM, and BoxCraft turns SMM on with
-    // Secure Boot. Other combinations are skipped instead of guessing what the build expects.
+    // Secure Boot. Arm has no SMM, so an Arm build that asks for it is not one BoxCraft can start. Other
+    // combinations are skipped instead of guessing what the build expects.
     let secure = match ["secure-boot", "requires-smm", "enrolled-keys"].map(|feature| has("features", feature)) {
         [false, false, false] => SecureBoot::Off,
-        [true, true, false] => SecureBoot::Capable,
-        [true, true, true] => SecureBoot::Enforcing,
+        [true, smm, false] if smm != arm => SecureBoot::Capable,
+        [true, smm, true] if smm != arm => SecureBoot::Enforcing,
         _ => return None,
     };
     let named = |key: &str| {
@@ -217,7 +221,7 @@ fn descriptor(root: &Path, share: Option<&Path>, made: Option<&Path>, file: &Pat
     // variables, so an empty store of the same layout stands in for it. A template that is there is never replaced.
     let absent = |key: &str| {
         let raw = mapping[key]["format"] == "raw";
-        (raw && secure != SecureBoot::Enforcing && !named(key)?.exists()).then_some(())
+        (raw && !arm && secure != SecureBoot::Enforcing && !named(key)?.exists()).then_some(())
     };
     let vars =
         part("nvram-template").or_else(|| absent("nvram-template").and_then(|()| blank_template(&code, made?)))?;
@@ -226,6 +230,87 @@ fn descriptor(root: &Path, share: Option<&Path>, made: Option<&Path>, file: &Pat
 
 fn under(root: &Path, path: &str) -> PathBuf {
     root.join(path.trim_start_matches('/'))
+}
+
+/// Every descriptor file, in QEMU's order, each with the bundled data folder its files sit in when it is bundled.
+fn descriptor_files<'a>(
+    root: &Path,
+    config: Option<&Path>,
+    bundled: Option<&'a Path>,
+) -> Vec<(PathBuf, Option<&'a Path>)> {
+    let mut files: Vec<(PathBuf, Option<&Path>)> = Vec::new();
+    let bundled_dir = bundled.map(|share| (share.join("firmware"), bundled));
+    let system = DESCRIPTORS.iter().filter_map(|dir| match (dir.starts_with('/'), config) {
+        (true, _) => Some((under(root, dir), None)),
+        (false, Some(config)) => Some((config.join(dir), None)),
+        (false, None) => None,
+    });
+    for (dir, share) in bundled_dir.into_iter().chain(system) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "json")
+                && !files.iter().any(|(f, _)| f.file_name() == path.file_name())
+            {
+                files.push((path, share));
+            }
+        }
+    }
+    files.sort_by(|(a, _), (b, _)| a.file_name().cmp(&b.file_name()));
+    files
+}
+
+/// The largest flash image QEMU's `virt` board takes in each of its two flash devices.
+const ARM_FLASH: u64 = 64 << 20;
+
+/// The Secure Boot builds for Arm64 on QEMU's `virt` board that descriptors name, best first. On that board
+/// the code and the variables are each a whole flash image of their own, so each must fit one device.
+pub fn arm_secure_in(root: &Path, config: Option<&Path>, bundled: Option<&Path>) -> Vec<Pair> {
+    let fits = |path: &Path| {
+        fs::metadata(path).is_ok_and(|md| md.is_file())
+            && image(path).is_ok_and(|(_, size)| size > 0 && size <= ARM_FLASH)
+    };
+    let mut found: Vec<Pair> = Vec::new();
+    for (file, share) in descriptor_files(root, config, bundled) {
+        if let Some(pair) = descriptor(root, share, None, &file, true)
+            && !pair.secure.is_off()
+            && fits(&pair.code)
+            && fits(&pair.vars)
+            && !found.contains(&pair)
+        {
+            found.push(pair);
+        }
+    }
+    found
+}
+
+/// Where a Mac or Linux user's own descriptors go: the `qemu/firmware` folder of their configuration folder.
+fn config_home() -> Option<PathBuf> {
+    let var = std::env::var_os;
+    var("XDG_CONFIG_HOME")
+        .filter(|dir| Path::new(dir).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").map(|home| Path::new(&home).join(".config")))
+}
+
+/// The certificate names that mark Microsoft's keys: its key exchange key, and the certificate that
+/// signs Windows' own boot manager (the 2011 one or its 2023 successor).
+const MICROSOFT_KEK: &[u8] = b"Microsoft Corporation KEK CA";
+const WINDOWS_DB: [&[u8]; 2] = [b"Microsoft Windows Production PCA 2011", b"Windows UEFI CA 2023"];
+
+/// How far into a variables file the enrolled certificates are looked for. The variable store sits at
+/// the start of every edk2 layout BoxCraft starts, and is smaller than this.
+const KEYS_READ: u64 = 4 << 20;
+
+/// Whether this variables file holds Microsoft's key exchange key and the certificate Windows' boot
+/// manager is signed with, which is what Windows needs from enforcing firmware. It reads the bytes
+/// only: the certificates' names are plain text in them. False when the file cannot be read.
+pub fn microsoft_keys(vars: &Path) -> bool {
+    let mut bytes = Vec::new();
+    if File::open(vars).and_then(|file| file.take(KEYS_READ).read_to_end(&mut bytes)).is_err() {
+        return false;
+    }
+    let holds = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    holds(MICROSOFT_KEK) && WINDOWS_DB.iter().any(|name| holds(name))
 }
 
 /// Every usable pair, best first. `root` stands for `/`, `config` for the user's
@@ -252,25 +337,8 @@ pub fn pairs_in(
         }
         _ => return Err(format!("Set both {CODE_ENV} and {VARS_ENV}, or neither")),
     }
-    let mut files: Vec<(PathBuf, Option<&Path>)> = Vec::new();
-    let bundled_dir = bundled.map(|share| (share.join("firmware"), bundled));
-    let system = DESCRIPTORS.iter().filter_map(|dir| match (dir.starts_with('/'), config) {
-        (true, _) => Some((under(root, dir), None)),
-        (false, Some(config)) => Some((config.join(dir), None)),
-        (false, None) => None,
-    });
-    for (dir, share) in bundled_dir.into_iter().chain(system) {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json")
-                && !files.iter().any(|(f, _)| f.file_name() == path.file_name())
-            {
-                files.push((path, share));
-            }
-        }
-    }
-    files.sort_by(|(a, _), (b, _)| a.file_name().cmp(&b.file_name()));
-    let described = files.iter().filter_map(|(file, share)| descriptor(root, *share, made, file));
+    let files = descriptor_files(root, config, bundled);
+    let described = files.iter().filter_map(|(file, share)| descriptor(root, *share, made, file, false));
     let known =
         KNOWN.iter().map(|(code, vars)| Pair { code: under(root, code), vars: under(root, vars), ..Pair::default() });
     for pair in described.chain(known) {
@@ -284,10 +352,7 @@ pub fn pairs_in(
 /// Every usable pair on this host, best first.
 pub fn pairs() -> Result<Vec<Pair>, String> {
     let var = std::env::var_os;
-    let config = var("XDG_CONFIG_HOME")
-        .filter(|dir| Path::new(dir).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| var("HOME").map(|home| Path::new(&home).join(".config")));
+    let config = config_home();
     let bundled = crate::tools::bundle_share();
     // The user's cache folder: a blank template is small and is written again when it is gone.
     let home =
@@ -352,9 +417,40 @@ fn the_arm_variables_template_is_found_under_either_name_qemu_gives_it() {
     assert!(arm_pair_in(dir.path()).unwrap().vars.ends_with("edk2-aarch64-vars.fd"));
 }
 
-/// Every pair a UEFI disk of this architecture can use here, best first.
+/// Every pair a UEFI disk of this architecture can use here, best first. For Arm64 that is the build
+/// that ships with QEMU, then any Secure Boot build a descriptor names.
 pub fn pairs_for(architecture: crate::Architecture) -> Result<Vec<Pair>, String> {
-    if architecture.resolved() == crate::Architecture::Aarch64 { Ok(vec![arm_pair()?]) } else { pairs() }
+    if architecture.resolved() != crate::Architecture::Aarch64 {
+        return pairs();
+    }
+    let mut found = vec![arm_pair()?];
+    let bundled = crate::tools::bundle_share();
+    found.extend(arm_secure_in(Path::new("/"), config_home().as_deref(), bundled.as_deref()));
+    Ok(found)
+}
+
+/// The pair a new UEFI disk of this architecture uses with this Secure Boot setting, or why there is none.
+pub fn pick_for(architecture: crate::Architecture, secure: SecureBoot) -> Result<Pair, String> {
+    if architecture.resolved() != crate::Architecture::Aarch64 {
+        return pick(secure);
+    }
+    let found = pairs_for(architecture)?.into_iter().find(|pair| pair.secure == secure);
+    found.ok_or_else(|| missing_arm(secure))
+}
+
+/// Why an Arm64 machine cannot have this Secure Boot setting here.
+pub fn missing_arm(secure: SecureBoot) -> String {
+    let mut dirs = vec!["~/.config/qemu/firmware"];
+    dirs.extend(&DESCRIPTORS[1..]);
+    format!(
+        "No Secure Boot firmware for Arm64 {} was found. QEMU's own Arm build has no Secure Boot. Looked in {} for a \
+         QEMU firmware descriptor for aarch64 on the virt board that lists secure-boot{}, without requires-smm. \
+         Install an edk2 build for Arm64 with Secure Boot and its descriptor, such as the one Debian's \
+         qemu-efi-aarch64 package ships, or choose another Secure Boot setting.",
+        if secure == SecureBoot::Enforcing { "with enrolled keys" } else { "without enrolled keys" },
+        dirs.join(", "),
+        if secure == SecureBoot::Enforcing { " and enrolled-keys" } else { " but not enrolled-keys" },
+    )
 }
 
 /// What to install for UEFI firmware. A Mac has no distribution package: its firmware comes with QEMU.
@@ -581,6 +677,84 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    fn describe_arm(root: &Path, name: &str, code: &str, vars: &str, features: &str) {
+        let text = format!(
+            r#"{{"interface-types":["uefi"],"mapping":{{"device":"flash",
+            "executable":{{"filename":"/{code}","format":"raw"}},
+            "nvram-template":{{"filename":"/{vars}","format":"raw"}}}},
+            "targets":[{{"architecture":"aarch64","machines":["virt-*"]}}],
+            "features":[{features}]}}"#
+        );
+        put(root, &format!("usr/share/qemu/firmware/{name}"), text.as_bytes());
+    }
+
+    #[test]
+    fn arm_secure_boot_builds_come_from_aarch64_descriptors_without_smm_and_never_serve_x86() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let code = raw(root, "AAVMF/AAVMF_CODE.secboot.fd", 1024);
+        let vars = raw(root, "AAVMF/AAVMF_VARS.fd", 1024);
+        let enrolled = raw(root, "AAVMF/AAVMF_VARS.ms.fd", 1024);
+        raw(root, "AAVMF/AAVMF_CODE.no-secboot.fd", 1024);
+        // Debian's three Arm descriptors, by their names and features.
+        let features = r#""enrolled-keys","secure-boot","verbose-static""#;
+        describe_arm(
+            root,
+            "40-edk2-aarch64-secure-enrolled.json",
+            "AAVMF/AAVMF_CODE.secboot.fd",
+            "AAVMF/AAVMF_VARS.ms.fd",
+            features,
+        );
+        describe_arm(
+            root,
+            "50-edk2-aarch64-secure.json",
+            "AAVMF/AAVMF_CODE.secboot.fd",
+            "AAVMF/AAVMF_VARS.fd",
+            r#""secure-boot""#,
+        );
+        describe_arm(root, "60-edk2-aarch64.json", "AAVMF/AAVMF_CODE.no-secboot.fd", "AAVMF/AAVMF_VARS.fd", "");
+        // Arm has no SMM: a build that asks for it is not one the virt board can start.
+        describe_arm(
+            root,
+            "45-smm.json",
+            "AAVMF/AAVMF_CODE.secboot.fd",
+            "AAVMF/AAVMF_VARS.fd",
+            r#""requires-smm","secure-boot""#,
+        );
+        let found = super::arm_secure_in(root, None, None);
+        assert_eq!(
+            found,
+            [
+                Pair { code: code.clone(), vars: enrolled, secure: SecureBoot::Enforcing },
+                Pair { code, vars, secure: SecureBoot::Capable },
+            ]
+        );
+        // None of them is an x86-64 build.
+        assert!(find(root).is_empty());
+        // A file larger than one of the board's flash devices is not offered.
+        fs::File::options().write(true).open(root.join("AAVMF/AAVMF_VARS.ms.fd")).unwrap().set_len(65 << 20).unwrap();
+        assert_eq!(super::arm_secure_in(root, None, None).len(), 1);
+        let message = super::missing_arm(SecureBoot::Enforcing);
+        assert!(message.contains("aarch64") && message.contains("enrolled-keys"), "{message}");
+    }
+
+    #[test]
+    fn microsoft_keys_need_its_key_exchange_key_and_the_certificate_that_signs_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let with = |text: &[u8]| {
+            let mut bytes = vec![0xff; 8192];
+            bytes.extend_from_slice(text);
+            bytes.resize(16384, 0xff);
+            super::microsoft_keys(&put(tmp.path(), "vars.fd", &bytes))
+        };
+        assert!(with(b"..Microsoft Corporation KEK CA 2011..Microsoft Windows Production PCA 2011.."));
+        assert!(with(b"..Microsoft Corporation KEK CA 2023..Windows UEFI CA 2023.."));
+        // Another vendor's keys, or Microsoft's key exchange key without the Windows certificate, are not enough.
+        assert!(!with(b"..Example Platform Key..Example db.."));
+        assert!(!with(b"..Microsoft Corporation KEK CA 2011..Microsoft Corporation UEFI CA 2011.."));
+        assert!(!super::microsoft_keys(&tmp.path().join("none.fd")));
     }
 
     #[test]

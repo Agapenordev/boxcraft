@@ -62,10 +62,10 @@ const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_6
 // Read once: the kernel module parameter changes only when the module is reloaded.
 static NESTED: std::sync::LazyLock<Result<&'static str, String>> =
     std::sync::LazyLock::new(boxcraft_engine::nested_virtualization);
-// A guest can run without this window and be shown, controlled and, when QEMU runs it, opened from
-// here: QEMU disk guests on Linux and on Apple silicon, and detached Apple guests. The window also
-// holds several consoles at once on these hosts. A Hyper-V guest lives inside its one console.
-const BACKGROUND_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST;
+// A guest can run without this window and be shown, controlled and, when QEMU or Hyper-V runs it, opened
+// from here: QEMU disk guests on Linux and on Apple silicon, detached Apple guests, and Hyper-V disk guests,
+// whose VM runs on in the Hyper-V service. The window also holds several consoles at once on these hosts.
+const BACKGROUND_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST || HYPERV_MANAGED_HOST;
 // Linux has the existing QEMU-only device, snapshot and forwarding features.
 // Apple silicon runs a managed disk in QEMU or in Apple's framework, whichever created that disk:
 // what a page offers there follows the machine's own engine (`Manager::disk_engine`), not the host.
@@ -796,6 +796,10 @@ impl Desktop {
         let id = if let Some(id) = editor.id {
             // An attached disk fixes the saved capacity. Save the rest, then grow it off the frame loop.
             let saved = &self.manager.get(id)?.config;
+            // A running guest keeps everything but what the engine lets it change, as its page showed it.
+            if editor.running {
+                config = boxcraft_engine::running_changes(saved, &config);
+            }
             let (current, secure) = (saved.disk_gib, saved.secure_boot);
             if editor.fixed_disk && config.disk_gib != current {
                 grow = Some(std::mem::replace(&mut config.disk_gib, current));
@@ -1178,6 +1182,7 @@ impl ShellApp for Desktop {
         self.poll_native_menu(ctx);
         self.poll_storage(ctx);
         self.poll_appliance_import(ctx);
+        self.poll_download(ctx);
         self.poll_existing_import(ctx);
         self.apply_console_rules();
         self.poll_parked(ctx);

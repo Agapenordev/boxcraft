@@ -79,6 +79,21 @@ fn a_machine_is_not_forgotten_while_its_live_session_runs_with_or_without_a_disk
         let refused = manager.remove(id).unwrap_err().to_string();
         assert!(refused.contains("is running"), "{refused}");
         assert!(manager.set_shares(id, Vec::new()).is_err());
+        // What only organizes the list changes while it runs, from the JSON configuration as from an edit.
+        let mut json: serde_json::Value = serde_json::from_str(&manager.raw_config(id).unwrap()).unwrap();
+        json["config"]["notes"] = "lab".into();
+        manager.set_raw_config(id, &json.to_string()).unwrap();
+        let mut grouped = manager.get(id).unwrap().config.clone();
+        grouped.group = "lab".into();
+        manager.update(id, grouped.clone()).unwrap();
+        // Anything else waits for a power-off, by either way in.
+        json["config"]["name"] = "renamed".into();
+        let refused = manager.set_raw_config(id, &json.to_string()).unwrap_err();
+        assert!(refused.contains("running"), "{refused}");
+        grouped.cpus += 1;
+        assert!(manager.update(id, grouped).unwrap_err().to_string().contains("running"));
+        let kept = &manager.get(id).unwrap().config;
+        assert!(kept.notes == "lab" && kept.group == "lab" && kept.name != "renamed", "{kept:?}");
         session.kill().unwrap();
         session.wait().unwrap();
         assert!(!manager.is_running(id));
@@ -945,8 +960,8 @@ fn guided_windows_setup_names_the_checks_it_skips_or_refuses_the_machine() {
     };
     let plain = target("plain", &|_| {});
     if mac {
-        assert_eq!(plain, Ok(Target::Arm { tpm: false }));
-        assert_eq!(target("tpm", &|config| config.tpm = true), Ok(Target::Arm { tpm: true }));
+        assert_eq!(plain, Ok(Target::Arm { tpm: false, secure_boot: false }));
+        assert_eq!(target("tpm", &|config| config.tpm = true), Ok(Target::Arm { tpm: true, secure_boot: false }));
         // The board gives only a guest labelled Windows the devices Windows has drivers for.
         assert!(target("other", &|config| config.guest = "Other".into()).is_err());
         // An x86-64 machine runs under emulation here, which guided setup does not use.

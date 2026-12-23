@@ -853,7 +853,10 @@ enum PreferenceAction {
 }
 
 /// Print the preferences, after the change when there is one. Only a change creates or writes the file.
-fn preferences(action: Option<PreferenceAction>) -> Result<Value, Box<dyn std::error::Error>> {
+fn preferences(
+    action: Option<PreferenceAction>,
+    open: &dyn Fn() -> Result<Manager, boxcraft_engine::Error>,
+) -> Result<Value, Box<dyn std::error::Error>> {
     use boxcraft_engine::PreferenceStore;
     let Some(action) = action else {
         let (current, notes, file) = PreferenceStore::read();
@@ -864,7 +867,13 @@ fn preferences(action: Option<PreferenceAction>) -> Result<Value, Box<dyn std::e
         PreferenceAction::Set { key, value } => store.get().with_text(key, value)?,
         PreferenceAction::Reset { key } => store.get().reset(key.as_deref())?,
     };
+    let disk = next.new_machines.disk_gib;
+    let grew = disk > store.get().new_machines.disk_gib;
     store.replace(next)?;
+    // As at create: a size is saved, and a disk the library's volume cannot hold is a warning, not a refusal.
+    if grew && let Some(reason) = open().ok().and_then(|manager| manager.disk_space_shortfall(disk)) {
+        eprintln!("boxcraft-cli: warning: {reason} The preference was saved.");
+    }
     Ok(json!({"file": store.file(), "preferences": store.get(), "notes": store.notes()}))
 }
 
@@ -988,7 +997,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
     let library = cli.library.clone().or_else(|| preferred.library());
     let open = || Manager::open(library.clone());
     let value = match cli.command {
-        Command::Preferences { action } => preferences(action)?,
+        Command::Preferences { action } => preferences(action, &open)?,
         Command::Mcp {
             automation_read_root,
             automation_write_root,

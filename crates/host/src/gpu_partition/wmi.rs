@@ -3,7 +3,7 @@ use super::{Cim, Copied, GpuPartitioning, Object, Value};
 use std::collections::BTreeMap;
 use wmi::{IWbemClassWrapper, Variant, WMIConnection};
 
-struct Wmi(WMIConnection);
+pub(crate) struct Wmi(WMIConnection);
 
 fn text(error: wmi::WMIError) -> String {
     let error = error.to_string();
@@ -14,7 +14,7 @@ fn text(error: wmi::WMIError) -> String {
     format!("Hyper-V WMI: {error}")
 }
 
-fn connect(namespace: &str) -> Result<Wmi, String> {
+pub(crate) fn connect(namespace: &str) -> Result<Wmi, String> {
     WMIConnection::with_namespace_path(namespace).map(Wmi).map_err(|error| {
         let error = text(error);
         if namespace.ends_with("v2") && !error.contains("Hyper-V Administrators") {
@@ -101,7 +101,9 @@ impl Cim for Wmi {
 }
 
 /// COM is set up per thread, and the caller's thread may already use another model. Each use gets its own.
-fn on_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub(crate) fn on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     std::thread::spawn(work).join().map_err(|_| "The Hyper-V WMI request stopped unexpectedly".to_owned())?
 }
 
