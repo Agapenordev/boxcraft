@@ -10,6 +10,7 @@ mod editor;
 mod encryption;
 mod existing;
 mod export;
+mod fonts;
 mod guest_icons;
 mod guest_tools;
 mod guests;
@@ -265,6 +266,7 @@ impl Desktop {
         note: Option<String>,
         nightly: Option<NightlyConfig>,
     ) -> Self {
+        fonts::install(ctx);
         let selection = manager.machines().first().map(|m| m.id);
         // shortcut: BoxCraft ships one dark theme, so egui's own panels stay dark on a light
         // system. Only the visuals change: switching the window theme leaves Windows with a

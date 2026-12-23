@@ -7,6 +7,7 @@ Use [storytold/craft-libs at the workspace revision](https://github.com/storytol
 | Component | BoxCraft use |
 | --- | --- |
 | craft-ui | Native shell, fonts, widget contracts, text and search fields, selectable and monospace text, buttons, links, dividers, grids, icons, badges, accessible names and theme follow |
+| craft-fonts-build | Build-time embedding of optional `craft-fonts` interface faces (`CRAFT_FONTS_DIR`, `Embed::for_ui()`) into `boxcraft-ui-egui` alongside native on-demand system font fallback |
 | craft-theme, craft-behavior | Suite appearance, type roles, variants, icon identifiers and window size defaults |
 | craft-dialogs | Queued native ISO chooser with asynchronous answers |
 | craft-settings | The per-user [preferences](ARCHITECTURE.md#preferences) in `config.toml`: the folder rules, a load that never fails, saves that keep comments and unknown keys, and the rename of a file that is not TOML. In the engine, so the CLI uses it too. It brings craft-host and craft-i18n, without their UI features, into the headless tree |
