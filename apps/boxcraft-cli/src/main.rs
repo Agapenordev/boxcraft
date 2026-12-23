@@ -4,12 +4,13 @@ mod rpc;
 
 use boxcraft_engine::{
     Architecture, Definition, DisplayAdapter, Firmware, Host, MachineId, Manager, Network, Serial, Sort,
-    check_vm_creation, inspect, plan_install,
+    check_vm_creation, inspect, plan_install_with,
 };
 use boxcraft_engine::{Control, SnapshotAction};
+use boxcraft_provider::pve::{NodePower, VmId};
 use boxcraft_provider::{self as remote, Power};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -51,8 +52,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the local BoxCraft MCP tools over stdio. Read-only by default.
+    /// Serve the local BoxCraft MCP tools over stdio. Read-only by default. Needs --automation-read-root
+    /// and --automation-write-root: tools take host files only inside them.
     Mcp {
+        /// Existing folder tools may read installer media from. Repeat for more. Required.
+        #[arg(long, value_name = "DIR")]
+        automation_read_root: Vec<PathBuf>,
+        /// Existing folder tools may write downloads to. Required.
+        #[arg(long, value_name = "DIR")]
+        automation_write_root: Option<PathBuf>,
         /// Restrict inventory and operations to one existing machine UUID.
         #[arg(long)]
         machine: Option<MachineId>,
@@ -62,9 +70,20 @@ enum Command {
         /// Allow viewing the current console of a running managed VM.
         #[arg(long)]
         allow_capture: bool,
-        /// Allow sending named keys to the selected machine. Requires --machine.
+        /// Allow keys, typed text and pointer gestures in the selected machine. Requires --machine.
         #[arg(long, requires = "machine")]
         allow_input: bool,
+        /// Allow keys, typed text and pointer gestures in every machine of the library, including
+        /// machines the session creates. With --machine it covers that machine only.
+        #[arg(long, conflicts_with = "allow_input")]
+        allow_library_input: bool,
+        /// Allow guest information, commands and file copies through the QEMU guest agent in the selected
+        /// machine. Requires --machine. Commands run as the agent's user, usually root.
+        #[arg(long, requires = "machine")]
+        allow_guest_agent: bool,
+        /// Allow the guest agent tools in every machine of the library. With --machine it covers that machine only.
+        #[arg(long, conflicts_with = "allow_guest_agent")]
+        allow_library_guest_agent: bool,
     },
     /// Report the native virtualization backend and its availability, and which QEMU is in use.
     Host,
@@ -83,32 +102,41 @@ enum Command {
     /// Preview an OVF or the first descriptor of an OVA without extraction, or say what a .vbox or .vmx
     /// machine or a standalone .vdi, .vhd or .vmdk disk holds. Nothing is copied, started or changed.
     Inspect { path: PathBuf },
-    /// Import one local raw or stream-optimized VMDK appliance as a QEMU disk machine. Leaves it powered off.
+    /// Import one local raw or stream-optimized VMDK appliance as a QEMU disk machine. Leaves it powered off
+    /// and disconnected. `inspect` shows what the appliance declares and what an import does not carry.
     ImportAppliance {
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
-        /// Architecture of the system disk: x86 or x86_64.
+        /// Architecture of the system disk: x86, x86_64 or aarch64. Needed when the appliance does not say.
         #[arg(long)]
-        architecture: Architecture,
-        /// Firmware used by the original VM: bios or uefi.
+        architecture: Option<Architecture>,
+        /// Firmware used by the original VM: bios or uefi. Needed when the appliance does not say.
         #[arg(long)]
-        firmware: Firmware,
+        firmware: Option<Firmware>,
+        /// Guest label, in place of the appliance's. On Arm64 a label that starts with Windows gets an
+        /// NVMe disk and a USB disc drive, and any other gets VirtIO.
+        #[arg(long)]
+        guest: Option<String>,
         /// Proceed without authenticating OVF/OVA signatures or manifests.
         #[arg(long, required = true)]
         trust_source: bool,
     },
-    /// Copy a standalone VDI, VHD or sparse VMDK into a new QEMU disk machine. Leaves it powered off.
+    /// Copy a standalone VDI, VHD or sparse VMDK into a new QEMU disk machine. Leaves it powered off and disconnected.
     ImportDisk {
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
-        /// Architecture of the system disk: x86 or x86_64.
+        /// Architecture of the system disk: x86, x86_64 or aarch64.
         #[arg(long)]
         architecture: Architecture,
-        /// Firmware used by the original VM: bios or uefi.
+        /// Firmware used by the original VM: bios or uefi. Arm64 is UEFI only.
         #[arg(long)]
         firmware: Firmware,
+        /// Guest label, which a disk file does not record. On Arm64 a label that starts with Windows
+        /// gets an NVMe disk and a USB disc drive, and any other gets VirtIO.
+        #[arg(long)]
+        guest: Option<String>,
     },
     /// Copy a trusted cold VirtualBox machine with one nearby disk into a new QEMU disk machine.
     ImportVirtualbox {
@@ -158,6 +186,11 @@ enum Command {
         /// Create the disk encrypted (Linux x86-64). Read one passphrase line from a pipe. It is not saved.
         #[arg(long, conflicts_with = "recover")]
         encrypt_stdin: bool,
+        /// Which engine the new disk belongs to, fixed once it exists: auto (QEMU where it can run this
+        /// machine, else the host's own), qemu, or native (Apple Virtualization on a Mac, Hyper-V on
+        /// Windows). A named engine that cannot run the machine here is refused with the reason.
+        #[arg(long, default_value = "auto", value_name = "auto|qemu|native", conflicts_with_all = ["recover", "encrypt_stdin"])]
+        engine: boxcraft_engine::EngineChoice,
     },
     /// Show whether a machine's disk is encrypted, or change that while it is powered off (Linux x86-64).
     /// Passphrases are read as lines from a pipe and never saved. Memory, snapshots with memory
@@ -177,7 +210,7 @@ enum Command {
     /// Grow a powered-off QEMU disk to a larger capacity. Never shrinks. Delete its snapshots first.
     Resize { id: MachineId, gib: u32 },
     /// List a machine's data disks. Add an empty one of a size in GiB, or delete one for good,
-    /// while the machine is powered off (Linux x86-64). Snapshots and clones do not cover data disks.
+    /// while the machine is powered off (Linux x86-64, or a QEMU disk on an Apple silicon Mac). Snapshots and clones do not cover data disks.
     DataDisk {
         id: MachineId,
         #[arg(long, value_name = "GIB")]
@@ -188,7 +221,7 @@ enum Command {
         #[arg(long, requires = "remove")]
         confirm: bool,
     },
-    /// Show the ISO kept in a machine's optical drive on this computer, save one or clear it (Linux x86-64).
+    /// Show the ISO kept in a machine's optical drive on this computer, save one or clear it (Linux x86-64, or a QEMU disk on an Apple silicon Mac).
     /// A start from disk inserts it and still boots the disk. The path is not stored in the library.
     Optical {
         id: MachineId,
@@ -235,12 +268,55 @@ enum Command {
         /// Windows media: you compared the SHA-256 this command reports with the value Microsoft publishes, and you trust the file.
         #[arg(long)]
         unverified_media: bool,
+        /// Windows on an Arm64 machine: do not download or attach the VirtIO driver disc. Windows then has no network until its driver is added.
+        #[arg(long)]
+        no_virtio_drivers: bool,
+    },
+    /// Describe Apple's latest macOS restore image for this Mac with Apple silicon, or a local .ipsw: its
+    /// version, its download size and the least a guest needs. Nothing is downloaded.
+    MacosImage {
+        #[arg(long)]
+        ipsw: Option<PathBuf>,
+    },
+    /// Download Apple's latest macOS restore image for this Mac into a folder, from Apple's servers.
+    /// macos-image says how large it is first.
+    MacosDownload { directory: PathBuf },
+    /// Install macOS on a machine labelled macOS, onto a new Apple Virtualization disk (a Mac with Apple
+    /// silicon). The guest gets Apple's paravirtualized GPU with Metal. Without --user, start the machine
+    /// afterwards and finish Setup Assistant, which shows Apple's licence, in the desktop's console.
+    InstallMacos {
+        id: MachineId,
+        /// A local restore image (.ipsw).
+        #[arg(long, required_unless_present = "download", conflicts_with = "download")]
+        ipsw: Option<PathBuf>,
+        /// Download Apple's latest restore image for this Mac into this folder first.
+        #[arg(long, value_name = "DIR")]
+        download: Option<PathBuf>,
+        /// Unattended setup, for a macOS 27 or later guest on a macOS 27 or later Mac: the account name the
+        /// first boot makes. Reads the password as one line from a pipe and starts the guest in the background.
+        #[arg(long, requires_all = ["full_name", "password_stdin", "accept_license"])]
+        user: Option<String>,
+        /// Unattended setup: the account's full name.
+        #[arg(long, requires = "user")]
+        full_name: Option<String>,
+        #[arg(long, requires = "user")]
+        password_stdin: bool,
+        /// Unattended setup: log in to the account automatically at startup.
+        #[arg(long, requires = "user")]
+        autologin: bool,
+        /// Unattended setup: turn on Remote Login (SSH) in the guest.
+        #[arg(long, requires = "user")]
+        remote_login: bool,
+        /// Unattended setup: you accept Apple's software licence agreement for macOS, which Setup Assistant
+        /// would otherwise show you on the first boot.
+        #[arg(long, requires = "user")]
+        accept_license: bool,
     },
     /// Start every powered-off machine marked with --autostart true, in the background, one after another (Linux
     /// x86-64 disk guests). BoxCraft has no service that runs before login: call this from your own login script.
     /// A machine that fails to start is listed under `failed` and the others still start.
     Autostart,
-    /// Set a running disk guest's clock from this computer's, for example after the host slept (Linux x86-64).
+    /// Set a running disk guest's clock from this computer's, for example after the host slept (on a Linux x86-64 or Apple silicon host).
     /// The guest must run qemu-guest-agent. `power UUID resume` does this by itself.
     SyncTime { id: MachineId },
     /// Query the persistent session and last installer state.
@@ -259,10 +335,10 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Print the last 64 KiB a disk guest wrote to its serial port (Linux x86-64, serial set to log).
+    /// Print the last 64 KiB a disk guest wrote to its serial port (Linux x86-64 or a QEMU disk on an Apple silicon Mac, serial set to log).
     /// The guest chooses this text. It can contain secrets.
     SerialLog { id: MachineId },
-    /// Print the private Unix socket of a disk guest's serial port (Linux x86-64, serial set to socket).
+    /// Print the private Unix socket of a disk guest's serial port (Linux x86-64 or a QEMU disk on an Apple silicon Mac, serial set to socket).
     /// Connect a local tool to it while the guest runs. One client at a time.
     SerialSocket { id: MachineId },
     /// Read CPU count, memory, disk I/O counters and device presence for the current boot.
@@ -270,7 +346,7 @@ enum Command {
     /// Set the memory target in MiB of a running Linux disk guest started with --balloon true, between a quarter
     /// of its memory (256 MiB at least) and all of it. Prints what the guest holds right after; `activity` follows it.
     Memory { id: MachineId, mib: u32 },
-    /// Show, set or turn off the remote display of a Linux disk guest: a VNC listener for other clients.
+    /// Show, set or turn off the remote display of a QEMU disk guest on Linux or an Apple silicon Mac: a VNC listener for other clients.
     /// VNC's password is weak (8 characters) and the traffic is not encrypted, so keep 127.0.0.1 and use an SSH
     /// tunnel. --port saves the setting and opens nothing. --password-stdin opens it on a running guest with one
     /// 8-character line from a pipe, and is needed again after each start: the password is never saved.
@@ -299,7 +375,7 @@ enum Command {
         #[arg(long, conflicts_with = "rule")]
         clear: bool,
     },
-    /// Show or set how many automatic snapshots a BIOS disk guest keeps (Linux x86-64). One is taken before each
+    /// Show or set how many automatic snapshots a disk guest keeps (Linux x86-64, or a QEMU disk on an Apple silicon Mac). One is taken before each
     /// start from disk and the oldest automatic ones are deleted. --keep 0 turns them off.
     AutoSnapshot {
         id: MachineId,
@@ -315,7 +391,7 @@ enum Command {
         #[arg(long, conflicts_with = "folder")]
         clear: bool,
     },
-    /// Show the floppy image kept in a machine's drive A: on this computer, save one or clear it (Linux x86-64 disk guests).
+    /// Show the floppy image kept in a machine's drive A: on this computer, save one or clear it (x86 QEMU disk guests on Linux x86-64 or an Apple silicon Mac).
     /// A start from disk boots the floppy first. A guest running with a floppy drive gets the new disk, or an empty
     /// drive, at once: use this to swap disks during an installation. Write-protected unless --writable.
     Floppy {
@@ -351,15 +427,29 @@ enum Command {
     },
     /// Make an independent, powered-off copy of a disk guest without snapshot history.
     Clone { id: MachineId, name: String },
-    /// Export a stopped QEMU disk as VDI, VHD or VMDK, selected by the filename extension.
-    ExportDisk { id: MachineId, destination: PathBuf },
-    /// Export a powered-off BIOS VM as OVA or loose OVF, without snapshots or network configuration.
+    /// Export a stopped QEMU disk as VDI, VHD or VMDK, selected by the filename extension. The result
+    /// lists what the file holds and what it leaves out.
+    ExportDisk {
+        id: MachineId,
+        destination: PathBuf,
+        /// Export a machine that has a TPM without the TPM's state, which is never exported. The
+        /// guest loses what it sealed to the TPM: for Windows, BitLocker keys and Windows Hello.
+        #[arg(long)]
+        without_tpm: bool,
+    },
+    /// Export a powered-off BIOS or UEFI machine, x86, x86-64 or Arm64, as OVA or loose OVF, without
+    /// snapshots, network configuration or the UEFI variables file. The result lists what is left out.
     ExportAppliance {
         id: MachineId,
         destination: PathBuf,
         /// Write appliance.ovf and disk.vmdk into a new destination directory.
         #[arg(long)]
         loose_ovf: bool,
+        /// Export a machine that has a TPM without the TPM's state, which is never exported. The
+        /// copy arrives with the TPM off and loses what the guest sealed to it: for Windows,
+        /// BitLocker keys and Windows Hello.
+        #[arg(long)]
+        without_tpm: bool,
     },
     /// Press one guest key, such as enter, up, esc or f12, alone or with ctrl, alt, shift or super held:
     /// shift+f10, ctrl+c, alt+f4, ctrl+alt+f3, super. A key is a name, a lowercase letter, a digit or
@@ -400,6 +490,24 @@ enum Command {
     },
     /// Save a guest-only PNG without interrupting the desktop console.
     Capture { id: MachineId, file: PathBuf },
+    /// Wait until a running guest's display changes, or until it has stopped changing, and say which
+    /// happened. `reached` is false when the timeout passed first.
+    WaitDisplay {
+        id: MachineId,
+        /// change: the display differs from how it looked at the start. settle: it stayed the same for --quiet-ms.
+        #[arg(long, default_value = "settle")]
+        until: boxcraft_engine::DisplayWait,
+        /// Seconds to wait at most, up to 120.
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+        /// For settle: how long the display must stay the same, in milliseconds, up to 30000.
+        #[arg(long, default_value_t = 2000)]
+        quiet_ms: u64,
+        /// Pixels that must differ for two frames to count as different. By default a thousandth of the
+        /// display, which a blinking text cursor stays under. 1 counts any pixel.
+        #[arg(long)]
+        threshold: Option<usize>,
+    },
     /// Record a running disk guest's network traffic as a pcap file for tcpdump or Wireshark (Linux x86-64).
     /// Files go to the captures folder inside the machine's private folder and stop at 256 MiB.
     /// They hold everything the guest sent and received, including passwords and personal data
@@ -424,7 +532,7 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// Work with BIOS disk snapshots, or on Windows full copies of a powered-off disk with either firmware. On a running Linux guest they include memory. Restore and delete require --confirm. Rename takes --to and a powered-off guest.
+    /// Work with QEMU disk snapshots, which on a UEFI disk keep its UEFI variables too, or on Windows full copies of a powered-off Hyper-V disk. On a running Linux BIOS guest they include memory. Restore and delete require --confirm. Rename takes --to and a powered-off guest.
     Snapshot {
         id: MachineId,
         action: Snapshot,
@@ -437,8 +545,17 @@ enum Command {
     },
     /// List Linux USB and display devices and reasons for blocked assignments.
     Devices,
-    /// Report what GPU passthrough still needs on this Linux host. Reads only, changes nothing.
-    GpuReadiness,
+    /// Report what GPU passthrough still needs on this Linux host, with the host steps for each adapter and
+    /// what is already done. Reads only and changes nothing: you run the steps. Not yet checked on physical GPUs.
+    GpuReadiness {
+        /// Print only the steps, as text to read and paste, instead of the JSON report.
+        #[arg(long)]
+        steps: bool,
+    },
+    /// Report whether a 3D display (--display virgl or venus) can start on this host: QEMU's 3D adapter and
+    /// offscreen display, the render nodes and the default one. Asks QEMU for its help text and changes nothing.
+    #[command(name = "3d-readiness")]
+    Readiness3d,
     /// List pinned images without contacting the network.
     Catalog {
         /// List HTTPS installer references from the bundled osinfo-db.
@@ -465,6 +582,10 @@ enum Command {
         /// Start with the hardware and OS suggested for this installer.
         #[arg(long)]
         iso: Option<PathBuf>,
+        /// A macOS guest (a Mac with Apple silicon): start with what Apple's latest restore image for this Mac
+        /// needs. Asks Apple's framework about the image and downloads nothing.
+        #[arg(long, conflicts_with = "iso")]
+        macos: bool,
         #[command(flatten)]
         options: Options,
     },
@@ -487,15 +608,19 @@ enum Command {
         /// Validate this JSON file and save it. The ID, disk entry, creation time and shared folders must stay as printed.
         #[arg(long, conflicts_with = "qemu")]
         set: Option<PathBuf>,
-        /// Preview the QEMU arguments for a start from disk (Linux x86-64). Nothing is launched.
+        /// Preview the QEMU arguments for a start from a QEMU disk (Linux x86-64, an Apple silicon Mac or Windows x64).
+        /// Nothing is launched.
         #[arg(long)]
         qemu: bool,
         /// List every setting with its label, value, a short explanation and where to change it, as the
-        /// desktop's Configuration page shows them.
+        /// desktop's Configuration page shows them. `here` says what this computer does with the setting for
+        /// this machine: used, replaced (with `gets`, what the guest has instead), refused (the machine does
+        /// not start from its disk while it is on) or unused.
         #[arg(long, conflicts_with_all = ["qemu", "set"])]
         explain: bool,
     },
-    /// Forget a definition by UUID, optionally moving its own managed disk to BoxCraft Trash.
+    /// Forget a definition by UUID, optionally moving its own managed disk to BoxCraft Trash. Without
+    /// --trash-disk the machine's folder and disk stay on this computer: the result says where and how large.
     Remove {
         id: MachineId,
         #[arg(long, requires = "confirm")]
@@ -503,14 +628,51 @@ enum Command {
         #[arg(long, requires = "trash_disk")]
         confirm: bool,
     },
-    /// Use an SSH-configured BoxCraft host instead of this computer.
+    /// List every disk and disc this library keeps or points at: its kind, path, capacity, host space, format,
+    /// the machines that use it and why it can or cannot be deleted. `media remove` and `media empty-trash`
+    /// delete for good, only what no machine uses and only inside the library's own folders.
+    Media {
+        #[command(subcommand)]
+        action: Option<MediaAction>,
+    },
+    /// List the machine folders of this library that no definition points to, as `remove` leaves them, with
+    /// the space each takes on this computer and the name, guest, CPUs and memory of the definition `remove`
+    /// saved there. Reads only. --trash UUID --confirm moves one folder, whole, to BoxCraft Trash (QEMU disks):
+    /// nothing is deleted and no space is freed. --restore UUID makes one a powered-off machine again in place,
+    /// disconnected from the network; nothing is copied. --name renames it, and a folder kept before
+    /// definitions were saved needs one.
+    KeptDisks {
+        #[arg(long, conflicts_with = "restore")]
+        trash: Option<MachineId>,
+        #[arg(long, requires = "trash")]
+        confirm: bool,
+        #[arg(long)]
+        restore: Option<MachineId>,
+        #[arg(long, requires = "restore")]
+        name: Option<String>,
+    },
+    /// Use an SSH-configured host instead of this computer: a BoxCraft provider, or a node that
+    /// answers pvesh (compatible with Proxmox VE; untested against a real node).
     Remote {
         destination: remote::Destination,
         /// Use this OpenSSH configuration in place of the default.
         #[arg(long)]
         ssh_config: Option<PathBuf>,
+        /// Allow start and power requests to a pvesh node. A BoxCraft provider is allowed on its server.
+        #[arg(long)]
+        allow_power: bool,
+        /// After an error, also print what SSH and the remote shell reported.
+        #[arg(long)]
+        diagnostics: bool,
         #[command(subcommand)]
-        request: remote::Operation,
+        request: RemoteRequest,
+    },
+    /// Print the application preferences as JSON, with the file they are saved in. They are per user, not
+    /// part of a library: what a new machine starts with, which library opens without --library, and how the
+    /// desktop checks for updates, closes and asks. `set` and `reset` change them, checked as the desktop checks.
+    Preferences {
+        #[command(subcommand)]
+        action: Option<PreferenceAction>,
     },
     /// Serve read-only, line-delimited JSON-RPC on stdin and stdout.
     Rpc,
@@ -533,12 +695,31 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum MediaAction {
+    /// Delete one file from the library's Media folder for good, by its file name there. Refused for a link
+    /// and while a machine uses the file. Requires --confirm.
+    Remove {
+        name: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Delete the disk of one removed machine from BoxCraft Trash for good, or every disk in Trash without an
+    /// ID. Nothing else deletes a system disk. Requires --confirm.
+    EmptyTrash {
+        id: Option<MachineId>,
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
 #[derive(Args)]
 struct Options {
     /// Guest OS label, such as Debian, Windows 11 or FreeDOS. A new machine takes it from --iso when the media
     /// is recognized, and is labelled Other otherwise.
     #[arg(long)]
     guest: Option<String>,
+    /// Virtual CPUs, from 1 to the number of CPUs this computer has.
     #[arg(long)]
     cpus: Option<u16>,
     /// Sockets the virtual CPUs are split across evenly, for QEMU guests on Linux. 1 is the default.
@@ -551,6 +732,7 @@ struct Options {
     /// Unset, host passthrough exposes it when the host kernel allows nesting and baseline does not.
     #[arg(long)]
     nested: Option<bool>,
+    /// Memory in MiB, at most what this computer has.
     #[arg(long)]
     memory_mib: Option<u32>,
     #[arg(long)]
@@ -561,9 +743,15 @@ struct Options {
     /// auto, bios or uefi
     #[arg(long)]
     firmware: Option<Firmware>,
-    /// Display adapter for QEMU guests on Linux: auto, vga or virtio. Resize-to-window needs virtio.
+    /// Display adapter for QEMU guests on Linux: auto, vga, virtio, virgl (VirtIO 3D with OpenGL) or venus (VirtIO 3D
+    /// with OpenGL and Vulkan). Resize-to-window needs virtio or 3D. 3D needs a Linux host with a GPU and QEMU's 3D
+    /// modules, has no Windows guest driver and is not yet checked on physical GPUs: see 3d-readiness.
     #[arg(long)]
     display: Option<DisplayAdapter>,
+    /// The host GPU render node a 3D display draws with, such as /dev/dri/renderD129, or auto to let BoxCraft pick
+    /// the boot GPU's when the guest starts.
+    #[arg(long)]
+    render_node: Option<String>,
     /// 1 or 2 guest monitors for a QEMU disk boot on Linux. 2 needs a 64-bit guest on the virtio display adapter.
     #[arg(long)]
     monitors: Option<u8>,
@@ -575,11 +763,11 @@ struct Options {
     /// Linux disk guests, from the next start. It adds a varying delay and slows transfers; it is not a bandwidth limit.
     #[arg(long)]
     network_delay_ms: Option<u16>,
-    /// Guest serial port for a QEMU disk boot on Linux: off, log (a capped file) or socket (a private Unix socket).
+    /// Guest serial port for a QEMU disk boot on Linux or an Apple silicon Mac: off, log (a capped file) or socket (a private Unix socket).
     #[arg(long)]
     serial: Option<Serial>,
     /// true or false. Let the desktop console send host clipboard text to a guest running spice-vdagent.
-    /// A macOS host shares the clipboard automatically, and only when both directions are true.
+    /// On a Mac an Apple disk shares the clipboard automatically, and only when both directions are true.
     #[arg(long)]
     clipboard_to_guest: Option<bool>,
     /// true or false. Let the desktop console copy clipboard text from a guest running spice-vdagent.
@@ -600,7 +788,7 @@ struct Options {
     /// A guest without the virtio balloon driver ignores it.
     #[arg(long)]
     balloon: Option<bool>,
-    /// true or false. Start a Linux disk guest even when the host has less memory available than the guest is given.
+    /// true or false. Start a disk guest on Linux or a Mac even when the host has less memory available than the guest is given.
     #[arg(long)]
     overcommit: Option<bool>,
     /// true or false. Start this Linux disk guest in the background when the BoxCraft desktop opens or
@@ -636,6 +824,31 @@ struct Options {
     favorite: Option<bool>,
 }
 
+#[derive(Subcommand)]
+enum PreferenceAction {
+    /// Set one preference, such as `set new_machines.network disconnected` or `set updates.check_at_start true`.
+    Set { key: String, value: String },
+    /// Put one preference (`new_machines.cpus`), one section (`new_machines`) or, with no key, all of them back
+    /// to the default.
+    Reset { key: Option<String> },
+}
+
+/// Print the preferences, after the change when there is one. Only a change creates or writes the file.
+fn preferences(action: Option<PreferenceAction>) -> Result<Value, Box<dyn std::error::Error>> {
+    use boxcraft_engine::PreferenceStore;
+    let Some(action) = action else {
+        let (current, notes, file) = PreferenceStore::read();
+        return Ok(json!({"file": file, "preferences": current, "notes": notes}));
+    };
+    let mut store = PreferenceStore::open();
+    let next = match &action {
+        PreferenceAction::Set { key, value } => store.get().with_text(key, value)?,
+        PreferenceAction::Reset { key } => store.get().reset(key.as_deref())?,
+    };
+    store.replace(next)?;
+    Ok(json!({"file": store.file(), "preferences": store.get(), "notes": store.notes()}))
+}
+
 impl Options {
     fn apply(self, current: Definition, name: Option<String>) -> Definition {
         Definition {
@@ -646,6 +859,11 @@ impl Options {
             disk_gib: self.disk_gib.unwrap_or(current.disk_gib),
             firmware: self.firmware.unwrap_or(current.firmware),
             display: self.display.unwrap_or(current.display),
+            render_node: match self.render_node.as_deref() {
+                None => current.render_node,
+                Some("auto") => None,
+                Some(node) => Some(node.to_owned()),
+            },
             monitors: self.monitors.unwrap_or(current.monitors),
             architecture: self.architecture.unwrap_or(current.architecture),
             network: self.network.unwrap_or(current.network),
@@ -680,6 +898,45 @@ impl Options {
     }
 }
 
+/// The passthrough report as text: each adapter, its warnings, and the host steps with what is done.
+fn passthrough_steps(report: &boxcraft_engine::GpuReadiness) -> String {
+    use std::fmt::Write as _;
+    if !report.supported {
+        return "GPU passthrough is offered on Linux x86-64 hosts only.\n".into();
+    }
+    let mut text = format!(
+        "{}\nBoxCraft runs none of these commands. Run them yourself, then run gpu-readiness again.\n",
+        report.note
+    );
+    if report.gpus.is_empty() {
+        text.push_str("\nNo display adapters found.\n");
+    }
+    for gpu in &report.gpus {
+        let _ = writeln!(text, "\n{} {}", gpu.address, gpu.name.as_deref().unwrap_or("Display adapter"));
+        let _ = writeln!(
+            text,
+            "  {}",
+            gpu.blocked.as_deref().map_or("Ready to pass to a guest".into(), |why| format!("Blocked: {why}"))
+        );
+        for warning in &gpu.warnings {
+            let _ = writeln!(text, "  Note: {warning}");
+        }
+        if gpu.guide.is_empty() {
+            for step in &gpu.steps {
+                let _ = writeln!(text, "  - {step}");
+            }
+        }
+        for (n, step) in gpu.guide.iter().enumerate() {
+            let _ = writeln!(text, "  {}. {} [{}]", n + 1, step.title, if step.done { "done" } else { "to do" });
+            let _ = writeln!(text, "     {}", step.detail);
+            for command in &step.commands {
+                let _ = writeln!(text, "     $ {command}");
+            }
+        }
+    }
+    text
+}
+
 /// Read exactly `count` passphrase lines from a pipe, never from a terminal or an argument.
 fn passphrases(count: usize) -> Result<Vec<Zeroizing<String>>, Box<dyn std::error::Error>> {
     if std::io::stdin().is_terminal() {
@@ -694,11 +951,52 @@ fn passphrases(count: usize) -> Result<Vec<Zeroizing<String>>, Box<dyn std::erro
     Ok(lines)
 }
 
+/// The result of an import: the machine, and what it did not get from its source.
+fn imported(manager: &Manager, id: MachineId, tpm_left_out: bool) -> Result<Value, Box<dyn std::error::Error>> {
+    let machine = manager.get(id)?;
+    let notes = boxcraft_engine::import_notes(machine.config.architecture, machine.config.firmware, tpm_left_out);
+    Ok(json!({ "id": id, "machine": machine, "not_carried": notes }))
+}
+
 fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
-    let open = || Manager::open(cli.library.clone());
+    // Read only: nothing is created. What is wrong with the file goes to stderr, as every diagnostic does.
+    let (preferred, notes, _) = boxcraft_engine::PreferenceStore::read();
+    if !matches!(cli.command, Command::Preferences { .. }) {
+        notes.iter().for_each(|note| eprintln!("boxcraft-cli: {note}"));
+    }
+    // --library wins over the library chosen in the preferences, which wins over the per-user default.
+    let library = cli.library.clone().or_else(|| preferred.library());
+    let open = || Manager::open(library.clone());
     let value = match cli.command {
-        Command::Mcp { machine, allow_write, allow_capture, allow_input } => {
-            boxcraft_mcp::serve(cli.library, machine, allow_write, allow_capture, allow_input)?;
+        Command::Preferences { action } => preferences(action)?,
+        Command::Mcp {
+            automation_read_root,
+            automation_write_root,
+            machine,
+            allow_write,
+            allow_capture,
+            allow_input,
+            allow_library_input,
+            allow_guest_agent,
+            allow_library_guest_agent,
+        } => {
+            let scope = |machine: bool, library: bool| match (machine, library) {
+                (_, true) => boxcraft_mcp::Scope::Library,
+                (true, false) => boxcraft_mcp::Scope::Machine,
+                (false, false) => boxcraft_mcp::Scope::Off,
+            };
+            let input = scope(allow_input, allow_library_input);
+            let guest_agent = scope(allow_guest_agent, allow_library_guest_agent);
+            boxcraft_mcp::serve(boxcraft_mcp::Session {
+                library,
+                machine,
+                allow_write,
+                allow_capture,
+                input,
+                guest_agent,
+                read_roots: automation_read_root,
+                write_roots: automation_write_root.into_iter().collect(),
+            })?;
             return Ok(None);
         }
         Command::Host => json!(Host::probe()),
@@ -706,7 +1004,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Licenses { show: Some(name) } => {
             let notices = boxcraft_engine::third_party::third_party();
             let bundle = notices.bundle.ok_or(boxcraft_engine::third_party::NO_BUNDLE)?;
-            print!("{}", boxcraft_engine::third_party::license_text(&bundle, &name)?);
+            emit(&boxcraft_engine::third_party::license_text(&bundle, &name)?)?;
             return Ok(None);
         }
         Command::Credits => json!(boxcraft_engine::credits::credits()),
@@ -714,24 +1012,41 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             check_vm_creation()?;
             json!({"empty_vm_created_and_released": true})
         }
-        Command::Plan { iso } => json!(plan_install(&iso)?),
+        Command::Plan { iso } => json!(plan_install_with(&iso, &preferred.new_machine())?),
         Command::Inspect { path } if boxcraft_engine::ExistingKind::of(&path).is_some() => {
             json!(boxcraft_engine::inspect_existing(&path)?)
         }
-        Command::Inspect { path } => json!(inspect(&path)?),
-        Command::ImportAppliance { path, name, architecture, firmware, trust_source: true } => {
+        Command::Inspect { path } => {
+            let appliance = inspect(&path)?;
+            // What an import would not bring, as far as the descriptor lets it be told.
+            let notes = appliance.machine.as_ref().and_then(|machine| {
+                Some(boxcraft_engine::import_notes(machine.architecture?, machine.firmware?, machine.tpm_left_out))
+            });
+            let mut value = json!(appliance);
+            value["not_carried"] = json!(notes);
+            value
+        }
+        Command::ImportAppliance { path, name, architecture, firmware, guest, trust_source: true } => {
             let mut manager = open()?;
-            let id = manager.import_appliance(&path, name, architecture, firmware)?;
-            json!({ "id": id, "machine": manager.get(id)? })
+            let appliance = inspect(&path)?;
+            let tpm_left_out = appliance.machine.is_some_and(|machine| machine.tpm_left_out);
+            // The engine refuses a taken name too. Here the refusal also says how to give another.
+            let wanted = name.clone().or_else(|| appliance.systems.first().cloned()).unwrap_or_default();
+            if manager.has_name(&wanted) {
+                let taken = boxcraft_engine::name_taken(wanted.trim(), &manager.free_name(&wanted));
+                return Err(format!("{taken} Pass it with --name.").into());
+            }
+            let id = manager.import_appliance(&path, name, architecture, firmware, guest)?;
+            imported(&manager, id, tpm_left_out)?
         }
         Command::ImportAppliance { trust_source: false, .. } => {
             return Err("An explicit --trust-source is required".into());
         }
 
-        Command::ImportDisk { path, name, architecture, firmware } => {
+        Command::ImportDisk { path, name, architecture, firmware, guest } => {
             let mut manager = open()?;
-            let id = manager.import_standalone_disk(&path, name, architecture, firmware)?;
-            json!({ "id": id, "machine": manager.get(id)? })
+            let id = manager.import_standalone_disk(&path, name, architecture, firmware, guest)?;
+            imported(&manager, id, false)?
         }
 
         Command::ImportVirtualbox { path, name, architecture, trust_source: true } => {
@@ -757,19 +1072,112 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::Catalog { osinfo_dir: None, .. } => json!(boxcraft_engine::catalog::IMAGES),
         Command::Catalog { osinfo_dir: Some(dir), .. } => json!(boxcraft_engine::osinfo::browse(&dir)?),
+        Command::MacosImage { ipsw } => {
+            let image = boxcraft_engine::macos_image(ipsw.as_deref())?;
+            let size = boxcraft_engine::macos_download_size(&image)?;
+            let suggested = boxcraft_engine::suggest_macos(&image, preferred.new_machine());
+            json!({
+                "version": image.version,
+                "build": image.build,
+                "url": image.url,
+                "download_bytes": size,
+                "supported": image.supported,
+                "minimum_cpus": image.cpus,
+                "minimum_memory_mib": image.memory.div_ceil(1 << 20),
+                "suggested": {"cpus": suggested.cpus, "memory_mib": suggested.memory_mib, "disk_gib": suggested.disk_gib},
+                "licence": "Apple's software. It is downloaded from Apple at your request and is never bundled or shared by BoxCraft.",
+            })
+        }
+        Command::MacosDownload { directory } => json!({"ipsw": macos_download(&directory, None)?}),
+        Command::InstallMacos {
+            id,
+            ipsw,
+            download,
+            user,
+            full_name,
+            password_stdin,
+            autologin,
+            remote_login,
+            accept_license,
+        } => {
+            let mut manager = open()?;
+            // Read the password before anything long starts, so a missing pipe fails at once.
+            let password = match &user {
+                Some(_) => {
+                    if !password_stdin || std::io::stdin().is_terminal() {
+                        return Err("Supply one password line through a pipe with --password-stdin".into());
+                    }
+                    let mut text = Zeroizing::new(String::new());
+                    std::io::stdin().lock().take(131).read_to_string(&mut text)?;
+                    let line = Zeroizing::new(text.lines().next().unwrap_or_default().to_owned());
+                    if text.lines().count() != 1 || line.contains('\r') || line.chars().count() > 128 {
+                        return Err("Supply exactly one password line of at most 128 characters".into());
+                    }
+                    Some(line)
+                }
+                None => None,
+            };
+            let account = match (&user, &full_name, &password) {
+                (Some(user), Some(full_name), Some(password)) => {
+                    Some(boxcraft_engine::MacAccount { user, full_name, password, autologin, remote_login })
+                }
+                _ => None,
+            };
+            if let Some(account) = &account {
+                boxcraft_engine::validate_mac_account(account)?;
+                if !accept_license {
+                    return Err(format!("{} Pass --accept-license.", boxcraft_engine::MACOS_LICENSE).into());
+                }
+            }
+            if let Some(refusal) = boxcraft_engine::macos_refusal(&manager.get(id)?.config, None) {
+                return Err(refusal.into());
+            }
+            let ipsw = match (ipsw, download) {
+                (Some(ipsw), _) => ipsw,
+                (None, Some(directory)) => macos_download(&directory, Some((&manager, id)))?,
+                (None, None) => return Err("Pass --ipsw or --download".into()),
+            };
+            let image = boxcraft_engine::macos_image(Some(&ipsw))?;
+            if let Some(refusal) = boxcraft_engine::macos_refusal(&manager.get(id)?.config, Some(&image)) {
+                return Err(refusal.into());
+            }
+            eprintln!("Installing macOS {} ({}) from {}", image.version, image.build, ipsw.display());
+            let mut shown = None;
+            manager.install_macos(id, &ipsw, &mut |percent| {
+                if shown != Some(percent) && percent % 5 == 0 {
+                    eprintln!("Installing macOS: {percent}%");
+                }
+                shown = Some(percent);
+                true
+            })?;
+            let started = match &account {
+                Some(account) => {
+                    let mut session = manager.start_macos_setup(id, account, accept_license, false)?;
+                    session.release_console();
+                    eprintln!("Started the first boot with unattended setup. Watch it in the BoxCraft desktop.");
+                    true
+                }
+                None => {
+                    eprintln!("Start the machine and finish Setup Assistant in the BoxCraft desktop's console.");
+                    false
+                }
+            };
+            json!({"id": id, "installed": true, "version": image.version, "build": image.build, "ipsw": ipsw, "started": started, "unattended": account.is_some()})
+        }
         Command::Download { id, directory } => {
             json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
         }
-        Command::Disk { id, recover, encrypt_stdin } => {
+        Command::Disk { id, recover, encrypt_stdin, engine } => {
             let mut manager = open()?;
             let disk = if recover {
                 manager.recover_disk(id)?
             } else if encrypt_stdin {
                 manager.allocate_encrypted_disk(id, &passphrases(1)?[0])?
             } else {
-                manager.allocate_disk(id)?
+                manager.allocate_disk_on(id, engine)?
             };
-            json!({"disk":disk,"directory":manager.disk_dir(id)?,"encrypted":manager.disk_encrypted(id)?})
+            let engine = manager.disk_engine(id).map(boxcraft_engine::DiskEngine::label);
+            json!({"disk":disk,"directory":manager.disk_dir(id)?,"encrypted":manager.disk_encrypted(id)?,"engine":engine})
         }
         Command::DiskEncryption { id, encrypt, decrypt, change } => {
             let manager = open()?;
@@ -819,6 +1227,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             } else {
                 manager.start_foreground(id, installer.as_deref(), &devices)?
             };
+            let notice = session.notice();
             // A Hyper-V guest ends with its session, so stay until VMConnect closes or it powers off.
             // QEMU for Windows cannot detach either: its guest ends with this command.
             if cfg!(target_os = "windows") {
@@ -841,7 +1250,12 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 (false, Some(_)) => "installer",
                 (false, None) => "disk",
             };
-            json!({"id":id,"state":manager.machine_state(id)?,"boot":boot})
+            let mut result = json!({"id":id,"state":manager.machine_state(id)?,"boot":boot});
+            if let Some(notice) = notice {
+                eprintln!("{notice}");
+                result["notice"] = json!(notice);
+            }
+            result
         }
         Command::Install {
             id,
@@ -854,6 +1268,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             product_key_stdin,
             accept_license,
             unverified_media,
+            no_virtio_drivers,
         } => {
             use boxcraft_engine::guided::windows;
             let mut manager = open()?;
@@ -873,46 +1288,48 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 }
                 .into());
             }
-            let recipe = boxcraft_engine::guided::recipe_for(&iso);
-            let account = boxcraft_engine::guided::Account { user: &user, hostname: &hostname, password: line };
-            if recipe.is_none() && windows::media(&iso).is_some() {
-                if !unverified_media {
-                    return Err(format!(
-                        "{} SHA-256 of this file: {}. Then pass --unverified-media.",
-                        windows::UNVERIFIED,
-                        windows::sha256(&iso)?
-                    )
-                    .into());
-                }
-                let answers = windows::Answers {
-                    account,
-                    edition: edition.as_deref(),
-                    product_key: key,
-                    accept_license,
-                    unverified_media,
-                };
-                eprintln!("{}", windows::notice(manager.windows_target(id)?));
-                let _session = manager.install_windows(id, &iso, &answers)?;
-                return Ok(Some(
-                    json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":"Windows 11, unverified media"}),
-                ));
+            use boxcraft_engine::install::{Refusal, Report, Request};
+            let request = Request {
+                iso: &iso,
+                account: boxcraft_engine::guided::Account { user: &user, hostname: &hostname, password: line },
+                online,
+                edition: edition.as_deref(),
+                product_key: key,
+                accept_license,
+                unverified_media,
+                no_virtio_drivers,
+            };
+            let started = manager
+                .guided_install(id, &request, &mut |report| {
+                    match report {
+                        Report::Notice(notice) => eprintln!("{notice}"),
+                        Report::DriversLeftOut => eprintln!(
+                            "The VirtIO driver disc is left out, as asked. Windows will have no network until its VirtIO network driver is added: see `boxcraft-cli guest-tools {id}`."
+                        ),
+                        Report::PreparingDrivers => eprintln!("Pass --no-virtio-drivers to install without the disc."),
+                        Report::DriverPhase(phase) => eprintln!("VirtIO driver disc: {phase}"),
+                        Report::Phase(phase) => eprintln!("{phase}"),
+                    }
+                    true
+                })
+                .map_err(|refusal| match refusal {
+                    Refusal::UnverifiedMedia { sha256 } => {
+                        format!("{} SHA-256 of this file: {sha256}. Then pass --unverified-media.", windows::UNVERIFIED)
+                    }
+                    Refusal::Online { notice } => format!("{notice} Pass --online to agree."),
+                    Refusal::WindowsOnly => "--edition, --product-key-stdin, --accept-license, --unverified-media and --no-virtio-drivers apply to Windows media only".into(),
+                    Refusal::DriversNotNeeded => "--no-virtio-drivers applies to an Arm64 machine only. This machine's network adapter needs no added driver.".into(),
+                    Refusal::Other(reason) => reason,
+                })?;
+            let _session = started.session;
+            let mut done = json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":started.recipe});
+            if started.windows {
+                done["virtio_drivers"] = json!(started.virtio_drivers);
             }
-            if edition.is_some() || product_key_stdin || accept_license || unverified_media {
-                return Err("--edition, --product-key-stdin, --accept-license and --unverified-media apply to Windows media only".into());
+            if let Some(guest_agent) = started.guest_agent {
+                done["guest_agent"] = json!(guest_agent);
             }
-            if let Some(notice) = recipe.and_then(|recipe| recipe.online_notice()).filter(|_| !online) {
-                return Err(format!("{notice} Pass --online to agree.").into());
-            }
-            let mut last = String::new();
-            let _session = manager.install(id, &iso, &account, online, &mut |phase| {
-                if phase != last {
-                    eprintln!("{phase}");
-                    last = phase.to_owned()
-                }
-                true
-            })?;
-            let recipe = recipe.map(|recipe| recipe.name());
-            json!({"id":id,"state":manager.machine_state(id)?,"install":manager.install_state(id),"recipe":recipe})
+            done
         }
         Command::Log { id } => {
             let log = open()?.launch_log(id)?;
@@ -990,10 +1407,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Forward { id, rule, clear } => {
             let mut manager = open()?;
             if clear || !rule.is_empty() {
-                // Only QEMU applies them. Clearing stays possible everywhere.
-                if !rule.is_empty() && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-                    return Err("Port forwarding requires a Linux x86-64 host. Rules saved elsewhere are kept and stay inactive here.".into());
-                }
+                // The engine refuses rules nothing here would apply. Clearing stays possible everywhere.
                 manager.set_forwards(id, rule)?;
             }
             json!({"id":id,"forwards":manager.get(id)?.forwards})
@@ -1009,17 +1423,13 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let mut manager = open()?;
             if clear || !folder.is_empty() {
                 // QEMU on Linux and Apple's framework serve folders. Hyper-V has no backend for them.
-                if !folder.is_empty()
-                    && !cfg!(any(
-                        all(target_os = "linux", target_arch = "x86_64"),
-                        all(target_os = "macos", target_arch = "aarch64")
-                    ))
-                {
-                    return Err("Shared folders require a Linux x86-64 or Apple silicon host. Folders saved elsewhere are kept and stay inactive here.".into());
+                if !folder.is_empty() {
+                    boxcraft_engine::shares_host()?;
                 }
                 manager.set_shares(id, folder)?;
             }
-            let shares: Vec<_> = manager.get(id)?.shares.iter().map(|share| json!({"tag":share.tag,"path":share.path,"read_only":share.read_only,"guest_mount":share.mount_command()})).collect();
+            let virtiofs = manager.shares_over_virtiofs(id);
+            let shares: Vec<_> = manager.get(id)?.shares.iter().map(|share| json!({"tag":share.tag,"path":share.path,"read_only":share.read_only,"guest_mount":share.mount_command(virtiofs)})).collect();
             json!({"id":id,"shares":shares})
         }
         Command::SendKey { id, key, confirm } => {
@@ -1072,16 +1482,19 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             }
             json!({"id":id,"state":manager.machine_state(id)?,"requested":if discard {"discard"} else {"suspend"}})
         }
-        Command::ExportDisk { id, destination } => {
-            json!(open()?.export_disk(id, &destination)?)
+        Command::ExportDisk { id, destination, without_tpm } => {
+            let export = open()?.export_disk(id, &destination, boxcraft_engine::ExportOptions { without_tpm })?;
+            json!({"image": export.path, "format": export.format, "carried": export.carried, "not_carried": export.not_carried})
         }
-        Command::ExportAppliance { id, destination, loose_ovf } => {
-            let (mode, format) = if loose_ovf {
-                (boxcraft_engine::ApplianceExport::LooseOvf, "ovf")
+        Command::ExportAppliance { id, destination, loose_ovf, without_tpm } => {
+            let mode = if loose_ovf {
+                boxcraft_engine::ApplianceExport::LooseOvf
             } else {
-                (boxcraft_engine::ApplianceExport::Ova, "ova")
+                boxcraft_engine::ApplianceExport::Ova
             };
-            json!({"appliance": open()?.export_appliance(id, &destination, mode)?, "format": format})
+            let options = boxcraft_engine::ExportOptions { without_tpm };
+            let export = open()?.export_appliance(id, &destination, mode, options)?;
+            json!({"appliance": export.path, "format": export.format, "carried": export.carried, "not_carried": export.not_carried})
         }
         Command::Clone { id, name } => {
             let mut manager = open()?;
@@ -1099,6 +1512,14 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 &frame.pixels,
             )?;
             json!({"file":file,"width":frame.width,"height":frame.height})
+        }
+        Command::WaitDisplay { id, until, timeout, quiet_ms, threshold } => {
+            let (timeout, quiet) =
+                (std::time::Duration::from_secs(timeout), std::time::Duration::from_millis(quiet_ms));
+            let waited = open()?.wait_display(id, until, timeout, quiet, threshold)?;
+            let mut value = json!(waited);
+            value["id"] = json!(id);
+            value
         }
         Command::CaptureTraffic { id, action, name } => {
             let manager = open()?;
@@ -1148,13 +1569,15 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             } else if name.is_some() {
                 return Err("List does not take a snapshot name".into());
             }
-            let snapshots = manager.snapshots(id)?;
-            let automatic: Vec<_> =
-                snapshots.iter().filter(|name| boxcraft_engine::is_automatic_snapshot(name)).collect();
-            json!({"snapshots":snapshots,"automatic":automatic})
+            boxcraft_engine::snapshot_listing(&manager.snapshot_tree(id)?)
         }
         Command::Devices => json!(boxcraft_engine::devices()),
-        Command::GpuReadiness => json!(boxcraft_engine::gpu_readiness()),
+        Command::GpuReadiness { steps: false } => json!(boxcraft_engine::gpu_readiness()),
+        Command::GpuReadiness { steps: true } => {
+            print!("{}", passthrough_steps(&boxcraft_engine::gpu_readiness()));
+            return Ok(None);
+        }
+        Command::Readiness3d => json!(boxcraft_engine::readiness_3d(true)),
         Command::Live { id, iso, usb, gpu, emulate_with } => {
             let manager = open()?;
             let session =
@@ -1195,16 +1618,28 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::GuestTools { id } => {
             let manager = open()?;
-            let guest = &manager.get(id)?.config.guest;
-            json!({"id":id,"guest":guest,"packages":boxcraft_engine::GUEST_PACKAGES,"install":boxcraft_engine::guest_tools(guest),"scope":boxcraft_engine::GUEST_TOOLS_SCOPE})
+            let config = &manager.get(id)?.config;
+            let guest = &config.guest;
+            json!({"id":id,"guest":guest,"packages":boxcraft_engine::GUEST_PACKAGES,"install":boxcraft_engine::guest_tools(guest),"network_driver":boxcraft_engine::network_driver(id, config),"scope":boxcraft_engine::GUEST_TOOLS_SCOPE})
         }
-        Command::Create { name, iso, options } => {
+        Command::Create { name, iso, macos, options } => {
             let mut manager = open()?;
             // Without media or --guest nothing says what will run, so the label claims no system.
-            let unknown = || Definition { guest: "Other".into(), ..Default::default() };
-            let defaults = iso.as_deref().map(plan_install).transpose()?.map_or_else(unknown, |plan| plan.config);
+            // The preferences say what a new machine starts with. An installer's own suggestions and any option win.
+            let new = preferred.new_machine();
+            let plan = iso.as_deref().map(|iso| plan_install_with(iso, &new)).transpose()?;
+            let defaults = if macos {
+                boxcraft_engine::suggest_macos(&boxcraft_engine::macos_image(None)?, new)
+            } else {
+                plan.map_or_else(|| Definition { guest: "Other".into(), ..new }, |plan| plan.config)
+            };
             let id = manager.create(options.apply(defaults, Some(name)))?;
-            json!(manager.get(id)?)
+            let machine = manager.get(id)?;
+            // A definition allocates nothing, so it is saved. `disk` refuses until the capacity fits.
+            if let Some(reason) = manager.disk_space_shortfall(machine.config.disk_gib) {
+                eprintln!("boxcraft-cli: warning: {reason} The definition was saved without a disk.");
+            }
+            json!(machine)
         }
         Command::Edit { id, name, replace_variables, options } => {
             let mut manager = open()?;
@@ -1225,9 +1660,20 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({"id": id, "preview": true, "excludes": "installer media, passthrough devices and the per-start session token", "argv": open()?.qemu_preview(id)?})
         }
         Command::Config { id, explain: true, .. } => {
-            let settings: Vec<_> = boxcraft_engine::describe(open()?.get(id)?)
+            let manager = open()?;
+            // `here` is what this computer does with the setting for this machine, and `gets` what the guest has instead.
+            let settings: Vec<_> = boxcraft_engine::describe_for(manager.get(id)?, manager.runner(id))
                 .into_iter()
-                .map(|s| json!({"setting": s.key, "label": s.label, "value": s.value, "about": s.about, "change": s.place.label(), "linux_only": s.linux_only}))
+                .map(|s| {
+                    let mut row = json!({"setting": s.key, "label": s.label, "value": s.value, "about": s.about, "change": s.place.label(), "linux_only": s.linux_only, "here": s.here.word()});
+                    if let boxcraft_engine::Here::Instead(given) = s.here {
+                        row["gets"] = json!(given);
+                    }
+                    if let Some(note) = s.here.note() {
+                        row["note"] = json!(note);
+                    }
+                    row
+                })
                 .collect();
             json!({"id": id, "settings": settings})
         }
@@ -1238,33 +1684,229 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 std::fs::File::open(file)?.take(65_537).read_to_string(&mut text)?;
                 manager.set_raw_config(id, &text)?;
             }
-            println!("{}", manager.raw_config(id)?);
+            emit(&format!("{}\n", manager.raw_config(id)?))?;
             return Ok(None);
         }
         Command::Remove { id, trash_disk: true, confirm: true } => {
             json!({"removed": id, "disk": open()?.remove_with_disk(id)?})
         }
-        Command::Remove { id, trash_disk: false, .. } => {
-            open()?.remove(id)?;
-            json!({"removed": id})
-        }
+        Command::Remove { id, trash_disk: false, .. } => match open()?.remove(id)? {
+            Some(kept) => json!({
+                "removed": id,
+                "kept": kept,
+                "note": "The definition is gone and the machine's folder was kept with its disk. `kept-disks` lists such folders, `kept-disks --restore UUID` makes one a machine again and `kept-disks --trash UUID --confirm` moves one to BoxCraft Trash.",
+            }),
+            None => json!({"removed": id, "kept": null}),
+        },
         Command::Remove { .. } => return Err("--trash-disk requires --confirm".into()),
-        Command::Remote { destination, request, ssh_config } => {
+        Command::Media { action: None } => json!(open()?.media_inventory(&[])),
+        Command::Media { action: Some(MediaAction::Remove { name, confirm }) } => {
+            if !confirm {
+                return Err("This deletes the file for good. Add --confirm to continue.".into());
+            }
+            json!({"removed": open()?.remove_media_file(&name, &[])?})
+        }
+        Command::Media { action: Some(MediaAction::EmptyTrash { id, confirm }) } => {
+            let manager = open()?;
+            if !confirm {
+                let inventory = manager.media_inventory(&[]);
+                let trashed = inventory
+                    .items
+                    .iter()
+                    .filter(|item| item.trashed.as_ref().is_some_and(|from| id.is_none_or(|id| id == from.machine)));
+                let (count, bytes) =
+                    trashed.fold((0, 0), |(count, bytes), item| (count + 1, bytes + item.disk_bytes.unwrap_or(0)));
+                return Err(format!(
+                    "This deletes {count} disk folder(s) in BoxCraft Trash for good, {bytes} bytes on this computer. \
+                     Run `media` to see them. Add --confirm to continue."
+                )
+                .into());
+            }
+            let outcomes = manager.empty_trash(id)?;
+            // Folders that were kept are an error when nothing else was asked for.
+            if !outcomes.is_empty() && outcomes.iter().all(|outcome| !outcome.deleted) {
+                let reasons: Vec<_> = outcomes
+                    .iter()
+                    .map(|outcome| {
+                        format!("{}: {}", outcome.path.display(), outcome.reason.clone().unwrap_or_default())
+                    })
+                    .collect();
+                return Err(format!("Nothing was deleted. {}", reasons.join(" ")).into());
+            }
+            let freed: u64 = outcomes.iter().filter(|outcome| outcome.deleted).map(|outcome| outcome.bytes).sum();
+            json!({"freed_bytes": freed, "folders": outcomes})
+        }
+        Command::KeptDisks { restore: Some(id), name, .. } => json!({"restored": open()?.restore_kept_disk(id, name)?}),
+        Command::KeptDisks { trash: Some(id), confirm: true, .. } => {
+            json!({"trashed": id, "path": open()?.trash_kept_disk(id)?})
+        }
+        Command::KeptDisks { trash: Some(_), .. } => {
+            return Err("This moves the folder and its disk to BoxCraft Trash. Add --confirm to continue.".into());
+        }
+        Command::KeptDisks { trash: None, .. } => json!({"kept_disks": open()?.kept_disks()?}),
+        Command::Remote { destination, request, ssh_config, allow_power, diagnostics } => {
             if cli.library.is_some() {
                 return Err("For remote access, the library is selected on the server.".into());
             }
-            remote::request(&destination, ssh_config.as_deref(), request)?
+            remote_request(&destination, ssh_config.as_deref(), allow_power, request).map_err(|error| {
+                let reported = remote::diagnostics(&*error);
+                match (reported.is_empty(), diagnostics) {
+                    (true, _) => error,
+                    (false, true) => format!("{error}\nSSH reported:\n{reported}").into(),
+                    (false, false) => {
+                        format!("{error} Add --diagnostics before the request to see what SSH reported.").into()
+                    }
+                }
+            })?
         }
         Command::Rest { port, token_file, machine, allow_write } => {
-            rest::serve(cli.library, machine, allow_write, port, &token_file)?;
+            rest::serve(library, machine, allow_write, port, &token_file)?;
             return Ok(None);
         }
         Command::Rpc => {
-            rpc::serve(open()?)?;
+            rpc::serve(open()?).map_err(StdoutClosed::or_error)?;
             return Ok(None);
         }
     };
     Ok(Some(value))
+}
+
+/// The reader of standard output went away, as in `boxcraft-cli catalog | head`. Nobody is left to
+/// read the rest, so the CLI stops without a message instead of panicking in `println!`.
+#[derive(Debug)]
+struct StdoutClosed;
+
+impl StdoutClosed {
+    fn or_error(error: std::io::Error) -> Box<dyn std::error::Error> {
+        match error.kind() {
+            std::io::ErrorKind::BrokenPipe => Box::new(Self),
+            _ => Box::new(error),
+        }
+    }
+}
+
+impl std::fmt::Display for StdoutClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("standard output is closed")
+    }
+}
+
+impl std::error::Error for StdoutClosed {}
+
+/// Writes `text` to standard output and flushes it, reporting a closed pipe as [`StdoutClosed`].
+fn emit(text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = std::io::stdout().lock();
+    output.write_all(text.as_bytes()).and_then(|()| output.flush()).map_err(StdoutClosed::or_error)
+}
+
+/// A machine on a remote host: a UUID in a BoxCraft library, or a VM number on a pvesh node.
+#[derive(Clone)]
+enum RemoteId {
+    Machine(MachineId),
+    Vm(VmId),
+}
+
+impl std::str::FromStr for RemoteId {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value
+            .parse()
+            .map(Self::Machine)
+            .or_else(|_| value.parse().map(Self::Vm))
+            .map_err(|_| "Supply a machine UUID, or for a pvesh node a VM number from 100 to 999999999.")
+    }
+}
+
+#[derive(Subcommand)]
+enum RemoteRequest {
+    /// Inspect the host: its kind, platform and supported remote operations.
+    Host {},
+    /// List the machines stored on the host.
+    List {},
+    /// Read the state of one machine.
+    Status { id: RemoteId },
+    /// Start a machine. A provider needs its server's approval, a pvesh node needs --allow-power.
+    Start { id: RemoteId },
+    /// Send power control. Off and reset require --confirm.
+    Power {
+        id: RemoteId,
+        action: Power,
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
+/// A UUID can only name a BoxCraft machine and a VM number only a pvesh node's, so those go
+/// straight to their kind. `host` and `list` name nothing: they ask the provider, then the node.
+fn remote_request(
+    destination: &remote::Destination,
+    ssh_config: Option<&std::path::Path>,
+    allow_power: bool,
+    request: RemoteRequest,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    use RemoteId::{Machine, Vm};
+    let provider = |operation| {
+        if allow_power {
+            return Err("--allow-power is for a pvesh node. A BoxCraft provider is allowed on its server.".into());
+        }
+        remote::request(destination, ssh_config, operation)
+    };
+    let node = || remote::pve::Node::probe(destination, ssh_config);
+    let ask = |operation| move || remote::request(destination, ssh_config, operation);
+    Ok(match request {
+        RemoteRequest::Host {} => {
+            remote::provider_or_node(destination, ssh_config, ask(remote::Operation::Host {}), |node| {
+                Ok(json!({
+                    "kind": "pvesh",
+                    "node": node.name.as_str(),
+                    "version": node.version,
+                    "verified_against_real_node": false,
+                    "operations": {
+                        "list": true, "status": true, "managed_state": true, "start": allow_power,
+                        "power": allow_power, "interactive_console": false,
+                    },
+                    "not_offered": remote::pve::NOT_OFFERED,
+                }))
+            })?
+        }
+        RemoteRequest::List {} => {
+            remote::provider_or_node(destination, ssh_config, ask(remote::Operation::List {}), |node| {
+                Ok(json!(node.list()?))
+            })?
+        }
+        RemoteRequest::Status { id: Machine(id) } => provider(remote::Operation::Status { id })?,
+        RemoteRequest::Start { id: Machine(id) } => provider(remote::Operation::Start { id })?,
+        RemoteRequest::Power { id: Machine(id), action, confirm } => {
+            provider(remote::Operation::Power { id, action, confirm })?
+        }
+        RemoteRequest::Status { id: Vm(id) } => json!(node()?.status(id)?),
+        RemoteRequest::Start { id: Vm(id) } => {
+            node_power(destination, ssh_config, id, NodePower::Start, allow_power, false)?
+        }
+        RemoteRequest::Power { id: Vm(id), action, confirm } => {
+            node_power(destination, ssh_config, id, action.into(), allow_power, confirm)?
+        }
+    })
+}
+
+fn node_power(
+    destination: &remote::Destination,
+    ssh_config: Option<&std::path::Path>,
+    id: VmId,
+    power: NodePower,
+    allow: bool,
+    confirm: bool,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    // Refuse before the first connection: the same checks run again where the command is built.
+    if !allow {
+        return Err("Remote power is not allowed for this host. Add --allow-power before the subcommand.".into());
+    }
+    if matches!(power, NodePower::Stop | NodePower::Reset) && !confirm {
+        return Err("Unsaved changes may be lost. Add --confirm to continue.".into());
+    }
+    remote::pve::Node::probe(destination, ssh_config)?.power(id, power, allow, confirm)?;
+    Ok(json!({"id": id, "requested": format!("{power:?}")}))
 }
 
 fn main() -> std::process::ExitCode {
@@ -1280,16 +1922,54 @@ fn main() -> std::process::ExitCode {
 }
 
 fn execute() -> std::process::ExitCode {
-    match run(Cli::parse()) {
-        Ok(value) => {
-            if let Some(value) = value {
-                println!("{value}");
-            }
-            std::process::ExitCode::SUCCESS
-        }
+    let result = run(Cli::parse()).and_then(|value| match value {
+        Some(value) => emit(&format!("{value}\n")),
+        None => Ok(()),
+    });
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) if error.is::<StdoutClosed>() => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("boxcraft-cli: {error}");
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// Download Apple's latest restore image for this Mac into `directory`, saying its size first. With a machine to
+/// install it on, the engine first checks that the whole install fits, and downloads nothing when it does not.
+fn macos_download(
+    directory: &std::path::Path,
+    install: Option<(&Manager, MachineId)>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let image = boxcraft_engine::macos_image(None)?;
+    if !image.supported {
+        return Err(format!("This Mac cannot run macOS {} ({}).", image.version, image.build).into());
+    }
+    let size = boxcraft_engine::macos_download_size(&image)?;
+    if let Some((manager, id)) = install
+        && let Some(why) = manager.macos_space_refusal(id, size.map(|bytes| (directory, bytes)))
+    {
+        return Err(why.into());
+    }
+    eprintln!(
+        "Downloading macOS {} ({}) from Apple: {:.1} GB into {}",
+        image.version,
+        image.build,
+        size.unwrap_or_default() as f64 / 1e9,
+        directory.display()
+    );
+    let mut last = u64::MAX;
+    let mut progress = |phase: &'static str, done: u64, total: u64| {
+        let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+        if percent != last && percent.is_multiple_of(5) {
+            eprintln!("{phase}: {percent}%");
+            last = percent;
+        }
+        true
+    };
+    Ok(match install {
+        Some((manager, id)) => manager.download_macos_install(id, &image, directory, &mut progress)?,
+        None => boxcraft_engine::download_macos(&image, directory, &mut progress)?,
+    })
 }

@@ -22,9 +22,12 @@
 #>
 param(
   [ValidateSet('x64', 'x86', 'arm64')] [string] $Arch = 'x64',
-  [switch] $SkipBuild
+  [switch] $SkipBuild,
+  [switch] $Nightly,
+  [switch] $BuildOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($BuildOnly -and -not $Nightly) { throw '-BuildOnly is only for secret-free nightly compilation' }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 function Invoke-Native([string] $What, [scriptblock] $Block) {
@@ -51,12 +54,21 @@ $Dist = if ($env:DIST) { $env:DIST } else { Join-Path $Root 'dist\release' }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' }
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 
-if (-not $env:BOXCRAFT_BUILD_SHA) { $env:BOXCRAFT_BUILD_SHA = (git -C $Root rev-parse HEAD 2>$null) }
-if (-not $env:BOXCRAFT_BUILD_DATE) { $env:BOXCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') }
+# Nightly requires the prepared commit and original run date explicitly; nightly.ps1 checks both.
+if (-not $Nightly) {
+  if (-not $env:BOXCRAFT_BUILD_SHA) { $env:BOXCRAFT_BUILD_SHA = (git -C $Root rev-parse HEAD 2>$null) }
+  if (-not $env:BOXCRAFT_BUILD_DATE) { $env:BOXCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') }
+}
 
 Write-Output "BoxCraft $Version for Windows $Arch ($Target)"
 
+if ($Nightly) {
+  & (Join-Path $PSScriptRoot 'nightly.ps1') -Arch $Arch -Version $Version -Target $Target -TargetDir $TargetDir -Dist $Dist -SkipBuild:$SkipBuild -BuildOnly:$BuildOnly
+  return
+}
+
 if (-not $SkipBuild) {
+  $env:BOXCRAFT_BUILD_CHANNEL = 'stable'
   # Static CRT: no VC++ redistributable needed. Scoped to the target so host build scripts and
   # proc-macros are unaffected.
   $flagVar = 'CARGO_TARGET_' + ($Target.ToUpper() -replace '-', '_') + '_RUSTFLAGS'
@@ -81,6 +93,9 @@ foreach ($check in @(@('boxcraft.exe', 2), @('boxcraft-cli.exe', 3), @('boxcraft
   if ($h.Machine -ne $Machine) { throw "$($check[0]) is for machine 0x$('{0:X}' -f $h.Machine), expected 0x$('{0:X}' -f $Machine) ($Arch)" }
   if ($h.Subsystem -ne $check[1]) { throw "$($check[0]) has PE subsystem $($h.Subsystem), expected $($check[1])" }
   Write-Output "ok $($check[0]): $Arch, PE subsystem $($h.Subsystem)"
+}
+if ((Get-Item -LiteralPath (Join-Path $Bin 'boxcraft.exe')).VersionInfo.ProductName -eq 'BoxCraft Nightly') {
+  throw 'a nightly executable cannot be packaged as stable'
 }
 $Stage = Join-Path $TargetDir "windows-package\$Arch"
 Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
@@ -115,13 +130,66 @@ if ($env:BOXCRAFT_QEMU_BUNDLE) {
   $QemuArgs = @('-d', "QemuDir=$(Join-Path $Stage 'qemu')")
 }
 
+# The Windows 10 and 11 VirtIO drivers from the pinned Fedora Project disc, exactly the files
+# packaging/virtio-win/MANIFEST lists, in a virtio-win folder beside the programs. The disc is
+# BOXCRAFT_VIRTIO_WIN_ISO or a download. BOXCRAFT_NO_VIRTIO_WIN=1 leaves the drivers out.
+# Keep the pin in sync with packaging/virtio-win/extract.sh and crates/io/src/catalog.rs.
+$VirtioArgs = @()
+if ($env:BOXCRAFT_NO_VIRTIO_WIN -ne '1') {
+  $PinName = 'virtio-win-0.1.302.iso'
+  $PinUrl = 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso'
+  $PinSha256 = '303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d'
+  $Iso = $env:BOXCRAFT_VIRTIO_WIN_ISO
+  if (-not $Iso) {
+    $Cache = Join-Path $TargetDir 'virtio-win'
+    New-Item -ItemType Directory -Force $Cache | Out-Null
+    $Iso = Join-Path $Cache $PinName
+    # A cached copy that is not the pinned disc is removed and fetched again. A download is tried
+    # three times, since a cut-off or error-page response is not the disc either.
+    if ((Test-Path $Iso) -and (Get-FileHash -Algorithm SHA256 $Iso).Hash.ToLowerInvariant() -ne $PinSha256) {
+      Remove-Item -Force $Iso
+    }
+    for ($Try = 1; -not (Test-Path $Iso) -and $Try -le 3; $Try++) {
+      Remove-Item -Force -ErrorAction SilentlyContinue "$Iso.part"
+      Invoke-WebRequest -Uri $PinUrl -OutFile "$Iso.part"
+      $Got = Get-Item "$Iso.part"
+      $GotSha = (Get-FileHash -Algorithm SHA256 $Got).Hash.ToLowerInvariant()
+      if ($GotSha -eq $PinSha256) { Move-Item "$Iso.part" $Iso }
+      else { Write-Warning "Download $Try of $PinName gave $($Got.Length) bytes with SHA-256 $GotSha, not the pinned disc" }
+    }
+    Remove-Item -Force -ErrorAction SilentlyContinue "$Iso.part"
+    if (-not (Test-Path $Iso)) { throw "Three downloads of $PinUrl were not the pinned $PinName" }
+  }
+  $IsoSha = (Get-FileHash -Algorithm SHA256 $Iso).Hash.ToLowerInvariant()
+  if ($IsoSha -ne $PinSha256) { throw "$Iso ($((Get-Item $Iso).Length) bytes, SHA-256 $IsoSha) is not the pinned $PinName" }
+  # The disc keeps most files as hard links to another Windows version's copy, so all of it is
+  # unpacked and only the listed files are copied out. tar.exe is bsdtar, which reads ISO images.
+  $Disc = Join-Path ([System.IO.Path]::GetTempPath()) "boxcraft-virtio-$PID"
+  New-Item -ItemType Directory -Force $Disc | Out-Null
+  try {
+    Invoke-Native 'tar' { tar -xf $Iso -C $Disc }
+    $VirtioDir = Join-Path $Stage 'virtio-win'
+    foreach ($Line in Get-Content (Join-Path $Root 'packaging\virtio-win\MANIFEST')) {
+      $Sum, $Rel = $Line -split '  ', 2
+      $From = Join-Path $Disc $Rel
+      $To = Join-Path $VirtioDir $Rel
+      New-Item -ItemType Directory -Force (Split-Path $To) | Out-Null
+      Copy-Item $From $To
+      if ((Get-FileHash -Algorithm SHA256 $To).Hash.ToLowerInvariant() -ne $Sum) { throw "$Rel does not match packaging\virtio-win\MANIFEST" }
+    }
+  } finally {
+    Remove-Item -Recurse -Force $Disc
+  }
+  $VirtioArgs = @('-d', "VirtioWinDir=$VirtioDir")
+}
+
 # ---- MSI ---------------------------------------------------------------------------------------
 $Msi = Join-Path $Dist "boxcraft-$Version-windows-$Arch.msi"
 Invoke-Native 'wix build' {
   wix build (Join-Path $PSScriptRoot 'boxcraft.wxs') -arch $Arch `
     (Join-Path $PSScriptRoot 'installer-ui.wxs') `
     -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\boxcraft.ico')" `
-    -d "OsinfoArchive=$($Osinfo[0].FullName)" @QemuArgs `
+    -d "OsinfoArchive=$($Osinfo[0].FullName)" @QemuArgs @VirtioArgs `
     -o $Msi
 }
 # Inspect the built MSI, not just the XML, before signing/publishing it. In a child process, so

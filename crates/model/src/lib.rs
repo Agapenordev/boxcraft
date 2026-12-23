@@ -51,10 +51,11 @@ impl std::str::FromStr for Network {
 }
 
 macro_rules! choices {
-    ($name:ident, $first:ident, $($variant:ident => $label:literal),+) => {
+    ($name:ident, $first:ident, $($variant:ident => $label:literal $(| $alias:literal)*),+) => {
+        /// Each choice is also read from its `|` aliases, in the command line and in saved or automated JSON.
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
         #[serde(rename_all = "lowercase")]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($(#[serde(alias = $alias)])* $variant),+ }
         impl Default for $name { fn default() -> Self {Self::$first} }
         impl $name {
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
@@ -63,8 +64,13 @@ macro_rules! choices {
         impl std::str::FromStr for $name {
             type Err = String;
             fn from_str(value:&str)->Result<Self,String>{
-                $(if value.eq_ignore_ascii_case(stringify!($variant)){return Ok(Self::$variant)})+
-                Err(format!("Choose one of {}",[ $(stringify!($variant).to_ascii_lowercase()),+ ].join(", ")))
+                $(if value.eq_ignore_ascii_case(stringify!($variant)) $(|| value.eq_ignore_ascii_case($alias))* {return Ok(Self::$variant)})+
+                let listed: Vec<String> = vec![$({
+                    let aliases: &[&str] = &[$($alias),*];
+                    let name = stringify!($variant).to_ascii_lowercase();
+                    if aliases.is_empty() { name } else { format!("{name} (also {})", aliases.join(", ")) }
+                }),+];
+                Err(format!("Choose one of {}", listed.join(", ")))
             }
         }
     }
@@ -76,7 +82,8 @@ pub const FLOPPY_BYTES: [u64; 11] =
     [163_840, 184_320, 327_680, 368_640, 737_280, 1_228_800, 1_474_560, 1_720_320, 1_763_328, 1_884_160, 2_949_120];
 
 choices!(Firmware, Auto, Auto => "Auto", Bios => "BIOS", Uefi => "UEFI");
-choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virtio => "VirtIO");
+// Virgl gives the guest OpenGL through the host's GPU, and Venus adds Vulkan. Both are QEMU guests on Linux only.
+choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virtio => "VirtIO", Virgl => "VirtIO 3D (OpenGL)", Venus => "VirtIO 3D (OpenGL and Vulkan)");
 choices!(CpuModel, Host, Host => "Host passthrough", Baseline => "Baseline (Nehalem)");
 choices!(Serial, Off, Off => "Off", Log => "Log file", Socket => "Socket");
 // Capable: a Secure Boot firmware build with no keys enrolled, which checks no signatures.
@@ -96,11 +103,17 @@ choices!(NetworkCard, E1000, E1000 => "Intel e1000", Pcnet => "AMD PCnet");
 choices!(DiskController, Sata, Sata => "SATA", Ide => "IDE");
 // "Added" keeps the order machines were saved in, so an untouched list looks as it always did.
 choices!(Sort, Added, Added => "Date added", Name => "Name", Started => "Last started");
-choices!(Architecture, Native, Native => "Native", X86 => "x86 (32-bit)", X86_64 => "x86-64", Aarch64 => "Arm64");
+// The names people read in the desktop and the docs, and the usual ones elsewhere, also select an architecture.
+choices!(Architecture, Native, Native => "Native", X86 => "x86 (32-bit)", X86_64 => "x86-64" | "x86-64" | "amd64", Aarch64 => "Arm64" | "arm64");
 
 impl DisplayAdapter {
     pub fn is_auto(&self) -> bool {
         *self == Self::Auto
+    }
+
+    /// A VirtIO adapter that draws with the host's GPU.
+    pub fn is_3d(self) -> bool {
+        matches!(self, Self::Virgl | Self::Venus)
     }
 
     /// The adapter a QEMU guest gets. Automatic keeps plain VGA for 32-bit guests, which rarely have a VirtIO driver.
@@ -197,6 +210,37 @@ impl Architecture {
             other => other,
         }
     }
+
+    /// Why a machine of this architecture cannot have BIOS firmware on this computer, when it cannot.
+    /// Arm64 has no BIOS anywhere, and Native is Arm64 on an Arm64 computer.
+    pub fn no_bios(self) -> Option<&'static str> {
+        match self {
+            Self::Aarch64 => Some(
+                "Arm64 guests start with UEFI firmware, not BIOS. Choose UEFI or Auto firmware, or an x86 architecture.",
+            ),
+            Self::Native if self.resolved() == Self::Aarch64 => Some(
+                "Native is Arm64 on this computer, and Arm64 guests start with UEFI firmware, not BIOS. Choose UEFI or Auto firmware, or an x86 architecture.",
+            ),
+            _ => None,
+        }
+    }
+
+    /// Why a machine of this architecture cannot have UEFI firmware, when it cannot. No disk profile
+    /// starts 32-bit x86 with UEFI, so such a machine could never get a disk.
+    pub fn no_uefi(self) -> Option<&'static str> {
+        (self == Self::X86).then_some(
+            "32-bit x86 guests start with BIOS firmware here, not UEFI. Choose BIOS or Auto firmware, or x86-64.",
+        )
+    }
+
+    /// Why this architecture cannot have this firmware, when it cannot.
+    pub fn firmware_refusal(self, firmware: Firmware) -> Option<&'static str> {
+        match firmware {
+            Firmware::Bios => self.no_bios(),
+            Firmware::Uefi => self.no_uefi(),
+            Firmware::Auto => None,
+        }
+    }
 }
 
 /// Opt-in text clipboard sharing with the embedded console, one choice per direction.
@@ -247,6 +291,10 @@ pub struct Definition {
     // Left out while Automatic, so an untouched library still opens in builds that predate the setting.
     #[serde(default, skip_serializing_if = "DisplayAdapter::is_auto")]
     pub display: DisplayAdapter,
+    /// The host GPU render node, such as /dev/dri/renderD129, that a 3D display draws with. Left out to let
+    /// BoxCraft pick one when the guest starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_node: Option<String>,
     /// Guest monitors on a QEMU disk boot on Linux: 1 or 2. Left out while 1.
     #[serde(default = "one_monitor", skip_serializing_if = "is_one_monitor")]
     pub monitors: u8,
@@ -309,6 +357,12 @@ pub struct Definition {
     pub guest_agent: Option<bool>,
 }
 
+/// A render node path as the kernel names them: /dev/dri/renderD and a number.
+pub fn render_node_path(path: &str) -> bool {
+    path.strip_prefix("/dev/dri/renderD")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The least memory a balloon may leave a guest configured with `memory_mib`: a quarter, and never under 256 MiB.
 pub fn balloon_floor_mib(memory_mib: u32) -> u32 {
     (memory_mib / 4).max(256).min(memory_mib)
@@ -342,6 +396,7 @@ impl Default for Definition {
             architecture: Architecture::default(),
             firmware: Firmware::default(),
             display: DisplayAdapter::default(),
+            render_node: None,
             monitors: 1,
             clipboard: Clipboard::default(),
             auto_snapshots: 0,
@@ -408,6 +463,12 @@ pub enum Invalid {
     SecureBoot,
     #[error("{0}")]
     Monitors(&'static str),
+    #[error("{0}")]
+    Display(&'static str),
+    #[error("Choose a render node such as /dev/dri/renderD128, or none to pick one at start")]
+    RenderNode,
+    #[error("{0}")]
+    Firmware(&'static str),
     #[error("A machine with this name already exists")]
     Duplicate,
     #[error("Missing, duplicate or invalid managed disk identity")]
@@ -482,6 +543,16 @@ impl Definition {
         {
             return Err(Invalid::SecureBoot);
         }
+        if self.display.is_3d() && self.guest.to_lowercase().contains("windows") {
+            return Err(Invalid::Display(
+                "Windows has no 3D driver for VirtIO graphics, so a Windows guest gets no 3D display. Choose VirtIO or Automatic under Display.",
+            ));
+        }
+        if let Some(node) = &self.render_node
+            && !render_node_path(node)
+        {
+            return Err(Invalid::RenderNode);
+        }
         match self.monitors {
             1 => {}
             2 if self.architecture.resolved() == Architecture::X86 => {
@@ -496,6 +567,13 @@ impl Definition {
             _ => return Err(Invalid::Monitors("Choose 1 or 2 monitors")),
         }
         Ok(())
+    }
+
+    /// Whether this computer has the chosen firmware for the chosen architecture. Asked when a definition
+    /// is created or edited and not when a library is read, so a library saved before this rule, or on a
+    /// computer where Native is x86-64, still opens.
+    pub fn check_firmware(&self) -> Result<(), Invalid> {
+        self.architecture.firmware_refusal(self.firmware).map_or(Ok(()), |why| Err(Invalid::Firmware(why)))
     }
 }
 
@@ -535,19 +613,24 @@ pub struct Machine {
     pub created: Option<u64>,
 }
 
-/// A Unix time as `2026-12-20 08:31 UTC`. UTC keeps the model free of host time zone lookups.
+/// A Unix time as `2026-12-20 08:31 UTC`, the same for every viewer. The CLI's settings list uses it.
 pub fn utc_label(secs: u64) -> String {
-    // Civil date from a day count, after Howard Hinnant's days_from_civil inverse.
-    let days = secs / 86_400;
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z % 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", secs % 86_400 / 3600, secs % 3600 / 60)
+    time_label(secs, &chrono::Utc)
+}
+
+/// A Unix time in `zone` with its offset from UTC, as `2026-12-20 03:31 UTC-05:00`, or with `UTC`
+/// alone when the offset is zero. The caller picks the zone, so the model never looks up the host's.
+pub fn time_label<Tz: chrono::TimeZone>(secs: u64, zone: &Tz) -> String {
+    use chrono::Offset;
+    let Some(at) = i64::try_from(secs).ok().and_then(|secs| zone.timestamp_opt(secs, 0).single()) else {
+        return "Time unknown".into();
+    };
+    let offset = at.offset().fix();
+    if offset.local_minus_utc() == 0 {
+        format!("{} UTC", at.naive_local().format("%Y-%m-%d %H:%M"))
+    } else {
+        format!("{} UTC{offset}", at.naive_local().format("%Y-%m-%d %H:%M"))
+    }
 }
 
 impl Machine {
@@ -630,11 +713,82 @@ impl Library {
         }
         Ok(())
     }
+
+    /// Whether a machine already has this name. Names differ by more than case, as `validate` asks.
+    pub fn has_name(&self, name: &str) -> bool {
+        let name = name.trim().to_lowercase();
+        self.machines.iter().any(|machine| machine.config.name.to_lowercase() == name)
+    }
+
+    /// `wanted` when no machine has it, else the first of "wanted 2", "wanted 3" and on that is free,
+    /// shortened to stay a valid name.
+    pub fn free_name(&self, wanted: &str) -> String {
+        let wanted = wanted.trim();
+        if wanted.is_empty() || !self.has_name(wanted) {
+            return wanted.to_owned();
+        }
+        // A library holds at most 1024 machines, so one of these is free.
+        (2..=self.machines.len() + 2)
+            .map(|n| {
+                let suffix = format!(" {n}");
+                let base: String = wanted.chars().take(80 - suffix.chars().count()).collect();
+                format!("{}{suffix}", base.trim_end())
+            })
+            .find(|name| !self.has_name(name))
+            .unwrap_or_else(|| wanted.to_owned())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_free_name_is_one_no_machine_has_and_a_valid_library_accepts() {
+        let named = |name: &str| Machine {
+            id: MachineId::new_v4(),
+            config: Definition { name: name.into(), ..Default::default() },
+            disk: None,
+            forwards: vec![],
+            shares: vec![],
+            data_disks: vec![],
+            created: None,
+        };
+        let long = "x".repeat(80);
+        let mut library = Library { machines: vec![named("RT"), named(&long)] };
+        assert_eq!(library.free_name("Lab"), "Lab", "a free name is kept");
+        for wanted in ["RT", "rt", " RT ", long.as_str()] {
+            for _ in 0..3 {
+                let free = library.free_name(wanted);
+                assert!(!library.has_name(&free) && free.starts_with(wanted.trim().chars().next().unwrap()), "{free}");
+                library.machines.push(named(&free));
+                library.validate().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_architecture_names_people_see_select_the_same_architecture_as_the_stored_ones() {
+        for (spellings, expected) in [
+            (&["x86_64", "X86_64", "x86-64", "X86-64", "amd64", "AMD64"][..], Architecture::X86_64),
+            (&["aarch64", "AArch64", "arm64", "Arm64", "ARM64"][..], Architecture::Aarch64),
+        ] {
+            for spelling in spellings {
+                assert_eq!(spelling.parse::<Architecture>(), Ok(expected), "{spelling}");
+                let json = format!("\"{}\"", spelling.to_ascii_lowercase());
+                assert_eq!(serde_json::from_str::<Architecture>(&json).expect(&json), expected, "{json}");
+            }
+        }
+        assert_eq!("native".parse(), Ok(Architecture::Native));
+        assert_eq!("x86".parse(), Ok(Architecture::X86));
+        // What is saved stays the stored spelling.
+        assert_eq!(serde_json::to_string(&Architecture::X86_64).unwrap(), "\"x86_64\"");
+        assert_eq!(serde_json::to_string(&Architecture::Aarch64).unwrap(), "\"aarch64\"");
+        let error = "riscv".parse::<Architecture>().unwrap_err();
+        for shown in ["x86-64", "arm64", "x86_64", "aarch64"] {
+            assert!(error.contains(shown), "{error}");
+        }
+    }
 
     #[test]
     fn an_automatic_display_is_absent_and_a_chosen_one_round_trips() {
@@ -650,6 +804,14 @@ mod tests {
             assert!(saved.contains(text), "{saved}");
             assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
         }
+        for choice in [DisplayAdapter::Virgl, DisplayAdapter::Venus] {
+            config.display = choice;
+            config.render_node = Some("/dev/dri/renderD129".into());
+            let saved = serde_json::to_string(&config).unwrap();
+            assert_eq!(serde_json::from_str::<Definition>(&saved).unwrap(), config);
+            assert_eq!(choice.label().parse::<DisplayAdapter>().ok(), None, "the CLI takes the short name");
+        }
+        assert_eq!("venus".parse(), Ok(DisplayAdapter::Venus));
         let unknown = untouched.replacen('{', "{\"display\":\"cirrus\",", 1);
         assert!(serde_json::from_str::<Definition>(&unknown).is_err());
         assert_eq!("VirtIO".parse(), Ok(DisplayAdapter::Virtio));
@@ -963,11 +1125,48 @@ mod tests {
     }
 
     #[test]
+    fn a_3d_display_is_refused_for_windows_guests_one_monitor_and_odd_render_nodes() {
+        let config = Definition { name: "GL".into(), display: DisplayAdapter::Virgl, ..Default::default() };
+        assert!(config.validate().is_ok());
+        let refused = |config: Definition| config.validate().unwrap_err().to_string();
+        for guest in ["Windows 11", "Microsoft Windows XP"] {
+            let windows = Definition { guest: guest.into(), ..config.clone() };
+            assert!(refused(windows.clone()).contains("no 3D"), "{guest}");
+            assert!(Definition { display: DisplayAdapter::Virtio, ..windows }.validate().is_ok());
+        }
+        assert!(refused(Definition { monitors: 2, ..config.clone() }).contains("VirtIO display adapter"));
+        for node in ["/dev/dri/renderD128", "/dev/dri/renderD9"] {
+            assert!(Definition { render_node: Some(node.into()), ..config.clone() }.validate().is_ok(), "{node}");
+        }
+        for node in
+            ["/dev/dri/card0", "/dev/dri/renderD", "/dev/dri/renderD12,x", "renderD128", "/dev/dri/renderD128/../card0"]
+        {
+            assert!(
+                refused(Definition { render_node: Some(node.into()), ..config.clone() }).contains("render node"),
+                "{node}"
+            );
+        }
+    }
+
+    #[test]
     fn unix_seconds_render_as_a_utc_date() {
         assert_eq!(utc_label(0), "1970-01-01 00:00 UTC");
         assert_eq!(utc_label(951_782_399), "2000-02-28 23:59 UTC");
         assert_eq!(utc_label(951_868_800), "2000-03-01 00:00 UTC");
         assert_eq!(utc_label(1_797_755_460), "2026-12-20 08:31 UTC");
+        assert_eq!(utc_label(u64::MAX), "Time unknown");
+    }
+
+    #[test]
+    fn a_zone_west_of_utc_shows_the_earlier_wall_clock_and_its_offset() {
+        let east_coast = chrono::FixedOffset::west_opt(5 * 3600).unwrap();
+        let utc = utc_label(1_797_755_460);
+        let local = time_label(1_797_755_460, &east_coast);
+        assert!(local < utc, "{local} should read earlier than {utc}");
+        assert!(local.ends_with("UTC-05:00"), "{local}");
+        // Just after midnight UTC is still the previous day five hours west.
+        assert!(time_label(0, &east_coast).starts_with("1969-12-31"));
+        assert_eq!(time_label(60, &chrono::FixedOffset::east_opt(0).unwrap()), utc_label(60));
     }
 
     #[test]

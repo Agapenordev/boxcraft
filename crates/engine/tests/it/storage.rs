@@ -87,6 +87,68 @@ fn a_machine_is_not_forgotten_while_its_live_session_runs_with_or_without_a_disk
     assert!(manager.machines().is_empty());
 }
 
+/// A running disk guest keeps its disk from every other opener, so an operation that asked for the disk
+/// before the machine's state failed with the disk layer's reason and no advice. The second client's lease
+/// here stands for the running QEMU's hold on the image, and the session is what QEMU leaves in the folder.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_running_disk_guest_is_named_as_the_reason_before_its_disk_is_asked_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lab.json");
+    let mut manager = Manager::open(Some(path.clone())).unwrap();
+    let id = manager
+        .create(Definition {
+            name: "busy".into(),
+            disk_gib: 1,
+            architecture: Architecture::Aarch64,
+            firmware: Firmware::Uefi,
+            ..Default::default()
+        })
+        .unwrap();
+    manager.allocate_disk(id).unwrap();
+    if manager.disk_engine(id) != Some(boxcraft_engine::DiskEngine::Qemu) {
+        eprintln!("skipped: this host made the disk without QEMU, whose session this test stands in for");
+        return;
+    }
+    let dir = manager.disk_dir(id).unwrap();
+    let held = Manager::open(Some(path)).unwrap().lease(id).unwrap();
+    let busy = manager.lease(id).unwrap_err();
+    let mut session = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line", &format!("BoxCraft-{id}")])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    fs::write(
+        dir.join("runtime.json"),
+        format!(r#"{{"id":"{id}","token":"{id}","guided":false,"optical":false,"live":false}}"#),
+    )
+    .unwrap();
+    fs::write(dir.join("qemu.pid"), session.id().to_string()).unwrap();
+    assert!(manager.is_running(id));
+    let mut edited = manager.get(id).unwrap().config.clone();
+    edited.cpus += 1;
+    let out = tmp.path().join("out.vmdk");
+    let refusals = [
+        manager.update(id, edited).unwrap_err().to_string(),
+        manager.set_shares(id, Vec::new()).unwrap_err().to_string(),
+        manager.clone_machine(id, "copy".into()).unwrap_err(),
+        manager.export_disk(id, &out, Default::default()).unwrap_err(),
+        manager.remove(id).unwrap_err().to_string(),
+        manager.remove_with_disk(id).unwrap_err(),
+    ];
+    session.kill().unwrap();
+    session.wait().unwrap();
+    for refusal in &refusals {
+        assert!(!refusal.contains(&busy), "{refusal}");
+        assert!(refusal.contains("running") || refusal.contains("Shut down"), "{refusal}");
+    }
+    assert!(!out.exists());
+    assert_eq!(manager.machines().len(), 1);
+    drop(held);
+    fs::remove_file(dir.join("qemu.pid")).unwrap();
+    manager.remove(id).unwrap();
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires qemu-img and qemu-io"]
@@ -213,6 +275,11 @@ fn managed_disk_trash_preserves_owned_data_and_refuses_collisions() {
     fs::remove_file(trash.join("untouched")).unwrap();
     fs::remove_dir(&trash).unwrap();
 
+    // A file BoxCraft does not keep there stops the move and is named; a start's own record does not.
+    fs::write(dir.join("notes.txt"), b"not BoxCraft's").unwrap();
+    assert!(mgr.remove_with_disk(id).unwrap_err().contains("notes.txt"));
+    fs::remove_file(dir.join("notes.txt")).unwrap();
+    fs::write(dir.join("launch.json"), b"{}").unwrap();
     let result = mgr.remove_with_disk(id).unwrap();
     assert!(matches!(result, DiskRemoval::MovedToTrash { path } if path == trash));
     assert!(mgr.get(id).is_err());
@@ -390,9 +457,16 @@ fn secure_boot_needs_uefi_and_a_machine_without_a_disk_just_saves_it() {
     use boxcraft_engine::SecureBoot;
     let tmp = tempfile::tempdir().unwrap();
     let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
-    let id = owner.create(Definition { name: "Lab".into(), firmware: Firmware::Bios, ..Default::default() }).unwrap();
+    // x86-64, which has BIOS on every host. Native is Arm64 on an Arm64 computer, where BIOS is refused.
+    let lab = |firmware| Definition {
+        name: "Lab".into(),
+        architecture: Architecture::X86_64,
+        firmware,
+        ..Default::default()
+    };
+    let id = owner.create(lab(Firmware::Bios)).unwrap();
     assert!(owner.set_secure_boot(id, SecureBoot::Capable, false).unwrap_err().contains("needs UEFI"));
-    owner.update(id, Definition { name: "Lab".into(), firmware: Firmware::Uefi, ..Default::default() }).unwrap();
+    owner.update(id, lab(Firmware::Uefi)).unwrap();
     // No disk, so no variables file to replace and nothing to confirm.
     owner.set_secure_boot(id, SecureBoot::Enforcing, false).unwrap();
     assert_eq!(owner.get(id).unwrap().config.secure_boot, SecureBoot::Enforcing);
@@ -404,7 +478,10 @@ fn secure_boot_needs_uefi_and_a_machine_without_a_disk_just_saves_it() {
 #[test]
 #[ignore = "requires qemu-img and a Secure Boot firmware descriptor without enrolled keys, as QEMU installs"]
 fn a_secure_boot_change_replaces_the_variables_file_only_when_confirmed_and_keeps_the_old_one() {
-    use boxcraft_engine::{DiskRemoval, SecureBoot, SnapshotAction::Create};
+    use boxcraft_engine::{
+        DiskRemoval, SecureBoot,
+        SnapshotAction::{Create, Delete},
+    };
     let tmp = tempfile::tempdir().unwrap();
     let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
     let uefi = Definition { name: "Source".into(), firmware: Firmware::Uefi, disk_gib: 1, ..Default::default() };
@@ -442,16 +519,19 @@ fn a_secure_boot_change_replaces_the_variables_file_only_when_confirmed_and_keep
     drop(lease);
     Manager::open(Some(tmp.path().join("library.json"))).unwrap().lease(id).unwrap();
 
-    // A clone keeps the build and the variables. Snapshots stay refused for UEFI, with or without Secure Boot.
+    // A clone keeps the build and the variables.
     let clone = owner.clone_machine(id, "Copy".into()).unwrap();
     let copy = owner.lease(clone).unwrap();
     assert_eq!((copy.secure_boot, copy.efi.clone().unwrap().0), (SecureBoot::Capable, code));
     assert_eq!(fs::read(copy.efi.clone().unwrap().1).unwrap(), fs::read(&vars).unwrap());
     assert!(!owner.disk_dir(clone).unwrap().join("vars.fd.before-secure-boot").exists());
     drop(copy);
-    assert!(owner.snapshot(id, "EFI", Create).unwrap_err().contains("BIOS"));
+    // A snapshot keeps variables made for this build, so the build cannot change under it.
+    owner.snapshot(id, "EFI", Create).unwrap();
+    assert!(owner.set_secure_boot(id, SecureBoot::Off, true).unwrap_err().contains("snapshots"));
+    owner.snapshot(id, "EFI", Delete).unwrap();
     // The sectors still export. The variables file is not part of a disk export.
-    owner.export_disk(id, &tmp.path().join("out.vdi")).unwrap();
+    owner.export_disk(id, &tmp.path().join("out.vdi"), Default::default()).unwrap();
 
     // Encryption covers the disk image only, so the change works on an encrypted disk too. Changing back
     // before a start brings the earlier file back.
@@ -715,6 +795,31 @@ fn resize_never_shrinks_and_a_failed_grow_leaves_the_inventory_alone() {
     assert!(manager.resize_disk(blank, 40).unwrap_err().contains("No disk"));
 }
 
+/// A sparse disk that fills up must not run the library's volume out of space, so a capacity above the
+/// free space is refused before anything is written. A definition allocates nothing and is still saved.
+#[test]
+fn a_disk_larger_than_the_free_space_is_refused_and_named_while_its_definition_is_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("library.json");
+    let entry = r#"{"version":2,"library":{"machines":[{"id":"65bc9389-4bac-427e-a76d-d568e72a105e","config":{"name":"Lab","guest":"Linux","cpus":1,"memory_mib":2048,"disk_gib":30,"network":"disconnected","architecture":"x86_64","firmware":"bios"},"disk":{"id":"e891432b-7319-4e9e-855c-3e1807b18d74","gib":30,"architecture":"x86_64","firmware":"bios"}}]}}"#;
+    fs::write(&path, entry).unwrap();
+    let mut manager = Manager::open(Some(path.clone())).unwrap();
+    // Hosts that cannot report free space keep the old behaviour, and nothing here can show it.
+    let Some(free) = manager.free_bytes() else { return };
+    let Some(over) = u32::try_from((free >> 30) + 31).ok().filter(|gib| *gib <= 1_048_576) else { return };
+    assert_eq!(manager.disk_space_shortfall(1), None);
+    let grown = manager.resize_disk(manager.machines()[0].id, over).unwrap_err();
+    assert!(grown.contains("GiB free") && grown.contains(&over.to_string()), "{grown}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), entry);
+
+    let planned = manager.create(Definition { name: "Planned".into(), disk_gib: over, ..Default::default() }).unwrap();
+    assert!(manager.disk_space_shortfall(over).is_some());
+    let refused = manager.allocate_disk(planned).unwrap_err();
+    assert!(refused.contains("GiB free"), "{refused}");
+    assert!(manager.get(planned).unwrap().disk.is_none());
+    assert!(!path.with_file_name("library.json.machines").join(planned.to_string()).exists());
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires qemu-img and qemu-io"]
@@ -806,7 +911,7 @@ fn windows_installs_unattended_and_the_new_account_signs_in() {
         accept_license: var("BOXCRAFT_WINDOWS_ACCEPT_LICENSE").as_deref() == Some("yes"),
         unverified_media: true,
     };
-    drop(owner.install_windows(id, &iso, &answers).unwrap());
+    drop(owner.install_windows(id, &iso, &answers, None).unwrap());
     let started = std::time::Instant::now();
     while owner.is_running(id) && started.elapsed().as_secs() < 2 * 60 * 60 {
         std::thread::sleep(std::time::Duration::from_secs(10));
@@ -858,4 +963,113 @@ fn guided_windows_setup_names_the_checks_it_skips_or_refuses_the_machine() {
         assert_eq!(plain, Ok(Target::Bios));
     }
     assert!(target("small", &|config| config.disk_gib = 32).unwrap_err().contains("64 GiB"));
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires qemu-img and the Arm64 UEFI firmware that ships with QEMU"]
+fn an_arm64_uefi_machine_with_a_tpm_round_trips_without_its_tpm_and_variables_and_keeps_its_guest_label() {
+    use boxcraft_engine::{ApplianceExport, ExportOptions, Network};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut source = Manager::open(Some(tmp.path().join("source.json"))).unwrap();
+    let config = Definition {
+        name: "Windows".into(),
+        guest: "Windows 11".into(),
+        architecture: Architecture::Aarch64,
+        firmware: Firmware::Uefi,
+        cpus: 2,
+        memory_mib: 4096,
+        disk_gib: 1,
+        network: Network::Nat,
+        tpm: true,
+        ..Default::default()
+    };
+    let id = source.create(config.clone()).unwrap();
+    source.allocate_disk(id).unwrap();
+    // Mark the variables file, so a copy of it in the import would be noticed.
+    let variables = source.lease(id).unwrap().efi.unwrap().1;
+    let mut marked = fs::read(&variables).unwrap();
+    *marked.last_mut().unwrap() ^= 1;
+    fs::write(&variables, &marked).unwrap();
+
+    // Nothing is written until the TPM is knowingly left behind, and the source keeps it.
+    let (ova, vmdk) = (tmp.path().join("out.ova"), tmp.path().join("out.vmdk"));
+    assert!(source.export_appliance(id, &ova, ApplianceExport::Ova, ExportOptions::default()).is_err());
+    assert!(source.export_disk(id, &vmdk, ExportOptions::default()).is_err());
+    assert!(!ova.exists() && !vmdk.exists());
+    let agreed = ExportOptions { without_tpm: true };
+    let exported = source.export_appliance(id, &ova, ApplianceExport::Ova, agreed).unwrap();
+    assert!(exported.not_carried.iter().any(|line| line.contains("TPM")), "{:?}", exported.not_carried);
+    source.export_disk(id, &vmdk, agreed).unwrap();
+    assert_eq!(source.get(id).unwrap().config, config);
+    assert_eq!(fs::read(&variables).unwrap(), marked);
+
+    // The appliance answers every question itself. The copy has no TPM, new variables and no network.
+    assert!(boxcraft_engine::inspect(&ova).unwrap().machine.unwrap().tpm_left_out);
+    let mut target = Manager::open(Some(tmp.path().join("target.json"))).unwrap();
+    let copy = target.import_appliance(&ova, None, None, None, None).unwrap();
+    let expected = Definition { tpm: false, network: Network::Disconnected, ..config.clone() };
+    assert_eq!(target.get(copy).unwrap().config, expected);
+    let fresh = target.lease(copy).unwrap().efi.unwrap().1;
+    assert_eq!(fs::read(&fresh).unwrap().len(), marked.len());
+    assert_ne!(fs::read(&fresh).unwrap(), marked);
+    // Again, it would take a name the library has. Refused before any copy, naming the clash and a free name.
+    let again = target.import_appliance(&ova, None, None, None, None).unwrap_err();
+    let free = target.free_name(&config.name);
+    assert!(free != config.name && again.contains(&config.name) && again.contains(&free), "{again}");
+    assert_eq!(target.machines().len(), 1);
+
+    // A disk file says nothing, so the label that picks the Arm board's devices is given with it.
+    assert!(target.import_standalone_disk(&vmdk, None, Architecture::Aarch64, Firmware::Bios, None).is_err());
+    assert_eq!(target.machines().len(), 1);
+    let label = Some("Windows 11".to_owned());
+    let disk = target.import_standalone_disk(&vmdk, None, Architecture::Aarch64, Firmware::Uefi, label).unwrap();
+    let machine = target.get(disk).unwrap();
+    assert_eq!((machine.config.guest.as_str(), machine.config.tpm), ("Windows 11", false));
+    assert_eq!(machine.config.network, Network::Disconnected);
+}
+
+/// The driver disc goes to the machine whose adapter Windows has no driver for, and only the pinned
+/// disc is ever attached: another file is refused before a disk exists.
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn guided_windows_setup_takes_only_the_pinned_disc_or_a_matching_bundle_and_only_for_a_virtio_adapter() {
+    use boxcraft_engine::guided::{Account, windows::Answers};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = Manager::open(Some(tmp.path().join("library.json"))).unwrap();
+    let mac = cfg!(target_os = "macos");
+    let id = owner
+        .create(Definition {
+            name: "Windows".into(),
+            guest: "Windows 11".into(),
+            architecture: if mac { Architecture::Aarch64 } else { Architecture::X86_64 },
+            firmware: if mac { Firmware::Uefi } else { Firmware::Bios },
+            cpus: 2,
+            memory_mib: 4096,
+            disk_gib: 64,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(owner.windows_wants_drivers(id), mac);
+    let answers = Answers {
+        account: Account { user: "tester", hostname: "lab", password: "Synthetic test 1!" },
+        edition: None,
+        product_key: None,
+        accept_license: false,
+        unverified_media: true,
+    };
+    let other = tmp.path().join(boxcraft_engine::catalog::virtio_win().filename);
+    std::fs::write(&other, b"not the disc").unwrap();
+    let pinned = boxcraft_engine::DriverDisc::Pinned(other.clone());
+    let refused = owner.install_windows(id, &other, &answers, Some(&pinned)).err().unwrap();
+    assert!(refused.contains(if mac { "not the pinned VirtIO driver disc" } else { "Arm64 machine" }), "{refused}");
+    assert!(owner.get(id).unwrap().disk.is_none());
+    assert_eq!(std::fs::read(&other).unwrap(), b"not the disc");
+    // A bundle whose files do not match the manifest built into BoxCraft is refused before a disk exists.
+    let bundle = tmp.path().join("virtio-win");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let damaged = boxcraft_engine::DriverDisc::Bundled(bundle);
+    let refused = owner.install_windows(id, &other, &answers, Some(&damaged)).err().unwrap();
+    assert!(refused.contains(if mac { "is missing" } else { "Arm64 machine" }), "{refused}");
+    assert!(owner.get(id).unwrap().disk.is_none());
 }

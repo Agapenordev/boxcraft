@@ -2,57 +2,113 @@
 mod existing;
 mod export;
 mod guest_tools;
-pub use existing::{Existing, ExistingKind, import_check, inspect_existing};
-pub use export::{ApplianceExport, DiskExport};
-pub use guest_tools::{GuestTools, PACKAGES as GUEST_PACKAGES, SCOPE as GUEST_TOOLS_SCOPE, guest_tools};
+pub mod install;
+pub use existing::{Existing, ExistingKind, import_check, import_notes, inspect_existing};
+pub use export::{ApplianceExport, ExportOptions, Exported, TPM_LOSS, export_notes, uefi_variables_note};
+pub use guest_tools::{
+    GuestTools, NetworkDriver, PACKAGES as GUEST_PACKAGES, SCOPE as GUEST_TOOLS_SCOPE, guest_tools, network_driver,
+};
 mod autosnap;
 pub mod credits;
 mod describe;
-pub use describe::{Place, Setting, describe};
+pub use describe::{Here, Place, Runner, Setting, describe, describe_for};
+mod macos;
+pub use macos::{
+    MACOS, MACOS_DISK_GIB, MACOS_HOST, MACOS_LICENSE, MACOS_MIN_DISK_GIB, MACOS_SETUP_NOTE, MacAccount, RestoreImage,
+    download_macos, is_macos, macos_download_size, macos_image, macos_refusal, suggest_macos, validate_mac_account,
+};
+mod media_library;
+pub use media_library::{
+    CatalogMatch, MediaInventory, MediaItem, MediaKind, MediaPlace, MediaRemoved, MediaTotals, MediaUse, TrashOutcome,
+    TrashedFrom,
+};
 mod network;
 mod organize;
 pub(crate) use organize::now;
 mod persistent;
+mod preferences;
+pub use preferences::{
+    Closing, Confirmations, ConsoleInput, LibraryChoice, NewMachines, OnClose, PREFERENCES_DIR_ENV, PreferenceStore,
+    Preferences, Updates as UpdatePreferences, default_library, library_choice,
+};
 mod raw;
-pub use raw::Refusal;
+pub use raw::{Refusal, rule_setting};
 mod remote_display;
 pub use boxcraft_model::RemoteDisplay;
 mod setup;
 mod shares;
+pub use shares::shares_host;
+mod snaptree;
+pub use snaptree::{CurrentState, SnapshotNode, SnapshotRow, SnapshotTree, snapshot_listing};
+mod startable;
 mod storage;
 mod support;
+mod wait;
+pub use wait::{DisplayWait, DisplayWaited, MAX_DISPLAY_QUIET, MAX_DISPLAY_WAIT, default_display_threshold};
 pub mod third_party;
 pub use boxcraft_io::storage::{
     DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
 };
+pub use boxcraft_model::tools::bundled_drivers;
 pub use boxcraft_model::{DataDisk, Disk, Forward, Share, Transport};
 pub use persistent::AUTOSTART_DELAY;
-pub use setup::{SetupPlan, plan_install};
+
+/// Where guided Windows setup takes the VirtIO drivers from, as [`Manager::driver_disc`] found them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriverDisc {
+    /// The Windows 10 and 11 drivers this package carries, in this folder. A disc of them is made
+    /// for each installation after every file is checked.
+    Bundled(std::path::PathBuf),
+    /// The whole pinned driver disc, downloaded into the library's Media folder.
+    Pinned(std::path::PathBuf),
+}
+
+impl DriverDisc {
+    /// What the CLI and MCP report: the folder or the disc, and which it is.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Bundled(dir) => format!("bundled with BoxCraft: {}", dir.display()),
+            Self::Pinned(disc) => disc.display().to_string(),
+        }
+    }
+}
+pub use setup::{SetupPlan, plan_install, plan_install_with};
 use std::path::{Path, PathBuf};
-pub use storage::{DiskRemoval, keep_native_disks};
+pub use storage::{
+    DiskRemoval, EngineChoice, EngineOffer, KeptDisk, RestoredDisk, disk_engines, keep_hyperv_disks, name_taken,
+};
 pub use support::SupportBundle;
 use thiserror::Error;
 
 pub use boxcraft_host::{
     Activity, Console, Control, Device, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host, LiveSession,
-    NO_GUEST_AGENT, Notice, Passthrough, Status, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation,
-    compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility,
-    nested_virtualization, open_hypervisor_setup, secure_boot_available, tpm_available, tpm_for, typed_keys,
+    NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Readiness3d, RenderNode, SetupStep, Status,
+    boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, compatibility, devices, emulates, find_qemu,
+    gpu_readiness, hypervisor_qemu, live_compatibility, nested_virtualization, open_hypervisor_setup, readiness_3d,
+    renderer, secure_boot_available, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
+pub use boxcraft_host::{Memory as HostMemory, memory as host_memory};
 pub use boxcraft_host::{PointerButton, PointerStep};
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;
 pub use boxcraft_io::osinfo;
-pub use boxcraft_io::{Appliance, inspect};
+pub use boxcraft_io::{Appliance, Declared, inspect};
 use boxcraft_model::Library;
 pub use boxcraft_model::{
     Architecture, Clipboard, Clock, CpuModel, Definition, DiskController, DisplayAdapter, Firmware, Machine, MachineId,
-    Network, NetworkCard, Processor, SecureBoot, Serial, Sort, agent_by_default, balloon_floor_mib, utc_label,
+    Network, NetworkCard, Processor, SecureBoot, Serial, Sort, agent_by_default, balloon_floor_mib, time_label,
+    utc_label,
 };
+
+/// A Unix time in this computer's time zone with its offset, for the desktop. Stored times, names
+/// and CLI output stay in UTC so they read the same on every host.
+pub fn local_label(secs: u64) -> String {
+    time_label(secs, &chrono::Local)
+}
 pub use storage::SECURE_BOOT_CHANGE;
 
-const SECURE_BOOT_OWN_STEP: &str = "Changing Secure Boot on a machine with a disk replaces its UEFI variables file. Use the Secure Boot setting in Settings → Hardware, or edit --secure-boot with --replace-variables.";
+const SECURE_BOOT_OWN_STEP: &str = "Changing Secure Boot on a machine with a disk replaces its UEFI variables file. Use the Secure Boot setting in Settings → Security, or edit --secure-boot with --replace-variables.";
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -62,6 +118,20 @@ pub enum Error {
     Missing(MachineId),
     #[error("{0}")]
     ManagedDisk(String),
+    /// A setting this computer cannot give a guest, which the definition's own limits allow.
+    #[error("{0}")]
+    Host(String),
+}
+
+impl Error {
+    /// The member of the machine the refusal is about, such as `config.name` for a name another machine has. None
+    /// when it is about no one setting.
+    pub fn setting(&self) -> Option<&'static str> {
+        match self {
+            Self::Storage(boxcraft_io::Error::Invalid(invalid)) => rule_setting(invalid),
+            _ => None,
+        }
+    }
 }
 
 pub struct Manager {
@@ -89,11 +159,27 @@ impl Manager {
         &self.library.machines
     }
 
+    /// `wanted` when no machine has that name, else a free name made from it, such as "Lab 2".
+    pub fn free_name(&self, wanted: &str) -> String {
+        self.library.free_name(wanted)
+    }
+
+    /// Whether a machine already has this name, as the library compares names.
+    pub fn has_name(&self, name: &str) -> bool {
+        self.library.has_name(name)
+    }
+
     pub fn get(&self, id: MachineId) -> Result<&Machine, Error> {
         self.machines().iter().find(|m| m.id == id).ok_or(Error::Missing(id))
     }
 
     pub fn create(&mut self, config: Definition) -> Result<MachineId, Error> {
+        boxcraft_host::cpus_fit(&config).map_err(Error::Host)?;
+        boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
+        firmware_change(None, &config).map_err(boxcraft_io::Error::from)?;
+        if let Some((_, why)) = self.unstartable(None, None, &config) {
+            return Err(Error::Host(why));
+        }
         let id = MachineId::new_v4();
         let mut next = self.library.clone();
         next.machines.push(Machine {
@@ -122,8 +208,20 @@ impl Manager {
             ..c.clone()
         };
         let current = self.get(id)?;
+        firmware_change(Some(&current.config), &config).map_err(boxcraft_io::Error::from)?;
         if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
             return Err(Error::ManagedDisk(SECURE_BOOT_OWN_STEP.into()));
+        }
+        if let Some((_, why)) = self.unstartable(Some(id), Some(&current.config), &config) {
+            return Err(Error::Host(why));
+        }
+        // A machine saved on a bigger computer keeps its count through other edits and is refused at start.
+        if current.config.cpus != config.cpus {
+            boxcraft_host::cpus_fit(&config).map_err(Error::Host)?;
+        }
+        // A machine saved on a bigger computer keeps its memory through other edits and is refused at start.
+        if current.config.memory_mib != config.memory_mib {
+            boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         }
         let _lease = if labels(&current.config) == labels(&config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
@@ -131,13 +229,19 @@ impl Manager {
         self.commit(next)
     }
 
-    pub fn remove(&mut self, id: MachineId) -> Result<(), Error> {
+    /// Forget a definition. Its files are never touched: the result is the machine folder that
+    /// stays beside the library, with its size, for the client to tell the user. None when the
+    /// machine had no folder.
+    pub fn remove(&mut self, id: MachineId) -> Result<Option<KeptDisk>, Error> {
         let _lease = self.edit_guard(id)?;
         // An interrupted CLI can leave the files of a stopped live session behind.
         self.end_live(id);
+        // Before the definition goes, so the folder that stays says what it was and can become it again.
+        self.keep_definition(id);
         let mut next = self.library.clone();
         next.machines.retain(|m| m.id != id);
-        self.commit(next)
+        self.commit(next)?;
+        Ok(self.kept(id))
     }
 
     fn commit(&mut self, mut next: Library) -> Result<(), Error> {
@@ -159,6 +263,15 @@ impl Manager {
         }
         Err(boxcraft_io::Error::Conflict.into())
     }
+}
+
+/// Refuse a new or edited definition whose architecture has no such firmware here. A machine saved that way
+/// before this rule keeps its other settings editable until its architecture or firmware is changed.
+fn firmware_change(saved: Option<&Definition>, next: &Definition) -> Result<(), boxcraft_model::Invalid> {
+    if saved.is_some_and(|saved| (saved.architecture, saved.firmware) == (next.architecture, next.firmware)) {
+        return Ok(());
+    }
+    next.check_firmware()
 }
 
 /// The change from `previous` to `next` applied to `fresh`, the library another writer saved meanwhile.

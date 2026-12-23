@@ -1,6 +1,18 @@
 //! Host folders a disk guest may mount. Nothing is mounted for the guest.
 use super::{Error, MachineId, Manager, Share};
 
+/// Whether this host serves shared folders: QEMU on Linux x86-64 and Apple's framework do, Hyper-V has
+/// no backend for them. A client refuses to save new folders elsewhere with this reason.
+pub fn shares_host() -> Result<(), &'static str> {
+    if cfg!(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))) {
+        Ok(())
+    } else {
+        Err(
+            "Shared folders require a Linux x86-64 or Apple silicon host. Folders saved elsewhere are kept and stay inactive here.",
+        )
+    }
+}
+
 impl Manager {
     /// Replace the whole list while the machine is idle. Links are resolved now, so the saved
     /// path names the folder the user reviewed and launch can refuse one that changed.
@@ -10,6 +22,21 @@ impl Manager {
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
         machine.shares = shares.into_iter().map(resolve).collect::<Result<_, _>>()?;
         self.commit(next)
+    }
+
+    /// Whether this machine's guest mounts its shares over virtiofs, which Apple's framework serves,
+    /// and not over 9p, which QEMU serves. The engine that runs the disk decides. Without a disk,
+    /// the disk the machine would get here by default does.
+    pub fn shares_over_virtiofs(&self, id: MachineId) -> bool {
+        match self.disk_engine(id) {
+            Some(engine) => engine == crate::DiskEngine::Apple,
+            None => {
+                cfg!(target_os = "macos")
+                    && !self.get(id).is_ok_and(|m| {
+                        matches!(crate::storage::new_disk(&m.config, crate::EngineChoice::Automatic), Ok((_, true)))
+                    })
+            }
+        }
     }
 }
 

@@ -23,8 +23,64 @@ impl Manager {
     }
 
     /// The disk belongs to the host's own engine, Apple's framework or Hyper-V, and not to QEMU.
+    // Hosts without a QEMU or native engine (Linux aarch64, FreeBSD) never ask.
+    #[cfg(any(qemu_host, target_os = "windows"))]
     pub(crate) fn native_disk(&self, id: MachineId) -> bool {
         self.disk_engine(id).is_some_and(|engine| engine != crate::DiskEngine::Qemu)
+    }
+
+    /// Whether a start from this machine's disk gives the guest its serial port here, and if not, why. Only QEMU
+    /// has one, for the disks it runs on Linux x86-64 and on an Apple silicon Mac.
+    pub fn serial_port(&self, id: MachineId) -> Result<(), String> {
+        self.qemu_disk_feature(id, "A serial port is")
+    }
+
+    /// Whether this machine can have data disks here, and if not, why. Only QEMU attaches them, for the disks it
+    /// runs on Linux x86-64 and on an Apple silicon Mac.
+    pub fn data_disks(&self, id: MachineId) -> Result<(), String> {
+        self.qemu_disk_feature(id, "Data disks are")
+    }
+
+    /// Whether this machine has a floppy drive here, and if not, why. QEMU gives one to the PC board of an x86
+    /// machine whose disk it runs on Linux x86-64 or on an Apple silicon Mac. The Arm board has no floppy controller.
+    pub fn floppy_drive(&self, id: MachineId) -> Result<(), String> {
+        self.qemu_disk_feature(id, "A floppy drive is")?;
+        let arm =
+            self.get(id).map_err(|e| e.to_string())?.config.architecture.resolved() == crate::Architecture::Aarch64;
+        if arm {
+            return Err("A floppy drive needs an x86 or x86-64 machine. The Arm board has no floppy controller.".into());
+        }
+        Ok(())
+    }
+
+    /// Whether this computer keeps a disc in this machine's optical drive between starts, and if not, why. Only a
+    /// start from a disk QEMU runs inserts it.
+    pub fn kept_disc(&self, id: MachineId) -> Result<(), String> {
+        self.qemu_disk_feature(id, "Keeping a disc in the optical drive is")
+    }
+
+    /// A feature QEMU gives the disk guests it runs on Linux x86-64 and on an Apple silicon Mac, and the host's own
+    /// engines do not. `subject` starts the reason, as "Data disks are".
+    pub(crate) fn qemu_disk_feature(&self, id: MachineId, subject: &str) -> Result<(), String> {
+        const HOST: bool = cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ));
+        if HOST && self.runs_on_qemu(id) {
+            return Ok(());
+        }
+        Err(match self.disk_engine(id) {
+            Some(crate::DiskEngine::Apple) => format!(
+                "{subject} offered only for a disk QEMU runs, such as one made with boxcraft-cli. Apple's Virtualization framework runs this machine's disk."
+            ),
+            Some(crate::DiskEngine::HyperV) => {
+                format!("{subject} offered only for a disk QEMU runs. Hyper-V runs this machine's disk.")
+            }
+            _ if HOST => format!(
+                "{subject} offered only for a disk QEMU runs. This machine has no disk yet, and a disk made here belongs to Apple's Virtualization framework. Create its disk with boxcraft-cli instead."
+            ),
+            _ => format!("{subject} offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac."),
+        })
     }
 }
 
@@ -174,6 +230,7 @@ mod qemu {
             if machine.disk.is_none() {
                 return Err("No disk attached".into());
             }
+            self.serial_port(id)?;
             let text = managed::serial::read(&self.disk_dir(id)?)?;
             if text.is_empty() && machine.config.serial != crate::Serial::Log {
                 return Err(
@@ -188,6 +245,7 @@ mod qemu {
             if machine.disk.is_none() || machine.config.serial != crate::Serial::Socket {
                 return Err("Set this machine's serial port to Socket and start it from disk.".into());
             }
+            self.serial_port(id)?;
             Ok(managed::serial::socket(&self.disk_dir(id)?))
         }
         /// The machine folder of a disk guest and its session, which may have ended.
@@ -427,12 +485,7 @@ mod qemu {
         #[cfg(target_os = "linux")]
         pub(crate) fn live_snapshots(&self, id: MachineId) -> Result<Vec<(String, bool)>, String> {
             let run = self.instance(id)?;
-            // Only the system disk is captured. EFI variables and an unfinished install are not.
-            if self.get(id).map_err(|e| e.to_string())?.disk.as_ref().is_none_or(|d| d.firmware != Firmware::Bios) {
-                return Err(
-                    "Snapshots currently require BIOS. EFI variables cannot be rolled back independently.".into()
-                );
-            }
+            // Only the system disk is captured, so an unfinished install is not.
             if run.guided {
                 return Err("Snapshots are unavailable during guided setup. Wait for it to finish.".into());
             }
@@ -447,6 +500,11 @@ mod qemu {
         ) -> Result<(), String> {
             use crate::SnapshotAction::{Create, Delete, Restore};
             storage::validate_name(name).map_err(|e| e.to_string())?;
+            // QEMU saves the system disk with memory, not the UEFI variables file a powered-off
+            // snapshot keeps beside it.
+            if self.get(id).map_err(|e| e.to_string())?.disk.as_ref().is_none_or(|d| d.firmware != Firmware::Bios) {
+                return Err("Power off this UEFI guest to take, restore or delete a snapshot. A running UEFI guest's snapshots cannot keep its UEFI variables yet.".into());
+            }
             let existing = self.live_snapshots(id)?;
             let command = match (action, existing.iter().find(|(n, _)| n == name)) {
                 (Create, Some(_)) => return Err("A snapshot with this name already exists".into()),
@@ -462,7 +520,9 @@ mod qemu {
                 (Delete, _) => "snapshot-delete",
             };
             let run = self.instance(id)?;
-            let result = run.snapshot_job(command, name);
+            let names = existing.into_iter().map(|(name, _)| name).collect();
+            let result =
+                crate::snaptree::recorded(&self.disk_dir(id)?, names, name, action, || run.snapshot_job(command, name));
             if let (Restore, Err(error)) = (action, &result) {
                 // A failed load can leave old memory on a rolled-back disk. Never let that guest write.
                 let stopped = if run.quit().is_ok() { "was powered off" } else { "must be powered off" };
@@ -531,7 +591,7 @@ mod qemu {
             if self.native_disk(id) {
                 return Err("On Windows a Hyper-V disk guest runs only while its console is open. Start it from the desktop, or with boxcraft-cli start, which waits for it.".into());
             }
-            self.launch(id, iso, devices, None, None)
+            self.launch_manual(id, iso, devices, None)
         }
         /// Start an encrypted disk. The passphrase reaches QEMU on its standard input only, and
         /// a wrong one starts nothing.
@@ -542,7 +602,39 @@ mod qemu {
             devices: &Passthrough,
             passphrase: &str,
         ) -> Result<LiveSession, String> {
-            self.launch(id, iso, devices, None, Some(passphrase))
+            self.launch_manual(id, iso, devices, Some(passphrase))
+        }
+        /// Whether a manual start from this installer has to answer the disc's key prompt: Microsoft's
+        /// UEFI disc loader waits about five seconds for a key and then gives up. The firmware's
+        /// serial output says when, so a machine whose serial port is a socket, which one client
+        /// reads, is left alone, as is every other disc.
+        fn disc_prompt(&self, id: MachineId, iso: &Path) -> bool {
+            cfg!(unix)
+                && self.get(id).is_ok_and(|machine| {
+                    let cfg = &machine.config;
+                    cfg.serial != crate::Serial::Socket
+                        && crate::compatibility(cfg).is_ok_and(|firmware| firmware == Firmware::Uefi)
+                })
+                && guided::windows::waits_for_key(iso)
+        }
+        /// A start without guided setup. With an installer disc that waits for a key, the key is
+        /// pressed once the firmware starts the disc, as guided Windows setup does.
+        fn launch_manual(
+            &self,
+            id: MachineId,
+            iso: Option<&Path>,
+            devices: &Passthrough,
+            passphrase: Option<&str>,
+        ) -> Result<LiveSession, String> {
+            let disc_prompt = !self.is_suspended(id) && iso.is_some_and(|iso| self.disc_prompt(id, iso));
+            let session = self.launch(id, iso, devices, None, passphrase, disc_prompt)?;
+            if disc_prompt && let Err(error) = self.instance(id)?.press_key_for_manual_disc() {
+                // The guest runs and its disk is untouched, so it is left for the user to answer.
+                return Err(format!(
+                    "Guest launched. Reconnect to the console. {error} Restart the guest and press a key while the prompt shows."
+                ));
+            }
+            Ok(session)
         }
         fn launch(
             &self,
@@ -551,6 +643,7 @@ mod qemu {
             devices: &Passthrough,
             setup: Option<Setup<'_>>,
             passphrase: Option<&str>,
+            disc_prompt: bool,
         ) -> Result<LiveSession, String> {
             if self.is_running(id) {
                 return Err("This machine is running. Reconnect to it instead.".into());
@@ -609,6 +702,7 @@ mod qemu {
                 devices,
                 optical: optical.or(saved.as_deref()),
                 installer,
+                disc_prompt,
                 floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
                 setup,
             });
@@ -639,7 +733,7 @@ mod qemu {
             online: bool,
             progress: &mut dyn FnMut(&str) -> bool,
         ) -> Result<LiveSession, String> {
-            if !cfg!(target_os = "linux") {
+            if !cfg!(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))) {
                 return Err(LINUX_ONLY.into());
             }
             let machine = self.get(id).map_err(|e| e.to_string())?;
@@ -647,13 +741,24 @@ mod qemu {
                 return Err("Guided installation requires a new disk. Existing disks cannot be selected.".into());
             }
             let recipe = guided::recipe_for(iso).ok_or_else(guided::media_error)?;
+            // An x86-64 image on a Mac, or an Arm64 one on a PC, is refused with the image to use.
+            if let Some(refusal) = recipe.host_refusal() {
+                return Err(refusal);
+            }
             // `online` is the user's consent, never a request. An offline recipe stays offline.
             if let Some(notice) = recipe.online_notice().filter(|_| !online) {
                 return Err(format!("{notice} Confirm the network install to continue, or choose manual install."));
             }
             let cfg = &machine.config;
-            if cfg.architecture.resolved() != Architecture::X86_64
-                || crate::compatibility(cfg)? != Firmware::Bios
+            // The Arm board starts with UEFI. A machine labelled Windows gets the devices Windows has
+            // drivers for, which are not the ones the answer file names.
+            let (firmware, windows_board) = match recipe.arch {
+                Architecture::Aarch64 => (Firmware::Uefi, cfg.guest.starts_with("Windows")),
+                _ => (Firmware::Bios, false),
+            };
+            if cfg.architecture.resolved() != recipe.arch
+                || crate::compatibility(cfg)? != firmware
+                || windows_board
                 || cfg.cpus < recipe.cpus
                 || cfg.memory_mib < recipe.memory_mib
                 || cfg.disk_gib < recipe.disk_gib
@@ -661,11 +766,14 @@ mod qemu {
                 return Err(recipe.requirements());
             }
             managed::preflight(cfg, true)?;
+            // Only QEMU starts setup this way. Ask before anything is staged, so a refusal leaves nothing behind.
+            crate::storage::new_disk(cfg, crate::EngineChoice::Qemu)
+                .map_err(|why| format!("Guided setup needs a QEMU disk. {why}"))?;
             let prepared = guided::prepare(recipe, iso, account, progress)?;
             if !progress("Creating a new private disk…") {
                 return Err("Cancelled before disk allocation".into());
             }
-            self.allocate_disk(id)?;
+            self.allocate_disk_on(id, crate::EngineChoice::Qemu)?;
             if !progress(&format!("Starting {} setup…", recipe.os)) {
                 return Err("Setup cancelled. The new empty disk was kept.".into());
             }
@@ -675,10 +783,11 @@ mod qemu {
                 restarts: false,
                 append: prepared.append,
                 seed: prepared.seed.as_deref(),
+                drivers: None,
                 online: recipe.online.is_some(),
                 tpm: false,
             };
-            self.launch(id, Some(&prepared.iso), &Passthrough::default(), Some(setup), None)
+            self.launch(id, Some(&prepared.iso), &Passthrough::default(), Some(setup), None, false)
         }
         /// The machine guided Windows setup would run on, which says which of Setup's checks the
         /// answer file skips, or why this machine cannot take it. Nothing is created or started.
@@ -705,7 +814,32 @@ mod qemu {
             }
             Ok(if uefi { Target::Uefi } else { Target::Bios })
         }
-        /// Boots the installer disc with an answer disc and lets Setup restart the guest. On BIOS the
+        /// Whether guided Windows setup on this machine should add the VirtIO network driver: its
+        /// adapter is VirtIO, which Windows brings no driver for. That is every Arm64 machine, whatever
+        /// its network setting is today. A PC's adapters are ones Windows knows.
+        pub fn windows_wants_drivers(&self, id: MachineId) -> bool {
+            matches!(self.windows_target(id), Ok(guided::windows::Target::Arm { .. }))
+        }
+        /// Where guided Windows setup takes the VirtIO drivers from: the ones this package carries,
+        /// or else the pinned driver disc in the library's Media folder, downloaded there first when
+        /// it is missing. The disc's size and SHA-256 are checked either way, and a file that does not
+        /// match is left alone and reported. Call this only when the user asked for the drivers or was told.
+        pub fn driver_disc(
+            &self,
+            progress: &mut dyn FnMut(&'static str, u64, u64) -> bool,
+        ) -> Result<crate::DriverDisc, String> {
+            if let Some(dir) = boxcraft_model::tools::bundled_drivers() {
+                return Ok(crate::DriverDisc::Bundled(dir));
+            }
+            let media = self.path().with_file_name("Media");
+            crate::catalog::download(crate::catalog::VIRTIO_WIN, &media, progress)
+                .map(crate::DriverDisc::Pinned)
+                .map_err(|e| format!("The VirtIO driver disc could not be prepared in {}: {e}", media.display()))
+        }
+        /// Boots the installer disc with an answer disc and lets Setup restart the guest. With
+        /// `drivers`, the pinned VirtIO driver disc at that path is attached too and the answer file
+        /// adds its drivers; the file is checked against the pin again here. Its graphics driver is
+        /// then in Windows, so an Automatic display becomes VirtIO graphics for every start from disk. On BIOS the
         /// answer file skips Setup's TPM and Secure Boot checks. On x86-64 UEFI the machine must have
         /// Secure Boot firmware and a TPM, both stay attached, and Setup checks them itself. An Arm64
         /// machine on a Mac has no Secure Boot firmware, so that check is skipped, and its TPM, when
@@ -715,6 +849,7 @@ mod qemu {
             id: MachineId,
             iso: &Path,
             answers: &guided::windows::Answers,
+            drivers: Option<&crate::DriverDisc>,
         ) -> Result<LiveSession, String> {
             use guided::windows::Target;
             let target = self.windows_target(id)?;
@@ -722,6 +857,34 @@ mod qemu {
             if machine.disk.is_some() {
                 return Err("Guided installation requires a new disk. Existing disks cannot be selected.".into());
             }
+            // Checked before anything is created: only the pinned disc, or a disc of the bundled
+            // drivers made from files that match the manifest built into BoxCraft, is ever attached.
+            if drivers.is_some() && !matches!(target, Target::Arm { .. }) {
+                return Err("The VirtIO driver disc is for an Arm64 machine, whose network adapter is VirtIO. This machine's adapter needs no added driver.".into());
+            }
+            // The disc made from the bundle lives until QEMU has opened it, which keeps it open for
+            // the whole installation through every restart.
+            let mut _bundle_disc = None;
+            let drivers = match drivers {
+                None => None,
+                Some(crate::DriverDisc::Pinned(disc)) => {
+                    match crate::catalog::verify_pinned(crate::catalog::VIRTIO_WIN, disc, &mut |_, _, _| true) {
+                        Ok(true) => {}
+                        Ok(false) => return Err(format!("The VirtIO driver disc {} is missing.", disc.display())),
+                        Err(e) => {
+                            return Err(format!("{} is not the pinned VirtIO driver disc: {e}", disc.display()));
+                        }
+                    }
+                    Some(disc.clone())
+                }
+                Some(crate::DriverDisc::Bundled(dir)) => {
+                    let disc = boxcraft_io::drivers::disc(dir)?;
+                    let path = disc.path.clone();
+                    _bundle_disc = Some(disc);
+                    Some(path)
+                }
+            };
+            let drivers = drivers.as_deref();
             let cfg = &machine.config;
             managed::preflight(cfg, true)?;
             let tpm = match target {
@@ -732,22 +895,29 @@ mod qemu {
             if tpm {
                 boxcraft_host::tpm_for(cfg)?;
             }
-            // The desktop on a Mac still creates Apple's own disks, which QEMU does not start.
-            if !crate::storage::new_disk(cfg)?.1 {
-                return Err("Guided Windows setup needs a QEMU disk, which this program does not create here yet. Use boxcraft-cli install.".into());
+            // Only QEMU starts Setup this way. Ask before the answer disc is written, so a refusal leaves nothing behind.
+            crate::storage::new_disk(cfg, crate::EngineChoice::Qemu)
+                .map_err(|why| format!("Guided Windows setup needs a QEMU disk. {why}"))?;
+            let prepared = guided::windows::prepare(iso, answers, target, drivers.is_some())?;
+            self.allocate_disk_on(id, crate::EngineChoice::Qemu)?;
+            // Setup itself keeps the plain framebuffer, which Windows drives with no added driver.
+            // A display chosen by name is the user's and is kept.
+            let current = self.get(id).map_err(|e| e.to_string())?.config.clone();
+            if drivers.is_some() && current.display == boxcraft_model::DisplayAdapter::Auto {
+                let config = crate::Definition { display: boxcraft_model::DisplayAdapter::Virtio, ..current };
+                self.update(id, config).map_err(|e| e.to_string())?;
             }
-            let prepared = guided::windows::prepare(iso, answers, target)?;
-            self.allocate_disk(id)?;
             let setup = Setup {
                 kernel: None,
                 initrd: None,
                 restarts: true,
                 append: "",
                 seed: Some(&prepared.seed),
+                drivers,
                 online: false,
                 tpm,
             };
-            let session = self.launch(id, Some(iso), &Passthrough::default(), Some(setup), None)?;
+            let session = self.launch(id, Some(iso), &Passthrough::default(), Some(setup), None, false)?;
             if target != Target::Bios
                 && let Err(error) = self.instance(id)?.press_key_for_disc()
             {
@@ -788,7 +958,7 @@ mod unsupported {
             unavailable()
         }
         pub fn serial_log(&self, _: MachineId) -> Result<String, String> {
-            Err("A guest serial port requires a Linux x86-64 host.".into())
+            Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
         pub fn captures_dir(&self, _: MachineId) -> Result<std::path::PathBuf, String> {
             Err(NO_CAPTURE.into())
@@ -803,15 +973,16 @@ mod unsupported {
             Err(NO_CAPTURE.into())
         }
         pub fn serial_socket(&self, _: MachineId) -> Result<std::path::PathBuf, String> {
-            Err("A guest serial port requires a Linux x86-64 host.".into())
+            Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
         #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
         pub fn is_running(&self, _: MachineId) -> bool {
             false
         }
         #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
-        pub fn machine_state(&self, _: MachineId) -> Result<String, String> {
-            unavailable()
+        pub fn machine_state(&self, id: MachineId) -> Result<String, String> {
+            self.get(id).map_err(|e| e.to_string())?;
+            Ok("off".into())
         }
         #[cfg(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64")))]
         pub fn is_running(&self, id: MachineId) -> bool {
@@ -887,13 +1058,23 @@ mod unsupported {
         pub fn type_text(&self, _: MachineId, _: &str) -> Result<usize, String> {
             unavailable()
         }
-        pub fn click(&self, _: MachineId, _: u16, _: u16, _: crate::PointerButton, _: u8) -> Result<(), String> {
+        pub fn click(
+            &self,
+            _: MachineId,
+            x: u16,
+            y: u16,
+            button: crate::PointerButton,
+            count: u8,
+        ) -> Result<(), String> {
+            boxcraft_host::pointer::click(x, y, button, count)?;
             unavailable()
         }
-        pub fn drag(&self, _: MachineId, _: (u16, u16), _: (u16, u16)) -> Result<(), String> {
+        pub fn drag(&self, _: MachineId, from: (u16, u16), to: (u16, u16)) -> Result<(), String> {
+            boxcraft_host::pointer::drag(from, to)?;
             unavailable()
         }
-        pub fn scroll(&self, _: MachineId, _: u16, _: u16, _: i32) -> Result<(), String> {
+        pub fn scroll(&self, _: MachineId, x: u16, y: u16, notches: i32) -> Result<(), String> {
+            boxcraft_host::pointer::scroll(x, y, notches)?;
             unavailable()
         }
         pub fn network_delay(&self, _: MachineId, _: u16) -> Result<(), String> {
@@ -918,7 +1099,7 @@ mod unsupported {
             Err("Guest agent operations require a Linux x86-64 host.".into())
         }
         pub fn sync_time(&self, _: MachineId) -> Result<(), String> {
-            Err("Setting a guest's clock requires a Linux x86-64 host.".into())
+            Err("Setting a guest's clock requires a Linux x86-64 or Apple silicon host.".into())
         }
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),
@@ -985,7 +1166,17 @@ mod unsupported {
             _: MachineId,
             _: &Path,
             _: &crate::guided::windows::Answers,
+            _: Option<&crate::DriverDisc>,
         ) -> Result<LiveSession, String> {
+            unavailable()
+        }
+        pub fn windows_wants_drivers(&self, _: MachineId) -> bool {
+            false
+        }
+        pub fn driver_disc(
+            &self,
+            _: &mut dyn FnMut(&'static str, u64, u64) -> bool,
+        ) -> Result<crate::DriverDisc, String> {
             unavailable()
         }
         pub fn windows_target(&self, _: MachineId) -> Result<crate::guided::windows::Target, String> {
@@ -1026,16 +1217,43 @@ impl Manager {
         devices: &Passthrough,
         embedded: bool,
     ) -> Result<LiveSession, String> {
+        self.apple_start_as(id, iso, devices, embedded, None)
+    }
+
+    /// A start of an Apple disk. A disk with macOS on it boots macOS, the first time after its install
+    /// with unattended setup when `setup` names an account.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn apple_start_as(
+        &self,
+        id: MachineId,
+        iso: Option<&Path>,
+        devices: &Passthrough,
+        embedded: bool,
+        setup: Option<&boxcraft_host::MacAccount<'_>>,
+    ) -> Result<LiveSession, String> {
+        use boxcraft_host::AppleGuest;
         if !devices.is_empty() {
             return Err("Device passthrough is unavailable for Apple VM disks".into());
         }
         let lease = self.lease(id)?;
         let (efi, lock) = lease.apple_boot_files().map_err(|e| e.to_string())?;
+        let macos = lease.apple_macos().map_err(|e| e.to_string())?;
         let machine = self.get(id).map_err(|e| e.to_string())?;
         if machine.config.tpm {
             boxcraft_host::tpm_available()?;
         }
-        boxcraft_host::boot_apple_disk(&machine.config, &machine.shares, iso, &efi, lock, embedded)
+        let guest = match setup {
+            Some(account) if macos => AppleGuest::Setup(account),
+            None if macos => AppleGuest::Mac,
+            _ if crate::is_macos(&machine.config) => {
+                return Err(format!(
+                    "macOS is not installed on this machine yet. Install it first: boxcraft-cli install-macos {id} --download, or Install OS in the desktop."
+                ));
+            }
+            Some(_) => return Err("Unattended setup is for macOS guests only.".into()),
+            None => AppleGuest::Generic,
+        };
+        boxcraft_host::boot_apple_disk(&machine.config, &machine.shares, iso, &efi, lock, embedded, &guest)
             .inspect(|_| self.note_start(id))
     }
 }

@@ -1,6 +1,6 @@
 # Installer catalog
 
-**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. The Windows 11 Arm64 and x86-64 rows open their respective Microsoft download pages; other displayed installers download inside BoxCraft. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
+**Download ISO** is available from the manager and new machine form. Verified downloads default to the host architecture and include legacy x86 options on x86 PCs. The Windows 11 Arm64 and x86-64 rows open their respective Microsoft download pages; other displayed installers download inside BoxCraft. Switch to all architectures to prepare media for another computer. Popular installers appear first; earlier releases remain available. Search, inspect source and size, then download or use a cached file. While it runs, the page shows the bytes done, the percentage, the transfer rate smoothed over the last few seconds and, once a few seconds have been measured, the time left. A progress bar named by the image reports the same fraction to assistive technology, and the end is announced: the image is ready, or why it did not download. SHA-256 verification completes before BoxCraft opens guided setup. The user reviews settings and starts the VM separately.
 
 ![The ISO browser on a Linux PC listing popular installers for this computer with their sizes and sources. The Debian image already downloaded and verified offers Launch.](catalog.png)
 
@@ -19,8 +19,8 @@ The desktop uses the system Downloads folder, falling back to the library’s Me
 
 | Family | Architecture | Release evidence |
 | --- | --- | --- |
-| Ubuntu Desktop and Server 26.10, 26.04.1 LTS, and 24.04 LTS | x86-64, Arm64 | [26.10](https://releases.ubuntu.com/26.10/SHA256SUMS) · [26.04](https://releases.ubuntu.com/26.04/SHA256SUMS) · [Arm images](https://cdimage.ubuntu.com/releases/). [Guided setup](GUIDED-SETUP.md) has a recipe for the x86-64 Server 24.04.5, 26.04.1 and 26.10 images and the x86-64 Desktop 24.04.5.1, 26.04.1 and 26.10 images; the Arm images install manually. |
-| Debian 13.8 netinst | x86-64, Arm64 | [amd64](https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS) and [arm64](https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/SHA256SUMS) |
+| Ubuntu Desktop and Server 26.10, 26.04.1 LTS, and 24.04 LTS | x86-64, Arm64 | [26.10](https://releases.ubuntu.com/26.10/SHA256SUMS) · [26.04](https://releases.ubuntu.com/26.04/SHA256SUMS) · [Arm images](https://cdimage.ubuntu.com/releases/). [Guided setup](GUIDED-SETUP.md) has a recipe for the x86-64 Server 24.04.5, 26.04.1 and 26.10 images and the x86-64 Desktop 24.04.5.1, 26.04.1 and 26.10 images, and for the Arm64 Server and Desktop 24.04.5 and 26.04.1 images [on an Apple silicon Mac](GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac), where the Desktop 24.04.5 recipe downloads its kernel during setup; the 26.10 Arm images install manually. |
+| Debian 13.8 netinst | x86-64, Arm64 | [amd64](https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS) and [arm64](https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/SHA256SUMS). Both have a [guided recipe](GUIDED-SETUP.md#install-debian-unattended), arm64 [on an Apple silicon Mac](GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac) |
 | Alpine Standard 3.25.1, and Extended 3.25.1 for x86-64 (the one with a [guided recipe](GUIDED-SETUP.md#install-alpine-linux-unattended)) | x86, x86-64, Arm64 | [x86](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86/latest-releases.yaml), [x86-64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/latest-releases.yaml) and [Arm64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/latest-releases.yaml) |
 | FreeDOS 1.4 LiveCD | x86 BIOS | [FreeDOS release](https://www.freedos.org/download/) and [published ZIP checksums](https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/verify.txt) |
 
@@ -31,12 +31,12 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | Family | BoxCraft route |
 | --- | --- |
 | Fedora Workstation 45 and Fedora Silverblue 45 | Download for x86-64 or Arm64; [Fedora release checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/) |
-| Fedora Server 45 | Download the x86-64 DVD, which carries its packages and has a [guided recipe](GUIDED-SETUP.md#install-fedora-server-rocky-linux-or-almalinux-unattended); [checksums](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/iso/Fedora-Server-45-1.4-x86_64-CHECKSUM) |
+| Fedora Server 45 | Download the x86-64 or aarch64 DVD, which carries its packages and has a [guided recipe](GUIDED-SETUP.md#install-fedora-server-rocky-linux-or-almalinux-unattended) (aarch64 [on an Apple silicon Mac](GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac)); checksums for [x86-64](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/iso/Fedora-Server-45-1.4-x86_64-CHECKSUM) and [aarch64](https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/aarch64/iso/Fedora-Server-45-1.4-aarch64-CHECKSUM). The aarch64 DVD pin (4,145,348,608 bytes) was read from that signed checksum file on 2026-12-22 |
 | Rocky Linux 10.3 | Download the boot installer for [x86-64](https://dl.rockylinux.org/pub/rocky/10.3/isos/x86_64/) or [Arm64](https://dl.rockylinux.org/pub/rocky/10.3/isos/aarch64/); installation needs networking. The x86-64 Minimal image carries its packages and has a [guided recipe](GUIDED-SETUP.md#install-fedora-server-rocky-linux-or-almalinux-unattended) |
 | AlmaLinux 10.3 | Download the network boot installer for [x86-64 (v3)](https://repo.almalinux.org/almalinux/10.3/isos/x86_64/CHECKSUM), [x86-64 (v2)](https://repo.almalinux.org/almalinux/10.3/isos/x86_64_v2/CHECKSUM) or [Arm64](https://repo.almalinux.org/almalinux/10.3/isos/aarch64/CHECKSUM). The x86-64 (v3) Minimal image carries its packages and has a [guided recipe](GUIDED-SETUP.md#install-fedora-server-rocky-linux-or-almalinux-unattended) |
 | Arch Linux 2026.12.01 | Download the monthly ISO for x86-64 from the [Arch Linux Archive](https://archive.archlinux.org/iso/2026.12.01/), pinned to its `sha256sums.txt`. Its [guided recipe](GUIDED-SETUP.md#install-arch-linux-from-the-network) downloads packages during setup, so the pin covers the installer only |
 | openSUSE Leap 16.1 and 16.0 | Download the x86-64 offline installer for [16.1](https://download.opensuse.org/distribution/leap/16.1/offline/) or [16.0](https://download.opensuse.org/distribution/leap/16.0/offline/), which [guided setup](GUIDED-SETUP.md#install-opensuse-leap-unattended) can install unattended, or the [versioned 16.0 Agama network installer](https://download.opensuse.org/pub/opensuse/distribution/leap/16.0/installer/iso/) for x86-64 or Arm64. The offline images publish SHA-512 only; the pinned SHA-256 was computed from a download that matched it |
-| openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); rolling snapshots can expire: on 2026-12-20 the pinned x86-64 snapshot 20261216 already answered 404, while the Arm64 one still downloaded |
+| openSUSE Tumbleweed | Download the GNOME Live snapshot for [x86-64](https://download.opensuse.org/tumbleweed/iso/) or [Arm64](https://download.opensuse.org/ports/aarch64/tumbleweed/iso/); the x86-64 pin is snapshot 20261221 and the Arm64 pin snapshot 20261216, each with the SHA-256 from openSUSE's `.sha256` file. Rolling snapshots expire: openSUSE removed x86-64 snapshot 20261216 within days. When a pinned snapshot is gone, the download says the server no longer has the image; download the newer one from openSUSE's page and use **Choose ISO** |
 | Ubuntu and Debian | Verified downloads listed above |
 | GNOME OS Nightly | [Rolling direct ISO download](https://os.gnome.org/docs/ci-outputs.html) for x86-64 or Arm64 |
 | KDE Linux Nightly | Pinned [Testing installer](https://linux.kde.org/docs/install/) for x86-64 |
@@ -44,6 +44,23 @@ The [upstream recommendations](https://gnome.pages.gitlab.gnome.org/gnome-boxes-
 | OpenBSD 8.0 | Full installation ISO for [x86-64](https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/SHA256) or [Arm64](https://cdn.openbsd.org/pub/OpenBSD/8.0/arm64/SHA256); each keeps a distinct local filename |
 
 Entries with only a web page or sign-in route are omitted. Windows 11 is the lone exception: its two rows open Microsoft’s architecture-specific download pages. Use **New → Choose ISO** after saving it. A Windows image has no pinned digest, so BoxCraft never reports it as verified. On Linux, guided setup accepts stock English (United States) x64 media only after you [compare its SHA-256 and confirm the file](GUIDED-SETUP.md#windows-11-from-unverified-media).
+
+## The VirtIO driver disc for Windows
+
+Windows brings no driver for a VirtIO network adapter, which is the adapter of every Arm64 QEMU machine. The drivers are on the **virtio-win** disc that the [Fedora Project's virtio-win packaging](https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md) publishes. BoxCraft pins one release of it beside the installers, as catalog ID `virtio-win`, and fetches it only when you ask or when [guided Windows setup](GUIDED-SETUP.md#the-network-driver) says it will and you did not decline. It is not an installer, so `catalog` and **Download ISO** do not list it.
+
+```sh
+target/debug/boxcraft-cli download virtio-win ./Media
+```
+
+| Pin | Value |
+| --- | --- |
+| Release | virtio-win 0.1.302-1, the one the project's `stable-virtio` link named on 2026-12-21 |
+| URL | `https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso` |
+| Size | 877,373,440 bytes |
+| SHA-256 | `303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d` |
+
+The project publishes no checksum for the ISO: the `CHECKSUM` file in that folder lists MD5 values for the RPM packages only. The SHA-256 was computed from two downloads over HTTPS on 2026-12-21, one with curl and one through BoxCraft, which agreed. The pin therefore says that the file is the one we looked at, not that the publisher vouches for it. The download follows the catalog's rules above: HTTPS only, a byte cap, the digest checked while streaming, and no existing file replaced. BoxCraft does not include or redistribute the disc; its [contents and licences](../ATTRIBUTION.md#software-downloaded-at-your-request) are recorded with the other attributions. To move the pin, download the new release, list `NetKVM/w11/ARM64` and `NetKVM/w11/amd64` on it, read `virtio-win_license.txt`, and repeat the [install on a Mac](GUIDED-SETUP.md#windows-on-arm-on-a-mac).
 
 ## Browse the broader osinfo catalog
 

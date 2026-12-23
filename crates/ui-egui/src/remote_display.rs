@@ -109,9 +109,9 @@ impl Page {
             crate::install::field(ui, "Password", &mut self.password, "Exactly 8 letters, digits or symbols", true);
             caption(ui, "Never saved. BoxCraft asks for it again after each start. Use one you use nowhere else.");
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if !self.error.is_empty() {
-            Text::new(self.error.clone()).show(ui);
+            problem(ui, &self.error);
         }
         let mut result = Response::None;
         ui.horizontal_wrapped(|ui| {
@@ -137,7 +137,9 @@ impl Page {
             {
                 result = Response::RemoteDisplay(Action::Off);
             }
-            if Button::new(if self.at_start { "Continue without it" } else { "Cancel" }).show(ui).clicked() {
+            let back =
+                if self.at_start { Button::new("Continue without it").show(ui).clicked() } else { super::cancel(ui) };
+            if back {
                 result = Response::Back;
             }
         });

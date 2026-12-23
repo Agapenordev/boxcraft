@@ -31,7 +31,7 @@ tempfile.workspace = true
 rust-img-vmdk = { version = "=0.7.0", default-features = false } # MIT
 rust-fs-core = { version = "=0.7.1", default-features = false } # MIT
 
-[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "process"] }
 
 [dev-dependencies]
