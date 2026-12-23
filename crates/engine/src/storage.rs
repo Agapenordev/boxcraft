@@ -679,7 +679,7 @@ impl Manager {
         let default = super::Definition::default();
         let resources =
             (raw.declared.cpus.unwrap_or(default.cpus), raw.declared.memory_mib.unwrap_or(default.memory_mib));
-        self.register_import(raw, name, architecture, firmware, Some(resources), guest)
+        self.register_import(vec![raw], name, architecture, firmware, Some(resources), guest)
     }
 
     /// Copy a standalone VDI, VHD or VMDK into a new powered-off managed machine. A disk file
@@ -693,7 +693,7 @@ impl Manager {
         guest: Option<String>,
     ) -> Result<MachineId, String> {
         let raw = storage::open_standalone_disk(path).map_err(|err| err.to_string())?;
-        self.register_import(raw, name, architecture, firmware, None, guest)
+        self.register_import(vec![raw], name, architecture, firmware, None, guest)
     }
 
     /// Copy the validated disk and settings of a trusted powered-off VirtualBox machine.
@@ -703,14 +703,19 @@ impl Manager {
         name: Option<String>,
         architecture: super::Architecture,
     ) -> Result<MachineId, String> {
-        let (raw, settings) = storage::open_virtualbox(path).map_err(|err| err.to_string())?;
+        let (disks, settings) = storage::open_virtualbox(path).map_err(|err| err.to_string())?;
+        if settings.architecture.is_some_and(|known| known != architecture)
+            || (settings.architecture.is_none() && architecture == super::Architecture::Aarch64)
+        {
+            return Err("Choose the architecture recorded by the VirtualBox platform".into());
+        }
         self.register_import(
-            raw,
+            disks,
             name.or(Some(settings.name)),
             architecture,
             settings.firmware,
             Some((settings.cpus, settings.memory_mib)),
-            None,
+            settings.guest,
         )
     }
 
@@ -723,7 +728,7 @@ impl Manager {
     ) -> Result<MachineId, String> {
         let (raw, settings) = storage::open_vmware(path).map_err(|err| err.to_string())?;
         self.register_import(
-            raw,
+            vec![raw],
             name.or(Some(settings.name)),
             architecture,
             settings.firmware,
@@ -734,7 +739,7 @@ impl Manager {
 
     fn register_import(
         &mut self,
-        raw: storage::RawAppliance,
+        disks: Vec<storage::RawAppliance>,
         name: Option<String>,
         architecture: super::Architecture,
         firmware: super::Firmware,
@@ -742,7 +747,18 @@ impl Manager {
         guest: Option<String>,
     ) -> Result<MachineId, String> {
         use super::{Definition, Machine};
+        let mut disks = disks.into_iter();
+        let raw = disks.next().ok_or("The source has no system disk")?;
+        let extra: Vec<_> = disks.collect();
         import_profile(architecture, firmware)?;
+        if !extra.is_empty()
+            && !cfg!(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))
+        {
+            return Err("Importing data disks requires Linux x86-64 or an Apple silicon Mac".into());
+        }
         let id = MachineId::new_v4();
         let name = name.unwrap_or_else(|| raw.name.clone());
         // Refused before the copy, which can take minutes, with the clash named and a free name offered.
@@ -768,6 +784,13 @@ impl Manager {
         config.validate().map_err(|e| e.to_string())?;
         qemu_import(&config)?;
         let disk = Disk { id: MachineId::new_v4(), gib: config.disk_gib, architecture, firmware };
+        let data_disks = extra
+            .iter()
+            .map(|raw| {
+                let gib = u32::try_from(raw.bytes.div_ceil(1024 * 1024 * 1024)).map_err(|err| err.to_string())?;
+                Ok(boxcraft_model::DataDisk { id: MachineId::new_v4(), gib })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut next = self.library.clone();
         next.machines.push(Machine {
             id,
@@ -775,10 +798,10 @@ impl Manager {
             disk: Some(disk),
             forwards: Vec::new(),
             shares: Vec::new(),
-            data_disks: Vec::new(),
+            data_disks,
             created: super::now(),
         });
-        storage::import_disk(&self.path, &self.library, &next, id, raw).map_err(|err| err.to_string())?;
+        storage::import_disk(&self.path, &self.library, &next, id, raw, extra).map_err(|err| err.to_string())?;
         self.library = next;
         Ok(id)
     }

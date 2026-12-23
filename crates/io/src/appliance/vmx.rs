@@ -107,7 +107,14 @@ pub(crate) fn read(input: impl Read) -> Result<Machine, Error> {
     }
     Ok(Machine {
         file: file.to_owned(),
-        settings: VirtualBoxMetadata { name: name.to_owned(), cpus, memory_mib, firmware },
+        settings: VirtualBoxMetadata {
+            name: name.to_owned(),
+            architecture: None,
+            guest: None,
+            cpus,
+            memory_mib,
+            firmware,
+        },
     })
 }
 

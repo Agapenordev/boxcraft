@@ -37,7 +37,7 @@ struct Request {
 impl Form {
     /// A machine file brings its firmware. A disk records none, so it starts unchosen.
     fn new(found: &Existing) -> Self {
-        Self { name: found.name.clone(), firmware: found.firmware, ..Self::default() }
+        Self { name: found.name.clone(), architecture: found.architecture, firmware: found.firmware, ..Self::default() }
     }
 
     /// What Import would ask of the engine. None until every choice the source cannot answer is made
@@ -119,6 +119,7 @@ impl Review {
             ("Source", self.found.kind.label()),
             ("Name", if machine { self.found.name.as_str() } else { unknown }),
             ("Firmware", self.found.firmware.map_or(unknown, Firmware::label)),
+            ("Guest OS", self.found.guest.as_deref().unwrap_or(unknown)),
             ("Processors", cpus.as_deref().unwrap_or(unknown)),
             ("Memory", memory.as_deref().unwrap_or(unknown)),
             ("Disk size", &activity::bytes(self.found.disk_bytes)),
@@ -131,15 +132,25 @@ impl Review {
                 Text::new(value.to_owned()).show(ui);
             });
         }
+        for bytes in &self.found.data_disk_bytes {
+            ui.horizontal(|ui| {
+                caption(ui, "Data disk");
+                Text::new(activity::bytes(*bytes)).show(ui);
+            });
+        }
         ui.add_space(8.);
         section(ui, "What an import does");
-        Text::new(if machine {
+        Text::new(if self.found.kind == ExistingKind::VirtualBox {
+            "Carried over: the name, processor count, memory, firmware, a recorded guest OS hint, and the contents of the supported disks beside the settings file. The lowest-numbered disk slot becomes the system disk."
+        } else if machine {
             "Carried over: the name, processor count, memory, firmware and the contents of the one disk beside the settings file."
         } else {
             "Carried over: the contents of the disk. The new machine gets default processors and memory."
         })
         .show(ui);
-        Text::new(if machine {
+        Text::new(if self.found.kind == ExistingKind::VirtualBox {
+            "Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, boot order, optical and floppy media. The new machine is powered off and disconnected from the network."
+        } else if machine {
             "Not carried over: network adapters and port rules, shared folders, USB, sound and display settings, optical and floppy media, the guest type and further disks. The new machine is powered off and disconnected from the network."
         } else {
             "Not carried over: anything else, because a disk file records no machine settings. The new machine is powered off and disconnected from the network."
@@ -152,10 +163,11 @@ impl Review {
         }
         TextField::new("Machine name", Bind::bound(&mut self.form.name)).placeholder("Machine name").show(ui);
         ui.horizontal_wrapped(|ui| {
-            // Neither a settings file nor a disk says whether the guest is 32-bit or 64-bit. A disk
-            // may also be an Arm64 one. The machine files read here describe x86 machines only.
+            // The VirtualBox Arm platform specifies Arm64; older x86 settings still need bitness.
             Text::new("Architecture").show(ui);
-            let offered: &[Architecture] = if machine {
+            let offered: &[Architecture] = if self.found.architecture == Some(Architecture::Aarch64) {
+                &[Architecture::Aarch64]
+            } else if machine {
                 &[Architecture::X86, Architecture::X86_64]
             } else {
                 &[Architecture::X86, Architecture::X86_64, Architecture::Aarch64]
@@ -307,7 +319,17 @@ mod tests {
     use super::*;
 
     fn found(kind: ExistingKind, firmware: Option<Firmware>) -> Existing {
-        Existing { kind, name: "Legacy VM".into(), disk_bytes: 1 << 30, firmware, cpus: None, memory_mib: None }
+        Existing {
+            kind,
+            name: "Legacy VM".into(),
+            disk_bytes: 1 << 30,
+            data_disk_bytes: Vec::new(),
+            architecture: None,
+            guest: None,
+            firmware,
+            cpus: None,
+            memory_mib: None,
+        }
     }
 
     #[test]
@@ -323,6 +345,12 @@ mod tests {
         assert_eq!((request.name.as_str(), request.firmware), ("Legacy VM", Firmware::Uefi));
         form.name = "   ".into();
         assert_eq!(form.request(true), None);
+
+        let mut arm = found(ExistingKind::VirtualBox, Some(Firmware::Uefi));
+        arm.architecture = Some(Architecture::Aarch64);
+        let mut arm = Form::new(&arm);
+        arm.trusted = true;
+        assert_eq!(arm.request(true).unwrap().architecture, Architecture::Aarch64);
 
         // A disk records no firmware, and none is guessed for it.
         let mut disk = Form::new(&found(ExistingKind::Disk, None));
