@@ -16,7 +16,9 @@ mod keys;
 mod live;
 mod macos;
 pub mod pointer;
-pub use console::{Console, Control, Frame, Notice};
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) use console::check_send_file;
+pub use console::{Console, Control, Frame, Notice, Paste, clipboard_text_limit, clipboard_text_too_large};
 pub use devices::{
     Device, Gpu, GpuReadiness, GroupMember, HostSetup, NOT_CHECKED_ON_HARDWARE, Passthrough, SetupStep, devices,
     gpu_readiness,

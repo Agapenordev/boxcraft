@@ -803,13 +803,22 @@ struct Options {
     /// Guest serial port for a QEMU disk boot on Linux or an Apple silicon Mac: off, log (a capped file) or socket (a private Unix socket).
     #[arg(long)]
     serial: Option<Serial>,
-    /// true or false. Let the desktop console send host clipboard text to a guest running spice-vdagent.
+    /// true or false. Let the desktop console send host clipboard text to a guest running spice-vdagent,
+    /// with its Devices command, or by itself when --clipboard-automatic is also true.
     /// On a Mac an Apple disk shares the clipboard automatically, and only when both directions are true.
     #[arg(long)]
     clipboard_to_guest: Option<bool>,
-    /// true or false. Let the desktop console copy clipboard text from a guest running spice-vdagent.
+    /// true or false. Let the desktop console copy clipboard text from a guest running spice-vdagent,
+    /// with its Devices command, or by itself when --clipboard-automatic is also true.
     #[arg(long)]
     clipboard_to_host: Option<bool>,
+    /// true or false. Keep the host and guest clipboards in step automatically while the desktop console
+    /// is shown, in each direction allowed. Off by default, including for machines saved before it
+    /// existed; without it, text moves only with the console's Devices commands. It needs a direction
+    /// allowed and is not kept on its own. An Apple disk on a Mac
+    /// already shares automatically when both directions are true, so this changes nothing there.
+    #[arg(long)]
+    clipboard_automatic: Option<bool>,
     /// true or false. Give a disk guest on a Linux host a TPM 2.0 device. Needs swtpm on PATH. Snapshots and exports are refused while it is on.
     #[arg(long)]
     tpm: Option<bool>,
@@ -943,6 +952,7 @@ impl Options {
             clipboard: boxcraft_engine::Clipboard {
                 to_guest: self.clipboard_to_guest.unwrap_or(current.clipboard.to_guest),
                 to_host: self.clipboard_to_host.unwrap_or(current.clipboard.to_host),
+                automatic: self.clipboard_automatic.unwrap_or(current.clipboard.automatic),
             },
             auto_snapshots: current.auto_snapshots,
             tpm: self.tpm.unwrap_or(current.tpm),
@@ -1567,7 +1577,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 DeviceAction::Disconnect => Control::Link(false),
                 DeviceAction::Eject => Control::Eject,
             };
-            open()?.control(id, control)?;
+            open()?.control(id, control.clone())?;
             json!({"id":id,"requested":format!("{control:?}")})
         }
         Command::NetworkDelay { id, ms } => {
@@ -1577,7 +1587,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Power { id, action, confirm } => {
             let control = boxcraft_provider::power_control(action, confirm)?;
             let manager = open()?;
-            manager.control(id, control)?;
+            manager.control(id, control.clone())?;
             let mut done = json!({"id":id,"requested":format!("{control:?}")});
             // A paused guest's clock stood still. Say whether it was corrected.
             if control == Control::Resume {

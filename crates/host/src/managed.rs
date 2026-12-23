@@ -909,10 +909,10 @@ impl Instance {
         let mut stream = self.monitor("monitor").map_err(|e| self.unanswered(e))?;
         let status = request(&mut stream, "query-status").map_err(channel)?;
         let notice = match status["status"].as_str() {
-            Some("running") => Notice::Running,
+            Some("running") => Notice::Running { at: std::time::Instant::now() },
             Some("paused") => Notice::Paused,
             Some("io-error") => Notice::Error("Guest stopped after an I/O error. Check disk space.".into()),
-            _ => Notice::Message(format!("Guest state {}", status["status"])),
+            _ => Notice::message(format!("Guest state {}", status["status"])),
         };
         stream.get_ref().set_read_timeout(None).map_err(text)?;
         let writer = stream.get_ref().try_clone().map_err(text)?;
@@ -2306,7 +2306,10 @@ fn every_linux_only_setting_the_definition_asks_for_is_refused_off_linux_under_i
             LinuxOnly::SecondMonitor,
             Definition { monitors: 2, display: boxcraft_model::DisplayAdapter::Virtio, ..x86() },
         ),
-        (LinuxOnly::Clipboard, Definition { clipboard: Clipboard { to_guest: true, to_host: false }, ..x86() }),
+        (
+            LinuxOnly::Clipboard,
+            Definition { clipboard: Clipboard { to_guest: true, to_host: false, automatic: false }, ..x86() },
+        ),
         (LinuxOnly::Balloon, Definition { balloon: true, ..x86() }),
         (
             LinuxOnly::RemoteDisplay,
