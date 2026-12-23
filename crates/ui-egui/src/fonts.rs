@@ -1,10 +1,9 @@
-//! Desktop UI font stack: optional build-time `craft-fonts` faces plus native on-demand system
-//! font fallback so CJK and other non-Latin scripts in machine names, paths and UI text draw
-//! instead of missing-glyph boxes.
+//! Desktop UI font stack: optional build-time `craft-fonts` faces plus native system font
+//! fallback (`craft-ui/system_fonts`) and on-demand script loading (`SystemCandidates`) so CJK and
+//! other non-Latin scripts in machine names, paths and UI text draw instead of missing-glyph boxes.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft_ui::fonts::SystemCandidates;
@@ -19,25 +18,37 @@ pub(crate) static CRAFT_FONTS: &[EmbeddedFace] = include!(concat!(env!("OUT_DIR"
 fn os_locale() -> Option<String> {
     static LOCALE: OnceLock<Option<String>> = OnceLock::new();
     LOCALE
-        .get_or_init(|| {
-            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
-            if let Ok(value) = std::env::var("LANGUAGE")
-                && let Some(tag) = value.split(':').map(str::trim).find(|tag| !tag.is_empty())
-            {
-                return Some(tag.to_owned());
-            }
-            for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-                if let Ok(value) = std::env::var(key) {
-                    let trimmed = value.trim();
-                    if !trimmed.is_empty() && !matches!(trimmed, "C" | "POSIX") {
-                        return Some(trimmed.to_owned());
-                    }
-                }
-            }
-            let tag = craft_i18n::Region::system().time;
-            (!tag.trim().is_empty()).then_some(tag)
-        })
+        .get_or_init(|| os_locale_from(|name| std::env::var(name).ok(), || Some(craft_i18n::Region::system().time)))
         .clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn os_locale_from(
+    mut env: impl FnMut(&str) -> Option<String>,
+    system_fallback: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        let Some(value) = env(key) else { continue };
+        let candidate = if key == "LANGUAGE" {
+            value.split(':').find(|tag| is_usable_locale(tag))
+        } else {
+            is_usable_locale(&value).then_some(value.as_str())
+        };
+        if let Some(tag) = candidate {
+            return Some(tag.trim().to_owned());
+        }
+    }
+    system_fallback().and_then(|tag| is_usable_locale(&tag).then(|| tag.trim().to_owned()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_usable_locale(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let base = trimmed.split(['.', '@']).next().unwrap_or("");
+    !base.is_empty() && !base.eq_ignore_ascii_case("c") && !base.eq_ignore_ascii_case("posix")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -59,7 +70,7 @@ pub(crate) fn ui_fonts_with(faces: &[EmbeddedFace], locale: Option<&str>) -> UiF
 }
 
 /// Installs BoxCraft's UI font stack on `ctx`, replacing the shell's bare default stack so both
-/// embedded `craft-fonts` faces and native on-demand system font fallback are active.
+/// embedded `craft-fonts` faces and native system font fallback are active.
 pub(crate) fn install(ctx: &Context) {
     let locale = os_locale();
     let _ = ui_fonts_with(CRAFT_FONTS, locale.as_deref()).install(ctx);
@@ -67,10 +78,19 @@ pub(crate) fn install(ctx: &Context) {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::*;
+    use super::{CRAFT_FONTS, os_locale_from, ui_fonts_with};
+    use crate::shots::Late;
+    use boxcraft_engine::{Definition, Manager};
     use craft_ui::contract::Show as _;
     use craft_ui::display::Text;
-    use craft_ui::fonts::{FontCandidates, MAX_SCRIPT_READS, SystemCandidates};
+    use craft_ui::fonts::{
+        FontCandidates as _, I18nScripts, MAX_SCRIPT_READS, NoCandidates, SystemCandidates, SystemFonts, UiFonts,
+        han_for_locale, system_font_provider,
+    };
+    use egui::{Context, FontId};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
 
     fn installed_cjk_available() -> bool {
         let candidates = SystemCandidates;
@@ -93,6 +113,34 @@ mod tests {
     }
 
     #[test]
+    fn os_locale_skips_empty_and_posix_fallbacks_and_resolves_han() {
+        let lookup = |pairs: &[(&str, &str)], fallback: Option<&str>| {
+            os_locale_from(
+                |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()),
+                || fallback.map(str::to_owned),
+            )
+        };
+
+        assert_eq!(lookup(&[("LC_ALL", "C.UTF-8"), ("LANG", "POSIX.UTF-8")], Some("C")), None);
+        assert_eq!(
+            lookup(&[("LC_ALL", ""), ("LC_MESSAGES", "ja_JP.UTF-8"), ("LANG", "en_US.UTF-8")], None),
+            Some("ja_JP.UTF-8".into())
+        );
+        assert_eq!(lookup(&[("LANG", "C.UTF-8"), ("LANGUAGE", "C.UTF-8:zh_TW:en_US")], None), Some("zh_TW".into()));
+        assert_eq!(lookup(&[("LANG", "POSIX")], Some("ko-KR")), Some("ko-KR".into()));
+
+        let ja = lookup(&[("LC_ALL", "ja_JP.UTF-8")], None);
+        let tc = lookup(&[("LANG", "zh_TW.UTF-8")], None);
+        let sc = lookup(&[("LANGUAGE", "C:zh_CN.UTF-8:en_US")], None);
+        let en = lookup(&[("LANG", "en_US.UTF-8")], None);
+
+        assert_eq!(han_for_locale("en", ja.as_deref()), Some(craft_i18n::Han::Japanese));
+        assert_eq!(han_for_locale("en", tc.as_deref()), Some(craft_i18n::Han::Traditional));
+        assert_eq!(han_for_locale("en", sc.as_deref()), Some(craft_i18n::Han::Simplified));
+        assert_eq!(han_for_locale("en", en.as_deref()), None);
+    }
+
+    #[test]
     fn desktop_font_stack_renders_cjk_via_embedded_or_system_fallback() {
         let has_embedded_cjk = CRAFT_FONTS
             .iter()
@@ -111,7 +159,7 @@ mod tests {
             });
             output.textures_delta.clear();
         }
-        let family = egui::FontId::proportional(14.0);
+        let family = FontId::proportional(14.0);
         assert!(ctx.fonts_mut(|fonts| fonts.has_glyph(&family, 'B')));
         if has_embedded_cjk || has_system_cjk {
             assert!(ctx.fonts_mut(|fonts| fonts.has_glyph(&family, '中')));
@@ -119,9 +167,45 @@ mod tests {
         }
     }
 
+    /// The desktop installs `craft-ui`'s system font provider and on-demand script loader so CJK
+    /// machine names (rendered through `craft_ui::display::Text` and `ListRow`) resolve real glyphs
+    /// whenever the host has an installed CJK font.
+    #[test]
+    fn desktop_renders_cjk_machine_names_with_installed_system_fonts() {
+        assert!(system_font_provider("en").is_some(), "desktop builds must enable craft-ui/system_fonts");
+
+        if !installed_cjk_available() {
+            eprintln!("skipped CJK glyph check: no installed system font covers '中' and '文' on this host");
+            return;
+        }
+
+        let folder = tempfile::tempdir().expect("scratch folder");
+        let library = folder.path().join("library.json");
+        let mut manager = Manager::open(Some(library.clone())).expect("library");
+        manager.create(Definition { name: "中文".into(), ..Default::default() }).expect("machine");
+
+        let app = Rc::new(RefCell::new(Late(None, library, None)));
+        let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+        fixture.window(egui::vec2(1000., 700.));
+        fixture.settle();
+
+        let font = FontId::proportional(14.0);
+        for _ in 0..8 {
+            let covered = fixture.ctx().fonts_mut(|fonts| fonts.has_glyph(&font, '中') && fonts.has_glyph(&font, '文'));
+            if covered {
+                break;
+            }
+            fixture.idle(1);
+        }
+
+        fixture.ctx().fonts_mut(|fonts| {
+            assert!(fonts.has_glyph(&font, '中'), "Proportional family must cover '中' without missing-glyph boxes");
+            assert!(fonts.has_glyph(&font, '文'), "Proportional family must cover '文' without missing-glyph boxes");
+        });
+    }
+
     #[test]
     fn embedded_craft_fonts_render_non_latin_without_system_candidates() {
-        use craft_ui::fonts::NoCandidates;
         if CRAFT_FONTS.is_empty() {
             return;
         }
@@ -134,13 +218,14 @@ mod tests {
             .craft_faces(CRAFT_FONTS)
             .ui_language("en")
             .os_locale("zh-CN")
+            .system_fonts(SystemFonts::Off)
             .on_demand(Arc::new(NoCandidates))
             .install(&ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let _ = Text::new("B ع ש ก अ ა").show(ui);
         });
         output.textures_delta.clear();
-        let family = egui::FontId::proportional(14.0);
+        let family = FontId::proportional(14.0);
         assert!(ctx.fonts_mut(|fonts| fonts.has_glyph(&family, 'B')));
         for (script, ch) in [("Arab", 'ع'), ("Hebr", 'ש'), ("Thai", 'ก'), ("Deva", 'अ'), ("Geor", 'ა')] {
             if CRAFT_FONTS.iter().any(|face| face.scripts.contains(&script)) {
