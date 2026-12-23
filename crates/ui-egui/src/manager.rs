@@ -248,7 +248,7 @@ struct ToolbarState {
 impl ToolbarState {
     fn boot_action(self, persistent_host: bool) -> Option<(&'static str, Command, bool)> {
         if self.suspended {
-            Some(("Resume", Command::StartDisk, self.start))
+            Some(("Resume", Command::StartDisk, self.start && persistent_host))
         } else if self.macos {
             Some((MACOS_INSTALL, Command::Install, self.manage))
         } else if self.disk && self.media && persistent_host {
@@ -2419,8 +2419,8 @@ fn a_disk_guest_is_suspended_from_the_console_or_the_background_and_a_suspended_
         ..Default::default()
     };
     let suspended = ToolbarState { suspended: true, ..off };
-    assert_eq!(suspended.primary(), Some(Command::StartDisk));
-    assert!(suspended.context_items().any(|item| item == ("Resume VM", Command::StartDisk)));
+    assert_eq!(suspended.primary(), MANAGED_DISK_HOST.then_some(Command::StartDisk));
+    assert_eq!(suspended.context_items().any(|item| item == ("Resume VM", Command::StartDisk)), MANAGED_DISK_HOST);
     assert!(commands(suspended).contains(&Command::DiscardState));
     assert!(!commands(suspended).contains(&Command::Install) && !commands(suspended).contains(&Command::Suspend));
     assert!(!commands(off).contains(&Command::DiscardState));
