@@ -146,7 +146,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
         tools.push(tool(
             "serial_log",
             "Guest serial log",
-            "Read the end of what a disk guest wrote to its serial port, as text lines, where the host offers a serial log and the machine's serial port is set to log. The guest chooses this text. It can contain secrets.",
+            "Read the end of what a disk guest wrote to its serial port, as text lines, where the host offers a serial port and the machine's serial port is set to log or socket. The guest chooses this text. It can contain secrets.",
             machine(),
             Effect::ReadOnly,
         ));
@@ -225,6 +225,21 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             "Type text into the guest",
             "Type text into the selected running guest as key presses on a US keyboard: printable ASCII, Tab and line breaks, up to 2,000 characters. A line break presses Enter, so a shell runs each line as it arrives. Nothing is typed when the text holds any other character. A guest set to another keyboard layout receives different characters for some keys. This may change guest data. Check the screen and get user approval before typing.",
             object(json!({"id":id(),"text":string("Text to type")}), &["id", "text"]),
+            Effect::Files,
+        ));
+        tools.push(tool(
+            "serial_send",
+            "Type on the guest's serial port",
+            "Send text to the serial port of the selected running disk guest whose serial port is set to socket, for a guest whose console is its serial port. The text goes out as UTF-8 bytes, at most 4096, with no keyboard layout: enter adds a carriage return, as a terminal's Enter key sends. QEMU serves one client on the socket at a time, so this is refused while another program or the desktop's serial terminal holds it. With the capture grant, lines holds what the guest wrote back within wait_ms. This may change guest data. Read serial_log and get user approval before sending.",
+            object(
+                json!({
+                    "id":id(),
+                    "text":string("Text to send"),
+                    "enter":{"type":"boolean","description":"Press Enter after the text. Defaults to false"},
+                    "wait_ms":{"type":"integer","minimum":0,"maximum":10000,"description":"How long to collect the guest's answer. Defaults to 1000"}
+                }),
+                &["id", "text"],
+            ),
             Effect::Files,
         ));
         tools.push(tool(

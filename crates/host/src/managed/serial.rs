@@ -1,14 +1,22 @@
 //! One guest serial port for a disk boot. The target is either a capped log file or a Unix
 //! socket, both inside the private machine directory. Nothing here listens on the network.
-//! Guided setup keeps its own `install.log` and never reaches this module.
-use super::checked_path;
+//! A socket port also copies what the guest writes into the same capped log, so recent output
+//! can be read while no client is connected. Guided setup keeps its own `install.log` and never
+//! reaches this module.
+use super::{Instance, channel, checked_path, lock, request, socket as connect};
 use boxcraft_model::Serial;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 pub(super) const NAME: &str = "serial.log";
 const OLD: &str = "serial.log.1";
@@ -31,7 +39,14 @@ pub(super) fn args(port: Serial) -> &'static [&'static str] {
         Serial::Off => &[],
         // Write-only, so the guest's output never comes back as its input.
         Serial::Log => &["-chardev", "file,id=serial0,path=serial.fifo", "-serial", "chardev:serial0"],
-        // QEMU serves one client at a time. A second one waits until the first disconnects.
+        // QEMU serves one client at a time. A second one waits until the first disconnects. QEMU
+        // also writes the guest's output, never what a client sends, to the log's pipe.
+        Serial::Socket if cfg!(unix) => &[
+            "-chardev",
+            "socket,id=serial0,path=serial,server=on,wait=off,logfile=serial.fifo",
+            "-serial",
+            "chardev:serial0",
+        ],
         Serial::Socket => {
             &["-chardev", "socket,id=serial0,path=serial,server=on,wait=off", "-serial", "chardev:serial0"]
         }
@@ -54,7 +69,7 @@ pub(super) fn prepare(dir: &Path, port: Serial) -> Result<Option<File>, String> 
     if socket.symlink_metadata().is_ok() {
         fs::remove_file(socket).map_err(text)?;
     }
-    if port != Serial::Log {
+    if port == Serial::Off || (port == Serial::Socket && cfg!(windows)) {
         return Ok(None);
     }
     let (log, old) = (checked_path(dir, NAME, false).map_err(text)?, checked_path(dir, OLD, false).map_err(text)?);
@@ -95,6 +110,12 @@ pub(super) fn drain(dir: &Path, pipe: File) -> io::Result<()> {
 /// The last 64 KiB the guest wrote, previous boot first. The guest chooses these bytes, so every
 /// control character except newline and tab is dropped before they reach a terminal or the desktop.
 pub fn read(dir: &Path) -> Result<String, String> {
+    let tail = read_raw(dir)?;
+    Ok(String::from_utf8_lossy(&tail).chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect())
+}
+
+/// The same last 64 KiB as the guest wrote them, terminal control included, for a terminal to interpret.
+pub fn read_raw(dir: &Path) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     for name in [OLD, NAME] {
         match checked_path(dir, name, false).and_then(File::open) {
@@ -103,14 +124,155 @@ pub fn read(dir: &Path) -> Result<String, String> {
             Err(e) => return Err(e.to_string()),
         }
     }
-    let tail = &data[data.len().saturating_sub(TAIL)..];
-    Ok(String::from_utf8_lossy(tail).chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect())
+    Ok(data.split_off(data.len().saturating_sub(TAIL)))
 }
 
 /// Where a local tool connects while the guest runs. The path can exceed what a socket address
 /// holds, in which case the tool has to connect from inside the folder.
 pub fn socket(dir: &Path) -> PathBuf {
     dir.join(SOCKET)
+}
+
+/// Said when QEMU reports a client on the serial socket already. It serves one at a time, and a
+/// second would wait unseen until the first leaves.
+pub const BUSY: &str = "Another program is connected to this guest's serial port, such as a terminal on its socket or another BoxCraft window. QEMU serves one at a time: close the other one, then try again.";
+const NO_SOCKET: &str = "This session has no serial socket. Set the machine's serial port to Socket in Settings → Serial port, then start it from disk again.";
+/// The most one `Instance::serial_send` writes.
+pub const SEND_LIMIT: usize = 4096;
+/// The longest `Instance::serial_send` waits for the guest's answer.
+pub const WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// What a failed connection to or write on the serial socket is called for the user.
+fn port_error(err: io::Error) -> String {
+    use io::ErrorKind::*;
+    match err.kind() {
+        ConnectionRefused | NotFound => {
+            "The guest's serial socket did not answer, so nothing was sent. QEMU has most likely stopped.".into()
+        }
+        WouldBlock | TimedOut => {
+            "The guest's serial port did not take the text in time. The guest may not be reading it.".into()
+        }
+        ConnectionReset | ConnectionAborted | BrokenPipe => {
+            "The serial port closed. The guest may have stopped.".into()
+        }
+        _ => err.to_string(),
+    }
+}
+
+/// Whether a client holds the serial socket, from QEMU's answer to `query-chardev`. None when this QEMU
+/// has no serial socket. QEMU names a socket nobody holds with a `disconnected:` prefix.
+fn holder(chardevs: &serde_json::Value) -> Option<bool> {
+    let port = chardevs.as_array()?.iter().find(|device| device["label"] == "serial0")?;
+    let name = port["filename"].as_str()?;
+    name.trim_start_matches("disconnected:").starts_with("unix:").then(|| !name.starts_with("disconnected:"))
+}
+
+/// A connection to a running guest's serial socket, the only client QEMU serves until it is dropped.
+/// A thread reads what the guest writes; `take` collects it.
+pub struct Terminal {
+    stream: UnixStream,
+    output: mpsc::Receiver<Vec<u8>>,
+    closed: bool,
+}
+
+impl Terminal {
+    /// Send bytes to the guest's serial port as typed.
+    pub fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.closed {
+            return Err("The serial port is closed. The guest may have stopped.".into());
+        }
+        self.stream.write_all(bytes).map_err(port_error)
+    }
+    /// What the guest wrote since the last call, and whether the connection has ended.
+    pub fn take(&mut self) -> (Vec<u8>, bool) {
+        let mut data = Vec::new();
+        loop {
+            match self.output.try_recv() {
+                Ok(chunk) => data.extend_from_slice(&chunk),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.closed = true;
+                    break;
+                }
+            }
+        }
+        (data, self.closed)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        // Ends the reading thread and lets QEMU serve the next client.
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl Instance {
+    /// Connect to this guest's serial socket, refused while QEMU reports another client on it.
+    /// `wake` runs each time output arrives, for example to redraw a window.
+    pub fn serial_terminal(&self, wake: impl Fn() + Send + 'static) -> Result<Terminal, String> {
+        {
+            let _guard = lock(&self.dir, "command.lock")?;
+            let mut stream = self.monitor("commands").map_err(|e| self.unanswered(e))?;
+            match holder(&request(&mut stream, "query-chardev").map_err(channel)?) {
+                None => return Err(NO_SOCKET.into()),
+                Some(true) => return Err(BUSY.into()),
+                Some(false) => {}
+            }
+        }
+        let stream = connect(&self.dir, SOCKET).map_err(port_error)?;
+        let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+        reader.set_read_timeout(None).map_err(|e| e.to_string())?;
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = reader.read(&mut buffer) {
+                if sender.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+                wake();
+            }
+            drop(sender);
+            wake();
+        });
+        Ok(Terminal { stream, output, closed: false })
+    }
+    /// Write `bytes` to the guest's serial port, then collect what it writes back for `wait`, at most
+    /// `WAIT_LIMIT`. Refused while another client holds the socket.
+    pub fn serial_send(&self, bytes: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
+        if bytes.len() > SEND_LIMIT {
+            return Err(format!("Send at most {SEND_LIMIT} bytes at a time to the serial port."));
+        }
+        let mut terminal = self.serial_terminal(|| {})?;
+        terminal.send(bytes)?;
+        let until = Instant::now() + wait.min(WAIT_LIMIT);
+        let mut answer = Vec::new();
+        while Instant::now() < until {
+            let (data, closed) = terminal.take();
+            answer.extend_from_slice(&data);
+            if closed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        answer.extend_from_slice(&terminal.take().0);
+        Ok(answer)
+    }
+}
+
+#[test]
+fn only_a_serial_socket_without_the_disconnected_mark_counts_as_held() {
+    use serde_json::json;
+    // What QEMU 11.2 answered for a guest with a serial socket, before and while `nc -U serial` held it.
+    let free = json!([
+        {"frontend-open":true,"filename":"unix:commands,server=on","label":"compat_monitor1"},
+        {"frontend-open":true,"filename":"disconnected:unix:serial,server=on","label":"serial0"}
+    ]);
+    let held = json!([{"frontend-open":true,"filename":"unix:serial,server=on","label":"serial0"}]);
+    assert_eq!((holder(&free), holder(&held)), (Some(false), Some(true)));
+    // A log port is a file to QEMU, and a session without a port has no `serial0`.
+    let log = json!([{"frontend-open":true,"filename":"file","label":"serial0"}]);
+    assert_eq!((holder(&log), holder(&json!([])), holder(&json!(null))), (None, None, None));
 }
 
 #[test]
@@ -130,7 +292,9 @@ fn the_log_is_capped_keeps_the_previous_boot_and_strips_terminal_control() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
     assert_eq!(read(dir).unwrap(), "");
-    assert!(prepare(dir, Serial::Off).unwrap().is_none() && prepare(dir, Serial::Socket).unwrap().is_none());
+    assert!(prepare(dir, Serial::Off).unwrap().is_none());
+    // A socket port keeps the same capped log of what the guest writes.
+    drop(prepare(dir, Serial::Socket).unwrap().expect("a socket port has a log pipe"));
 
     let boot = |bytes: &[u8], end: &str| {
         let pipe = prepare(dir, Serial::Log).unwrap().unwrap();

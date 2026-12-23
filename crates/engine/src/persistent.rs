@@ -278,12 +278,39 @@ mod qemu {
             }
             self.serial_port(id)?;
             let text = managed::serial::read(&self.disk_dir(id)?)?;
-            if text.is_empty() && machine.config.serial != crate::Serial::Log {
+            if text.is_empty() && machine.config.serial == crate::Serial::Off {
                 return Err(
-                    "No serial log. Set this machine's serial port to Log file, then start it from disk.".into()
+                    "No serial log. Set this machine's serial port to Log file or Socket, then start it from disk."
+                        .into(),
                 );
             }
             Ok(text)
+        }
+        /// Connect to a running guest's serial socket, as the only client until the connection is dropped.
+        /// Refused while another program holds it. `wake` runs whenever the guest writes.
+        pub fn serial_terminal(
+            &self,
+            id: MachineId,
+            wake: impl Fn() + Send + 'static,
+        ) -> Result<crate::SerialTerminal, String> {
+            let instance = self.serial_instance(id)?;
+            // Read the log first: what the guest writes after this arrives on the socket.
+            let earlier = managed::serial::read_raw(&self.disk_dir(id)?).unwrap_or_default();
+            Ok(crate::SerialTerminal { port: instance.serial_terminal(wake)?, earlier })
+        }
+        /// Type `text` on a running guest's serial port and return the lines it writes back within `wait`.
+        /// Refused while another program holds the socket.
+        pub fn serial_send(&self, id: MachineId, text: &str, wait: std::time::Duration) -> Result<Vec<String>, String> {
+            let instance = self.serial_instance(id)?;
+            Ok(crate::terminal::plain_lines(&instance.serial_send(text.as_bytes(), wait)?))
+        }
+        fn serial_instance(&self, id: MachineId) -> Result<Instance, String> {
+            self.serial_socket(id)?;
+            let instance = self.instance(id)?;
+            if !instance.running() {
+                return Err("Start this machine from disk first. Its serial port exists only while it runs.".into());
+            }
+            Ok(instance)
         }
         /// The private socket a local tool connects to while a guest with a socket serial port runs.
         pub fn serial_socket(&self, id: MachineId) -> Result<std::path::PathBuf, String> {
@@ -1045,6 +1072,16 @@ mod unsupported {
             Err(NO_CAPTURE.into())
         }
         pub fn serial_socket(&self, _: MachineId) -> Result<std::path::PathBuf, String> {
+            Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
+        }
+        pub fn serial_terminal(
+            &self,
+            _: MachineId,
+            _: impl Fn() + Send + 'static,
+        ) -> Result<crate::SerialTerminal, String> {
+            Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
+        }
+        pub fn serial_send(&self, _: MachineId, _: &str, _: std::time::Duration) -> Result<Vec<String>, String> {
             Err("A guest serial port requires a Linux x86-64 host or an Apple silicon Mac.".into())
         }
         #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]

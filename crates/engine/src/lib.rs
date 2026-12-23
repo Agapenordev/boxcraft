@@ -43,6 +43,8 @@ pub use snaptree::{CurrentState, SnapshotNode, SnapshotRow, SnapshotTree, snapsh
 mod startable;
 mod storage;
 mod support;
+pub mod terminal;
+pub use terminal::SerialTerminal;
 mod wait;
 pub use wait::{DisplayWait, DisplayWaited, MAX_DISPLAY_QUIET, MAX_DISPLAY_WAIT, default_display_threshold};
 pub mod third_party;
