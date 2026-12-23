@@ -81,6 +81,19 @@ impl Drop for CacheScan {
     }
 }
 
+impl Desktop {
+    /// Closing the window during a transfer would end it without removing its partial file, so the window
+    /// stays open until the download finishes or Cancel download removes it.
+    pub(super) fn poll_download(&mut self, ctx: &Context) {
+        if self.catalog.as_ref().is_some_and(|catalog| catalog.job.is_some())
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.message = "Wait for the download to finish or choose Cancel download before closing.".into();
+        }
+    }
+}
+
 pub(super) enum Event {
     Close,
     Use { path: PathBuf, pinned: bool },
@@ -827,6 +840,34 @@ mod progress_tests {
             rate: TransferRate::default(),
         });
         (progress, tx)
+    }
+
+    /// Closing the window would end the transfer and leave its partial file behind, so a close waits for it.
+    #[test]
+    fn the_window_stays_open_while_a_download_runs_and_says_why() {
+        let folder = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let manager = Manager::open(Some(folder.path().join("library.json"))).unwrap();
+        let mut desktop = Desktop::new(&ctx, manager, None);
+        let close = |desktop: &mut Desktop| {
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            let mut output = ctx.run_ui(input, |ui| desktop.poll_download(ui.ctx()));
+            // Nothing paints here, so the font atlas the frame made is not wanted.
+            output.textures_delta.clear();
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::CancelClose))
+        };
+        desktop.catalog = Some(Catalog::default());
+        assert!(!close(&mut desktop), "the download page held the window with nothing downloading");
+
+        let catalog = Rc::new(RefCell::new(Catalog::default()));
+        let (_progress, _result) = transfer(&catalog);
+        desktop.catalog = Some(catalog.take());
+        assert!(close(&mut desktop), "the window closed during a download");
+        assert!(desktop.message.contains("Cancel download"), "{}", desktop.message);
     }
 
     fn fixture(catalog: &Rc<RefCell<Catalog>>, folder: &Path) -> craft_ui::testing::Fixture {

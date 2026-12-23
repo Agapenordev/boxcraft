@@ -1178,6 +1178,7 @@ impl ShellApp for Desktop {
         self.poll_native_menu(ctx);
         self.poll_storage(ctx);
         self.poll_appliance_import(ctx);
+        self.poll_download(ctx);
         self.poll_existing_import(ctx);
         self.apply_console_rules();
         self.poll_parked(ctx);
