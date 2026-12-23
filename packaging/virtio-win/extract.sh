@@ -46,10 +46,16 @@ mkdir "$WORK/disc" "$WORK/out"
 # bsdtar (macOS tar, libarchive-tools on Linux, tar.exe on Windows) reads an ISO image directly.
 if command -v bsdtar >/dev/null; then
   bsdtar -xf "$ISO" -C "$WORK/disc"
+elif grep -qi bsdtar < <(tar --version 2>/dev/null); then
+  tar -xf "$ISO" -C "$WORK/disc"
 elif command -v xorriso >/dev/null; then
   xorriso -osirrox on -indev "$ISO" -extract / "$WORK/disc" >/dev/null 2>&1
+elif command -v 7z >/dev/null; then
+  7z x -y "$ISO" -o"$WORK/disc" >/dev/null
+elif command -v 7zz >/dev/null; then
+  7zz x -y "$ISO" -o"$WORK/disc" >/dev/null
 else
-  echo "error: extracting the driver disc needs bsdtar or xorriso" >&2
+  echo "error: extracting the driver disc needs bsdtar, xorriso or 7z" >&2
   exit 1
 fi
 while read -r _ path; do
