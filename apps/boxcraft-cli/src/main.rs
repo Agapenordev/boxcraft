@@ -832,10 +832,17 @@ struct Options {
     /// systems with no e1000 driver).
     #[arg(long)]
     network_card: Option<boxcraft_engine::NetworkCard>,
-    /// Where a 64-bit QEMU guest on Linux finds its disk and CD: sata (the default) or ide, the legacy PC that
-    /// 32-bit guests always get. IDE leaves room for 1 data disk.
+    /// Where a 64-bit x86 QEMU disk guest finds its disks: sata (the default), ide (the legacy PC that 32-bit
+    /// guests always get, with room for 1 data disk), virtio (VirtIO block) or nvme. VirtIO and NVMe put the disk
+    /// on PCI slot 5 and data disks on 6 to 8, need the guest's driver for them and keep the CD on SATA.
+    /// Arm64 guests have VirtIO block, or NVMe for Windows, whatever is saved.
     #[arg(long)]
     disk_controller: Option<boxcraft_engine::DiskController>,
+    /// true or false. Give a QEMU disk guest a VirtIO random number generator fed from the host's /dev/urandom,
+    /// at PCI slot 4. On for a new machine; a machine saved before it existed has it off. A guest without the
+    /// driver ignores it.
+    #[arg(long)]
+    rng: Option<bool>,
     /// true or false. Give a Linux disk guest the QEMU guest agent channel. Unset, every guest has it except
     /// those labelled DOS, OS/2, ReactOS or a Windows before 10, which would ask for a driver for it.
     #[arg(long)]
@@ -937,6 +944,7 @@ impl Options {
             network_card: self.network_card.unwrap_or(current.network_card),
             disk_controller: self.disk_controller.unwrap_or(current.disk_controller),
             guest_agent: self.guest_agent.or(current.guest_agent),
+            rng: self.rng.unwrap_or(current.rng),
             gpu_partition: self.gpu_partition.unwrap_or(current.gpu_partition),
         }
     }

@@ -223,7 +223,7 @@ BoxCraft records the new capacity in `spec.json`, replaces the image and then up
 
 ## Add data disks
 
-On Linux x86-64, and on an Apple silicon Mac for a disk QEMU runs, a powered-off machine with a system disk can get extra empty disks. A 64-bit machine takes up to 3, and a 32-bit machine or a 64-bit one with its disk controller set to IDE takes 1, because they use the drive slots the system disk and the optical drives leave free. They appear in the guest as further IDE or SATA disks after the system disk, in the order shown. An Arm64 guest sees them as VirtIO disks (`vdb` and on), and Windows on Arm as NVMe disks.
+On Linux x86-64, and on an Apple silicon Mac for a disk QEMU runs, a powered-off machine with a system disk can get extra empty disks. A 64-bit machine takes up to 3, and a 32-bit machine or a 64-bit one with its disk controller set to IDE takes 1, because they use the drive slots the system disk and the optical drives leave free. They appear in the guest as further disks on the system disk's controller, in the order shown: IDE, SATA, VirtIO block or NVMe, see [the disk controller](#choose-the-disk-controller). An Arm64 guest sees them as VirtIO disks (`vdb` and on), and Windows on Arm as NVMe disks.
 
 ![The Storage tab of Machine settings on Linux with one 4 GiB data disk, an ISO in the optical drive and an image in the floppy drive](settings-storage.png)
 
@@ -258,6 +258,31 @@ What the other disk operations do with data disks:
 | Remove and keep its files | Leaves all files in place. |
 
 Data disks are not available for UEFI boot order changes, hot-plug, existing or imported images, other bus types, or for a disk run by Apple's Virtualization framework or by Hyper-V. Those refuse to start or edit the disk of a machine whose library entry has data disks, and say which engine runs it.
+
+## Choose the disk controller
+
+A 64-bit x86 QEMU disk guest finds its disks on one controller, set in **Settings → Storage → Disk controller** or with `--disk-controller` on `create` and `edit`. It applies at the next start. A system installed on one controller may not start on another.
+
+| Choice | Board | Disks | CD |
+| --- | --- | --- | --- |
+| SATA (`sata`, the default) | Q35 | SATA ports, up to 3 data disks | SATA |
+| IDE (`ide`) | the legacy PC | IDE, 1 data disk | IDE |
+| VirtIO block (`virtio`) | Q35 | PCI slot 5, data disks on 6 to 8 | SATA |
+| NVMe (`nvme`) | Q35 | PCI slot 5, data disks on 6 to 8 | SATA |
+
+VirtIO block needs the guest's driver: every Linux since 4.0 has it, and Windows needs the VirtIO driver disc before it is installed onto one. Its devices have the VirtIO 1.0 IDs only, so a guest whose driver knows only the older transitional IDs keeps SATA. A start from the disk names it to the firmware first, so OVMF tries it before the network even after a change of controller moved its boot entry. OVMF started from both on an Apple silicon Mac. A BIOS machine on VirtIO block or NVMe has not been tried. A 32-bit machine is always on IDE, and an Arm64 machine has VirtIO block, or NVMe for Windows, whatever is saved.
+
+### Fixed PCI slots
+
+Some guests look for a device in one PCI slot. The devices below have a fixed slot on bus 0, so turning another device on or off never moves them. Every other device, such as the display, the network card, the guest agent's channel, sound and the USB tablet, takes the lowest free slot in turn as before, so a machine saved without these devices keeps its layout until one is turned on.
+
+| Slot | Device |
+| --- | --- |
+| 00:04.0 | The random number generator (**Settings → Devices**, `--rng`), on every QEMU disk guest |
+| 00:05.0 | The system disk on VirtIO block or NVMe, x86-64 |
+| 00:06.0 to 00:08.0 | Data disks on VirtIO block or NVMe, x86-64 |
+
+The random number generator is on for new machines: it costs nothing, and a guest without its driver ignores it. A machine saved before it existed has it off, so its devices and any [saved state](#suspend-a-guest-to-disk) still fit.
 
 ## Keep a disc in the optical drive
 
