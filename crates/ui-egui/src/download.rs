@@ -81,6 +81,19 @@ impl Drop for CacheScan {
     }
 }
 
+impl Desktop {
+    /// Closing the window during a transfer would end it without removing its partial file, so the window
+    /// stays open until the download finishes or Cancel download removes it.
+    pub(super) fn poll_download(&mut self, ctx: &Context) {
+        if self.catalog.as_ref().is_some_and(|catalog| catalog.job.is_some())
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.message = "Wait for the download to finish or choose Cancel download before closing.".into();
+        }
+    }
+}
+
 pub(super) enum Event {
     Close,
     Use { path: PathBuf, pinned: bool },

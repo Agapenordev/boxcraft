@@ -44,7 +44,8 @@ pub(super) fn is_reserved(stem: &str) -> bool {
 /// HTTP length, when supplied, and the ISO's declared volume length must agree with
 /// the received bytes. A progress total of zero denotes an unknown HTTP length.
 pub fn download_iso(url: &str, dir: &Path, progress: &mut Progress<'_>) -> Result<PathBuf> {
-    let path = dir.join(iso_filename(url)?);
+    let name = iso_filename(url)?;
+    let path = dir.join(&name);
     match path.symlink_metadata() {
         Ok(_) => {
             return Err(
@@ -89,7 +90,7 @@ pub fn download_iso(url: &str, dir: &Path, progress: &mut Progress<'_>) -> Resul
     let expected =
         headers.get("content-length").map(|value| -> Result<u64> { Ok(value.to_str()?.parse()?) }).transpose()?;
     fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut tmp = super::partial(dir, &name)?;
     let size = stream_iso(response.into_body().into_reader(), &mut tmp, expected, MAX_ISO_BYTES, progress)?;
     if !progress("Saving", size, size) {
         return Err("Cancelled".into());
