@@ -57,7 +57,7 @@ pub struct RemovalHold {
     #[cfg(qcow_store)]
     efi: bool,
     #[cfg(qcow_store)]
-    _lock: std::fs::File,
+    _lock: crate::Locked,
 }
 
 /// A machine folder that was deleted for good, and the host space its files took.
@@ -1168,17 +1168,17 @@ mod platform {
             #[cfg(target_os = "linux")]
             _ => return Err(Error::Disk(format!("Disk identity does not match its folder. {nothing}"))),
         };
-        let lock = private_file(&identity)?;
-        lock.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => {
+        let lock = crate::Locked::try_new(private_file(&identity)?).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
                 Error::Disk(format!("This disk is in use by a running guest or another BoxCraft. {nothing}"))
+            } else {
+                Error::File(e)
             }
-            fs::TryLockError::Error(e) => Error::File(e),
         })?;
         // Read through the handle that holds the lock: Windows refuses a locked range to any other handle. Each
         // engine's identity file names its machine and its disk's firmware the same way.
         let mut bytes = Vec::new();
-        (&lock).take(4097).read_to_end(&mut bytes)?;
+        lock.file().take(4097).read_to_end(&mut bytes)?;
         if bytes.len() > 4096 {
             return Err(Error::Disk("Oversized disk metadata".into()));
         }
@@ -2466,6 +2466,34 @@ mod tests {
         }
         drop(disk);
         super::hold_for_removal(&path, id).unwrap().deletable().unwrap();
+    }
+
+    #[cfg(qcow_store)]
+    #[test]
+    fn removal_hold_blocks_concurrent_hold_and_unlocks_on_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lab.json");
+        let id = super::MachineId::new_v4();
+        let dir = super::directory(&path, id).unwrap();
+        super::os::create_dir(dir.parent().unwrap()).unwrap();
+        super::os::create_dir(&dir).unwrap();
+        let spec = serde_json::json!({
+            "version": 1,
+            "machine": id,
+            "disk": { "id": super::MachineId::new_v4(), "gib": 1, "architecture": "x86_64", "firmware": "bios" }
+        });
+        std::io::Write::write_all(
+            &mut super::os::create_new(&dir.join("spec.json")).unwrap(),
+            spec.to_string().as_bytes(),
+        )
+        .unwrap();
+
+        let first = super::hold_for_removal(&path, id).unwrap();
+        let busy = super::hold_for_removal(&path, id).unwrap_err();
+        assert!(busy.to_string().contains("in use"), "{busy}");
+        drop(first);
+        let second = super::hold_for_removal(&path, id).unwrap();
+        assert_eq!(second.dir, dir);
     }
 
     #[test]

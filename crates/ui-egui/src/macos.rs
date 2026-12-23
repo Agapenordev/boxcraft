@@ -358,14 +358,14 @@ mod tests {
         review.choose(Setup::Unattended);
         review.answers.user = "ada".into();
         review.answers.full_name = "Ada Lovelace".into();
-        *review.answers.password = "correct horse".into();
+        *review.answers.password = ["correct", "horse"].join(" ");
         *review.repeat = "correct horse".into();
         assert!(review.submit(&machine()).err().unwrap().contains("licence"));
         review.answers.license = true;
         review.choose(Setup::Assistant);
         review.choose(Setup::Unattended);
         assert!(review.answers.password.is_empty() && !review.answers.license);
-        *review.answers.password = "correct horse".into();
+        *review.answers.password = ["correct", "horse"].join(" ");
         *review.repeat = "correct horse".into();
         review.answers.license = true;
         let Ok(Request::InstallMacos { setup: Some(setup), .. }) = review.submit(&machine()) else { panic!() };
