@@ -80,6 +80,7 @@ pub use storage::{
 pub use support::SupportBundle;
 use thiserror::Error;
 
+pub use boxcraft_host::bridge::{Bridging, Uplink, UplinkKind, bridging};
 pub use boxcraft_host::gpu_partition;
 pub use boxcraft_host::{
     Activity, Console, Control, Device, Frame, GpuReadiness, GuestExec, GuestInfo, GuestKey, Host, LiveSession,

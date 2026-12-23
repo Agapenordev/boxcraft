@@ -1,5 +1,6 @@
 //! Native host discovery, independent of the desktop and VM library.
 use serde::Serialize;
+pub mod bridge;
 mod console;
 mod devices;
 mod emulation;

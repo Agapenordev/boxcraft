@@ -116,6 +116,16 @@ pub(crate) fn on_thread<T: Send + 'static>(
     std::thread::spawn(work).join().map_err(|_| "The Hyper-V WMI request stopped unexpectedly".to_owned())?
 }
 
+/// Run `work` on its own thread with the Hyper-V namespace, or the reason it could not be reached.
+pub(crate) fn with_v2<T: Send + 'static>(
+    work: impl FnOnce(Result<&dyn Cim, String>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    on_thread(move || {
+        let v2 = connect(r"root\virtualization\v2");
+        work(v2.as_ref().map(|w| w as &dyn Cim).map_err(Clone::clone))
+    })
+}
+
 /// What Hyper-V reports about GPU partitioning here. Read only.
 pub fn host_report() -> GpuPartitioning {
     on_thread(|| {

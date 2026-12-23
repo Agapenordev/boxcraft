@@ -409,9 +409,19 @@ pub fn assign(v2: &dyn Cim, vm: &str, gpu: &PartitionableGpu) -> Result<(), Stri
 
 /// Hyper-V's default GPU partition settings: the primordial pool's capabilities, default role (0).
 fn default_partition(v2: &dyn Cim) -> Result<Object, String> {
-    let missing = || "Hyper-V has no GPU partition pool on this computer".to_owned();
+    pool_default(v2, "Microsoft:Hyper-V:GPU Partition")
+        .map_err(|_| "Hyper-V has no GPU partition pool on this computer".to_owned())
+}
+
+/// The default settings of the primordial resource pool of `subtype`, from its allocation capabilities'
+/// default role (0).
+pub(crate) fn pool_default(v2: &dyn Cim, subtype: &str) -> Result<Object, String> {
+    let missing = || format!("Hyper-V has no {subtype} resource pool on this computer");
     let pool = v2
-        .query("SELECT * FROM Msvm_ResourcePool WHERE ResourceSubType = 'Microsoft:Hyper-V:GPU Partition' AND Primordial = TRUE")?
+        .query(&format!(
+            "SELECT * FROM Msvm_ResourcePool WHERE ResourceSubType = {} AND Primordial = TRUE",
+            literal(subtype)?
+        ))?
         .into_iter()
         .next()
         .ok_or_else(missing)?;

@@ -543,6 +543,10 @@ enum Command {
         #[arg(long)]
         confirm: bool,
     },
+    /// List what a Bridged disk guest can join here: host bridges and tap devices this account owns on Linux,
+    /// Hyper-V virtual switches on Windows. Each one that cannot be used says why and what an administrator
+    /// would change. Reads only: BoxCraft never creates a bridge, tap or switch, or edits network configuration.
+    Bridges,
     /// List Linux USB and display devices and reasons for blocked assignments.
     Devices,
     /// Report what GPU passthrough still needs on this Linux host, with the host steps for each adapter and
@@ -770,9 +774,15 @@ struct Options {
     #[arg(long)]
     monitors: Option<u8>,
     /// disconnected, nat, host-only (forwarded ports only, no outside access), internal (a segment shared with other
-    /// internal guests of this library, no host or outside access) or bridged (saved, cannot start). Linux disk guests.
+    /// internal guests of this library, no host or outside access) or bridged (the LAN, through --bridge).
+    /// Host-only and internal are for Linux disk guests.
     #[arg(long)]
     network: Option<Network>,
+    /// What a bridged guest joins: a host bridge or a tap device this account owns on Linux, or an External
+    /// Hyper-V virtual switch on Windows, by name. `bridges` lists them. Pass an empty string to clear it.
+    /// Not available on a Mac.
+    #[arg(long)]
+    bridge: Option<String>,
     /// Hold the adapter's packets and release them together every this many milliseconds, 0 (off) to 1000.
     /// Linux disk guests, from the next start. It adds a varying delay and slows transfers; it is not a bandwidth limit.
     #[arg(long)]
@@ -895,6 +905,7 @@ impl Options {
             monitors: self.monitors.unwrap_or(current.monitors),
             architecture: self.architecture.unwrap_or(current.architecture),
             network: self.network.unwrap_or(current.network),
+            bridge: self.bridge.unwrap_or(current.bridge),
             processor: boxcraft_engine::Processor {
                 sockets: self.sockets.unwrap_or(current.processor.sockets),
                 nested: self.nested.or(current.processor.nested),
@@ -1600,6 +1611,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             }
             boxcraft_engine::snapshot_listing(&manager.snapshot_tree(id)?)
         }
+        Command::Bridges => json!(boxcraft_engine::bridging()),
         Command::Devices => json!(boxcraft_engine::devices()),
         Command::GpuReadiness { steps: false } => json!(boxcraft_engine::gpu_readiness()),
         Command::GpuReadiness { steps: true } => {

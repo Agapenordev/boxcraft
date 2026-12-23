@@ -507,11 +507,14 @@ pub fn boot_hyperv_disk(
         }
         Ok(path.to_owned())
     };
-    let nat = match config.network {
-        boxcraft_model::Network::Disconnected => false,
-        boxcraft_model::Network::Nat => true,
-        _ => return Err("Hyper-V disks support disconnected or NAT networking".into()),
+    // A bridged adapter is added by BoxCraft itself through WMI, on the External switch the machine names.
+    let (nat, switch) = match config.network {
+        boxcraft_model::Network::Disconnected => (false, None),
+        boxcraft_model::Network::Nat => (true, None),
+        boxcraft_model::Network::Bridged => (false, Some(crate::bridge::hyperv::start(&config.bridge)?)),
+        _ => return Err("Hyper-V disks support disconnected, NAT or bridged networking".into()),
     };
+    let legacy_nic = config.architecture.resolved() == Architecture::X86;
     let gpu = config.gpu_partition;
     if gpu {
         if let Some(reason) = crate::gpu_partition::refusal(&config.guest, firmware) {
@@ -522,9 +525,9 @@ pub fn boot_hyperv_disk(
             return Err(report.blocked.unwrap_or_else(|| "Hyper-V lists no GPU it can partition.".into()));
         }
     }
-    // The script announces the VM it defined and waits, so BoxCraft can change it through WMI while it is off.
-    // It calls that step the GPU partition's, and BoxCraft also sets the TPM and Secure Boot there.
-    let prepare = gpu || security.wanted();
+    // The script announces the VM it defined and waits, so BoxCraft can change it through WMI while it is off:
+    // the TPM and Secure Boot, a GPU partition and a bridged adapter are all set there.
+    let prepare = gpu || security.wanted() || switch.is_some();
     let disk = local(image)?;
     // After a guest was left running: a VM left powered off is removed first, and one that still runs keeps
     // the disk. Without the marker nothing is asked, so a start that never used this is as before.
@@ -534,12 +537,12 @@ pub fn boot_hyperv_disk(
     }
     let mut command = super::platform::command(if embedded { "console" } else { "live" })?;
     command
-        .env("BOXCRAFT_GPU", if prepare { "1" } else { "0" })
+        .env("BOXCRAFT_HANDOFF", if prepare { "1" } else { "0" })
         .env("BOXCRAFT_FIRMWARE", firmware.label())
         .env("BOXCRAFT_NAT", if nat { "1" } else { "0" })
         .env("BOXCRAFT_MAC", mac(id).replace(':', ""))
         // Systems old enough for the 32-bit profile rarely have a driver for Hyper-V's own adapter.
-        .env("BOXCRAFT_NIC", if config.architecture.resolved() == Architecture::X86 { "legacy" } else { "synthetic" })
+        .env("BOXCRAFT_NIC", if legacy_nic { "legacy" } else { "synthetic" })
         .env("BOXCRAFT_DISK", &disk)
         .env("BOXCRAFT_GIB", config.disk_gib.to_string())
         .env("BOXCRAFT_CPUS", config.cpus.to_string())
@@ -559,7 +562,7 @@ pub fn boot_hyperv_disk(
             .spawn()
             .map_err(|e| format!("Cannot start the Hyper-V console ({e})"))?;
         if prepare {
-            prepare_vm(&mut child, gpu, security)?;
+            prepare_vm(&mut child, gpu, security, switch.as_deref().map(|switch| (switch, mac(id), legacy_nic)))?;
         }
         let console = super::hyperv::attach(&mut child)?;
         return Ok(LiveSession {
@@ -577,7 +580,7 @@ pub fn boot_hyperv_disk(
     let mut child =
         command.stdin(piped()).stdout(piped()).spawn().map_err(|e| format!("Cannot open the Hyper-V console ({e})"))?;
     if prepare {
-        prepare_vm(&mut child, gpu, security)?;
+        prepare_vm(&mut child, gpu, security, switch.as_deref().map(|switch| (switch, mac(id), legacy_nic)))?;
         // The script reads nothing more and writes nothing more there. Its input closes with this handle.
         drop(child.stdin.take());
         if let Some(mut rest) = child.stdout.take() {
@@ -613,14 +616,15 @@ pub fn reconnect_hyperv(image: &Path, nat: bool) -> Result<LiveSession, String> 
     })
 }
 
-/// Wait for the script to define the VM, give it Secure Boot, a TPM and a GPU partition through WMI while it
-/// is off, as the machine asks, then let the script start it. On failure the script removes the VM it created
+/// Wait for the script to define the VM, give it Secure Boot, a TPM, a GPU partition and a bridged adapter
+/// (switch path, MAC, emulated) through WMI while it is off, as the machine asks, then let the script start it. On failure the script removes the VM it created
 /// and the disk is left as it was.
 #[cfg(target_os = "windows")]
 fn prepare_vm(
     child: &mut std::process::Child,
     gpu: bool,
     security: crate::hyperv_security::Security,
+    adapter: Option<(&str, String, bool)>,
 ) -> Result<(), String> {
     use std::io::{Read, Write};
     let mut stdout = child.stdout.take().ok_or("The Hyper-V script has no output")?;
@@ -631,11 +635,20 @@ fn prepare_vm(
         line.push(byte[0]);
     }
     child.stdout = Some(stdout);
+    let adapter = adapter.map(|(switch, mac, legacy)| (switch.to_owned(), mac, legacy));
     let added = crate::gpu_partition::announced(&String::from_utf8_lossy(&line)).and_then(|vm| {
         if security.wanted() {
             crate::hyperv_security::apply_to(vm.clone(), security)?;
         }
-        if gpu { crate::gpu_partition::assign_to(vm) } else { Ok(()) }
+        if gpu {
+            crate::gpu_partition::assign_to(vm.clone())?;
+        }
+        match adapter {
+            Some((switch, mac, legacy)) => crate::gpu_partition::wmi::with_v2(move |v2| {
+                crate::bridge::hyperv::connect(v2?, &vm, &switch, &mac, legacy)
+            }),
+            None => Ok(()),
+        }
     });
     if let Some(stdin) = child.stdin.as_mut() {
         let _ = writeln!(stdin, "{}", if added.is_ok() { "go" } else { "stop" }).and_then(|()| stdin.flush());
@@ -749,6 +762,7 @@ pub fn boot_apple_disk(
     let nat = match config.network {
         Network::Disconnected => false,
         Network::Nat => true,
+        Network::Bridged => return Err(crate::bridge::MAC.into()),
         _ => return Err("Apple VM disks support disconnected or NAT networking".into()),
     };
     // The helper never opens a window. Without a console of ours it listens on a private socket instead.
