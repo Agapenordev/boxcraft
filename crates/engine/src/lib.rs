@@ -89,7 +89,7 @@ pub use boxcraft_host::{
     renderer, secure_boot_available, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
-pub use boxcraft_host::{Memory as HostMemory, memory as host_memory};
+pub use boxcraft_host::{Memory as HostMemory, cpu_count as host_cpu_count, memory as host_memory};
 pub use boxcraft_host::{PointerButton, PointerStep};
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;
