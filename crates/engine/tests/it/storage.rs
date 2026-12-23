@@ -149,7 +149,7 @@ fn a_running_disk_guest_is_named_as_the_reason_before_its_disk_is_asked_for() {
         manager.clone_machine(id, "copy".into()).unwrap_err(),
         manager.export_disk(id, &out, Default::default()).unwrap_err(),
         manager.remove(id).unwrap_err().to_string(),
-        manager.remove_with_disk(id).unwrap_err(),
+        manager.remove_deleting_files(id).unwrap_err(),
     ];
     session.kill().unwrap();
     session.wait().unwrap();
@@ -247,7 +247,7 @@ fn automatic_snapshots_prune_only_older_automatic_ones() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires qemu-img"]
-fn managed_disk_trash_preserves_owned_data_and_refuses_collisions() {
+fn removing_with_files_deletes_only_owned_data_and_refuses_what_is_not_boxcrafts() {
     use boxcraft_engine::{DiskRemoval, SnapshotAction};
     use std::os::unix::fs::symlink;
 
@@ -260,11 +260,10 @@ fn managed_disk_trash_preserves_owned_data_and_refuses_collisions() {
     mgr.remove(existing).unwrap();
     assert!(keep_dir.join("disk.qcow2").is_file());
 
-    let id = mgr.create(Definition { name: "Move disk".into(), disk_gib: 1, ..Default::default() }).unwrap();
+    let id = mgr.create(Definition { name: "Delete disk".into(), disk_gib: 1, ..Default::default() }).unwrap();
     mgr.allocate_disk(id).unwrap();
     mgr.snapshot(id, "Baseline", SnapshotAction::Create).unwrap();
     let dir = mgr.disk_dir(id).unwrap();
-    let trash = dir.with_extension("trash");
     let source = fs::read(dir.join("disk.qcow2")).unwrap();
     let before = fs::read(&library).unwrap();
     let iso = tmp.path().join("untouched.iso");
@@ -272,36 +271,29 @@ fn managed_disk_trash_preserves_owned_data_and_refuses_collisions() {
 
     let own = Manager::open(Some(library.clone())).unwrap();
     let consumer = own.lease(id).unwrap();
-    assert!(mgr.remove_with_disk(id).is_err());
+    assert!(mgr.remove_deleting_files(id).is_err());
     drop(consumer);
     fs::write(dir.join("qemu.pid"), b"9999999").unwrap();
-    assert!(mgr.remove_with_disk(id).is_err());
+    assert!(mgr.remove_deleting_files(id).is_err());
     fs::remove_file(dir.join("qemu.pid")).unwrap();
     symlink(&iso, dir.join("install.log")).unwrap();
-    assert!(mgr.remove_with_disk(id).is_err());
+    assert!(mgr.remove_deleting_files(id).is_err());
     fs::remove_file(dir.join("install.log")).unwrap();
 
-    fs::create_dir(&trash).unwrap();
-    fs::write(trash.join("untouched"), b"existing trash").unwrap();
-    assert!(mgr.remove_with_disk(id).is_err());
-    assert_eq!(fs::read(trash.join("untouched")).unwrap(), b"existing trash");
+    // A file BoxCraft does not keep there stops the deletion before anything changes and is named.
+    fs::write(dir.join("notes.txt"), b"not BoxCraft's").unwrap();
+    assert!(mgr.remove_deleting_files(id).unwrap_err().contains("notes.txt"));
     assert_eq!(fs::read(&library).unwrap(), before);
     assert_eq!(fs::read(dir.join("disk.qcow2")).unwrap(), source);
-    fs::remove_file(trash.join("untouched")).unwrap();
-    fs::remove_dir(&trash).unwrap();
-
-    // A file BoxCraft does not keep there stops the move and is named; a start's own record does not.
-    fs::write(dir.join("notes.txt"), b"not BoxCraft's").unwrap();
-    assert!(mgr.remove_with_disk(id).unwrap_err().contains("notes.txt"));
     fs::remove_file(dir.join("notes.txt")).unwrap();
+    // A start's own record does not.
     fs::write(dir.join("launch.json"), b"{}").unwrap();
-    let result = mgr.remove_with_disk(id).unwrap();
-    assert!(matches!(result, DiskRemoval::MovedToTrash { path } if path == trash));
+    let result = mgr.remove_deleting_files(id).unwrap();
+    assert!(matches!(&result, DiskRemoval::Deleted { path, bytes_freed } if *path == dir && *bytes_freed > 0));
     assert!(mgr.get(id).is_err());
     mgr.reload().unwrap();
     assert!(mgr.get(id).is_err());
-    assert!(!dir.exists());
-    assert_eq!(fs::read(trash.join("disk.qcow2")).unwrap(), source);
+    assert!(!dir.exists() && !dir.with_extension("deleting").exists());
     assert!(keep_dir.join("disk.qcow2").is_file());
     assert_eq!(fs::read(&iso).unwrap(), b"external media");
 }
@@ -557,9 +549,9 @@ fn a_secure_boot_change_replaces_the_variables_file_only_when_confirmed_and_keep
     assert_eq!(owner.lease(id).unwrap().efi.unwrap().0, plain);
     assert_eq!(fs::read(dir.join("spec.json")).unwrap(), spec);
 
-    // Trash takes the kept file with the disk.
-    assert!(matches!(owner.remove_with_disk(id).unwrap(), DiskRemoval::MovedToTrash { .. }));
-    assert!(dir.with_extension("trash").join("vars.fd.without-keys").is_file());
+    // Removing the machine with its files deletes the kept file with the disk.
+    assert!(matches!(owner.remove_deleting_files(id).unwrap(), DiskRemoval::Deleted { .. }));
+    assert!(!dir.exists());
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

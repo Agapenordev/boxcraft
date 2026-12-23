@@ -54,10 +54,8 @@ impl Tab {
                 "No disc is kept in this library's Media folder and no machine points at one. Download ISO saves \
                  to your Downloads folder, so those files appear here once a machine uses them.",
             ),
-            Self::Trash => (
-                "Disks in Trash",
-                "Trash is empty. A disk arrives here when a machine is removed with Remove and trash disk.",
-            ),
+            // Shown only while an earlier BoxCraft's Trash still holds a folder. Nothing moves there now.
+            Self::Trash => ("Disks in Trash", "Trash is empty."),
         }
     }
 }
@@ -69,8 +67,8 @@ enum Confirm {
     File(String),
     Trash(MachineId),
     AllTrash,
-    /// Move the folder of a disk without a machine to Trash. Nothing is deleted by this.
-    ToTrash(MachineId),
+    /// Delete the folder of a disk without a machine for good, or finish deleting one.
+    Kept(MachineId),
     /// Make the folder of a disk without a machine a machine again, with the name in the field.
     Restore(MachineId),
 }
@@ -254,15 +252,19 @@ impl Page {
         caption(
             ui,
             "Every disk and disc this library keeps or points at. BoxCraft deletes only what no machine uses, and \
-             only in its own Media folder and Trash.",
+             only inside the library's own folders.",
         );
         ui.add_space(gaps(ui).stack);
         let totals = self.inventory.totals;
+        let count = |tab| self.inventory.items.iter().filter(|item| Tab::of(item) == tab).count();
+        // Trash is listed while an earlier BoxCraft's Trash still holds a folder, so its space is not forgotten.
+        let trash = count(Tab::Trash) > 0;
+        let in_trash =
+            if trash { format!("   ·   Trash {}", activity::bytes(totals.trash_bytes)) } else { String::new() };
         Text::new(format!(
-            "Disks {}   ·   Media folder {}   ·   Trash {}   ·   Can be freed {}",
+            "Disks {}   ·   Media folder {}{in_trash}   ·   Can be freed {}",
             activity::bytes(totals.disks_bytes),
             activity::bytes(totals.media_bytes),
-            activity::bytes(totals.trash_bytes),
             activity::bytes(totals.reclaimable_bytes),
         ))
         .show(ui);
@@ -270,12 +272,15 @@ impl Page {
             caption(ui, note);
         }
         ui.add_space(gaps(ui).stack);
-        let count = |tab| self.inventory.items.iter().filter(|item| Tab::of(item) == tab).count();
-        let tabs = [
+        let mut tabs = vec![
             Entry::new(Tab::Disks, format!("Virtual disks ({})", count(Tab::Disks))),
             Entry::new(Tab::Discs, format!("Discs and floppies ({})", count(Tab::Discs))),
-            Entry::new(Tab::Trash, format!("Trash ({})", count(Tab::Trash))),
         ];
+        if trash {
+            tabs.push(Entry::new(Tab::Trash, format!("Trash ({})", count(Tab::Trash))));
+        } else if self.tab == Tab::Trash {
+            self.tab = Tab::Disks;
+        }
         let before = self.tab;
         ui.horizontal_wrapped(|ui| {
             Segmented::new("Kind of storage", Bind::bound(&mut self.tab), &tabs).show(ui);
@@ -412,11 +417,25 @@ impl Page {
             return None;
         };
         path_line(ui, &item.path);
-        caption(ui, &format!("{}   ·   {}", item.kind.label(), detail(&item)));
-        let whose = if item.trashed.is_some() { "Belonged to" } else { "Used by" };
-        caption(ui, &format!("{whose}: {}", used_by(&item)));
-        if let Some(reason) = &item.kept_because {
-            caption(ui, reason);
+        let kept_disk = matches!(item.kind, MediaKind::LeftoverDisk | MediaKind::PartlyDeletedDisk);
+        if kept_disk {
+            // One plain sentence: what the folder is and what can be done with it.
+            let frees = size(item.disk_bytes);
+            caption(
+                ui,
+                &if item.kind == MediaKind::PartlyDeletedDisk {
+                    format!("Deleting it stopped partway. Delete it again to free the remaining {frees}.")
+                } else {
+                    format!("Kept when its machine was removed. Restore it, or delete it to free {frees}.")
+                },
+            );
+        } else {
+            caption(ui, &format!("{}   ·   {}", item.kind.label(), detail(&item)));
+            let whose = if item.trashed.is_some() { "Belonged to" } else { "Used by" };
+            caption(ui, &format!("{whose}: {}", used_by(&item)));
+            if let Some(reason) = &item.kept_because {
+                caption(ui, reason);
+            }
         }
         ui.add_space(gaps(ui).inline);
         ui.horizontal_wrapped(|ui| {
@@ -458,10 +477,9 @@ impl Page {
                         self.confirm = Some(Confirm::AllTrash);
                     }
                 }
-                (None, _) if item.kind == MediaKind::LeftoverDisk => {
-                    // Only a QEMU disk moves to Trash. The engine says so for any other, as written above.
-                    let movable = item.engine.is_none_or(|engine| engine == "QEMU");
+                (None, _) if kept_disk => {
                     if let Some(id) = item.machine
+                        && item.kind == MediaKind::LeftoverDisk
                         && item.engine.is_some()
                         && action(ui, "Restore as a machine…", "plus", Variant::SECONDARY)
                     {
@@ -470,9 +488,13 @@ impl Page {
                         self.confirm = Some(Confirm::Restore(id));
                     }
                     if let Some(id) = item.machine
-                        && danger(ui, "Move to Trash…", movable, kept)
+                        && danger(ui, "Delete…", item.deletable(), kept)
                     {
-                        self.confirm = Some(Confirm::ToTrash(id));
+                        self.confirm = Some(Confirm::Kept(id));
+                    }
+                    // Why it cannot go, beside the button and without pointing at it.
+                    if !item.deletable() {
+                        caption(ui, kept);
                     }
                 }
                 (None, MediaPlace::Library)
@@ -524,20 +546,16 @@ impl Page {
                     "Delete disk for good",
                 )
             }
-            Confirm::ToTrash(id) => {
-                let item = self
-                    .inventory
-                    .items
-                    .iter()
-                    .find(|item| item.kind == MediaKind::LeftoverDisk && item.machine == Some(*id))?;
+            Confirm::Kept(id) => {
+                let item = self.inventory.items.iter().find(|item| item.kind.is_disk() && item.machine == Some(*id))?;
                 (
-                    "Move this disk to Trash?".to_owned(),
+                    format!("Delete {} for good?", item.name),
                     format!(
-                        "The whole folder moves, with its disk, snapshots and firmware variables. Nothing is \
-                         deleted and its {} stay in use until Trash is emptied.",
+                        "This frees {} at once and cannot be undone. The disk, its snapshots, firmware variables and \
+                         logs are deleted with the folder.",
                         size(item.disk_bytes)
                     ),
-                    "Move to Trash",
+                    "Delete disk",
                 )
             }
             Confirm::Restore(_) => return None,
@@ -592,10 +610,13 @@ impl Page {
                 Err(error) => error,
             },
             Confirm::Restore(_) => return None,
-            Confirm::ToTrash(id) => match manager.trash_kept_disk(*id) {
-                Ok(path) => format!("Disk moved to BoxCraft Trash at {}. Nothing was deleted.", path.display()),
-                Err(error) => error,
-            },
+            Confirm::Kept(id) => {
+                let name = self.selected().map_or_else(|| id.to_string(), |item| item.name.clone());
+                match manager.delete_kept_disk(*id) {
+                    Ok(deleted) => format!("Deleted {name}. {} freed.", activity::bytes(deleted.bytes_freed)),
+                    Err(error) => error,
+                }
+            }
             Confirm::Trash(_) | Confirm::AllTrash => {
                 let only = if let Confirm::Trash(id) = confirm { Some(*id) } else { None };
                 match manager.empty_trash(only) {
@@ -681,7 +702,7 @@ fn plural(count: usize) -> String {
     if count == 1 { "1 disk".into() } else { format!("{count} disks") }
 }
 
-/// A red button that says why when it is off.
+/// A red button that also says why when it is off and pointed at. Each caller writes the reason out too.
 fn danger(ui: &mut Ui, label: &'static str, enabled: bool, reason: &str) -> bool {
     let mut button = Button::new(label).icon(IconId::new("trash")).variant(Variant::DANGER).enabled(enabled);
     if !enabled {
@@ -697,7 +718,7 @@ impl crate::Desktop {
     }
 
     pub(super) fn open_media_library(&mut self) {
-        // Another client may have removed a machine or trashed a disk since this window read the library.
+        // Another client may have removed a machine or deleted a disk since this window read the library.
         if let Err(error) = self.manager.reload() {
             self.message = error.to_string();
         }
@@ -773,4 +794,56 @@ fn a_disk_in_trash_is_deleted_only_after_the_question_is_answered() {
     click("Delete disk for good");
     assert!(!trash.exists());
     assert!(app.borrow().0.as_ref().expect("desktop").message.contains("Deleted 1 disk"));
+}
+
+/// A kept disk is deleted from its row after a question that says what it frees, and then its row and its
+/// space leave the page.
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn a_kept_disk_is_deleted_from_its_row_and_the_totals_follow() {
+    use crate::shots::Late;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let library = folder.path().join("library.json");
+    let (id, disk) = (MachineId::new_v4(), MachineId::new_v4());
+    let kept = folder.path().join("library.json.machines").join(id.to_string());
+    std::fs::create_dir_all(&kept).expect("kept folder");
+    for dir in [kept.parent().expect("machines folder"), kept.as_path()] {
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("private");
+    }
+    let spec = format!(
+        r#"{{"version":1,"machine":"{id}","disk":{{"id":"{disk}","gib":1,"architecture":"x86_64","firmware":"bios"}},"code":null}}"#
+    );
+    for (name, bytes) in [("spec.json", spec.as_bytes()), ("disk.qcow2", &[7; 1 << 16][..])] {
+        std::fs::write(kept.join(name), bytes).expect(name);
+        std::fs::set_permissions(kept.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect(name);
+    }
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    app.borrow_mut().0.as_mut().expect("desktop").open_media_library();
+    fixture.settle();
+    let names = |fixture: &craft_ui::testing::Fixture| -> Vec<String> {
+        let tree = fixture.tree();
+        tree.keys().into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+    };
+    assert!(!names(&fixture).iter().any(|name| name.starts_with("Trash")), "no Trash without old items");
+    let mut click = |label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} on the page"));
+        fixture.click(&target);
+        fixture.settle();
+    };
+    click(&id.to_string());
+    click("Delete…");
+    click("Cancel");
+    assert!(kept.join("disk.qcow2").is_file());
+    click("Delete…");
+    click("Delete disk");
+    assert!(!kept.exists());
+    let said = app.borrow().0.as_ref().expect("desktop").message.clone();
+    assert!(said.contains("freed"), "{said}");
+    assert!(!names(&fixture).iter().any(|name| name == &id.to_string()), "the row is gone");
+    assert!(names(&fixture).iter().any(|name| name.starts_with("Disks 0 B")), "{:?}", names(&fixture));
 }

@@ -541,7 +541,7 @@ impl Desktop {
         self.support = None;
         self.preview = None;
         self.confirm_remove = false;
-        self.confirm_disk_trash = None;
+        self.confirm_delete_files = None;
         self.confirm_power = None;
         self.files = None;
         self.message.clear();
@@ -569,7 +569,10 @@ impl Desktop {
             }
             Command::Updates => self.updates.check_now(),
             Command::Support => self.show_support(selected),
-            Command::Remove => self.confirm_remove = true,
+            Command::Remove => {
+                self.confirm_remove = true;
+                self.focus_question = true;
+            }
             Command::Console => {
                 if let Some(id) = selected {
                     self.front(id);
@@ -1197,115 +1200,148 @@ impl Desktop {
         let fw = firmware.as_ref().map_or(cfg.firmware.label(), |f| f.label());
         if self.confirm_remove {
             let live = running.is_some() || background;
-            // Only a QEMU disk moves to BoxCraft's Trash. The definition of any other can still be removed. A running
-            // guest's disk moves once its power is off and its QEMU has released the disk.
-            let can_trash = (PERSISTENT_HOST || APPLE_MANAGED_HOST)
-                && engine == Some(boxcraft_engine::DiskEngine::Qemu)
+            // Removing with its files deletes the machine folder of any engine BoxCraft manages here. A running
+            // guest's folder goes once its power is off and its engine has released the disk.
+            let can_delete = (PERSISTENT_HOST || APPLE_MANAGED_HOST || HYPERV_MANAGED_HOST)
+                && engine.is_some()
                 && attached
                 && self.job.is_none();
-            let confirm_trash = self.confirm_disk_trash == Some(id);
+            let usage = if attached { self.manager.disk_usage(id).ok() } else { None };
+            let size = usage.as_ref().map_or_else(|| "its space".to_owned(), |(_, used)| activity::bytes(*used));
+            let deleting = self.confirm_delete_files == Some(id);
+            let focus = std::mem::take(&mut self.focus_question);
             let mut result = None;
-            // Power off a running guest, and remove it once it has stopped.
+            // Power off a running guest, and remove it once it has stopped. True deletes its files then.
             let mut stop = None;
-            if confirm_trash {
-                if live {
-                    Text::new("Power off, remove this machine and move its disk to BoxCraft Trash?").show(ui);
-                    caption(
-                        ui,
-                        "Power is cut first: unsaved work will be lost and the guest disk may be damaged. The disk moves once the guest's QEMU has exited and released it. If it is still held after 30 seconds, the machine is not removed and the status line says why.",
-                    );
+            if deleting {
+                Text::new(if live {
+                    format!("Power off {} and delete its files for good?", cfg.name)
                 } else {
-                    Text::new("Remove this machine and move its disk to BoxCraft Trash?").show(ui);
-                }
+                    format!("Delete {} and its files for good?", cfg.name)
+                })
+                .show(ui);
                 caption(
                     ui,
-                    "The managed disk, snapshots, and EFI state move together. External ISOs are kept. Space is not freed until you empty Trash in Disks and media.",
+                    &format!(
+                        "This frees {size} at once and cannot be undone. The disk, snapshots, firmware variables, TPM \
+                         state, saved state and logs in this folder are deleted. External ISOs are kept."
+                    ),
                 );
+                if live {
+                    caption(
+                        ui,
+                        "Power is cut first: unsaved work is lost. The files are deleted once the guest has stopped and released its disk. If it still holds the disk after 30 seconds, nothing is removed and the status line says why.",
+                    );
+                }
+                if let Some((dir, _)) = &usage {
+                    folder_line(ui, dir);
+                }
                 ui.horizontal_wrapped(|ui| {
-                    let label = if live { "Power off and move disk to Trash" } else { "Move disk to Trash" };
-                    if Button::new(label)
-                        .icon(IconId::new("trash"))
-                        .variant(Variant::DANGER)
-                        .enabled(can_trash)
-                        .show(ui)
-                        .clicked()
-                    {
+                    let label = if live { "Power off and delete files" } else { "Delete files" };
+                    if action(ui, label, "trash", Variant::DANGER) {
                         if live {
                             stop = Some(true);
                         } else {
-                            result = Some(
-                                self.manager
-                                    .remove_with_disk(id)
-                                    .map(|outcome| format!("Machine removed. {}", trash_note(outcome))),
-                            );
+                            result = Some(self.manager.remove_deleting_files(id).map(removed_note));
                         }
                     }
-                    if Button::new("Back").show(ui).clicked() {
-                        self.confirm_disk_trash = None;
+                    let back =
+                        Button::new("Back").icon(IconId::new("arrow_left_fixed")).variant(Variant::SECONDARY).show(ui);
+                    // The keyboard lands on the button that deletes nothing.
+                    if focus {
+                        back.response.request_focus();
+                    }
+                    if back.clicked() {
+                        self.confirm_delete_files = None;
+                        self.focus_question = true;
                     }
                 });
             } else {
+                Text::new(if live {
+                    format!("Power off and remove {}?", cfg.name)
+                } else {
+                    format!("Remove {}?", cfg.name)
+                })
+                .show(ui);
                 if live {
-                    Text::new("Power off and remove this machine?").show(ui);
                     caption(
                         ui,
                         "This machine is running. Removing it cuts power first: unsaved work will be lost and the guest disk may be damaged.",
                     );
-                } else {
-                    Text::new("Remove this machine definition?").show(ui);
                 }
-                if attached && let Ok(dir) = self.manager.disk_dir(id) {
-                    let size = self.manager.disk_usage(id).map_or(String::new(), |(_, used)| {
-                        format!(" and keep using {} on this computer", activity::bytes(used))
-                    });
+                if let Some((dir, _)) = &usage {
                     caption(
                         ui,
                         &format!(
-                            "If you remove only the definition, its disk and snapshots stay in this folder{size}:"
+                            "Its files take {size} on this computer. Keep them to restore the machine later from Disks \
+                             and media, or delete them to free the space."
                         ),
                     );
-                    // A path has no spaces to wrap at and ran off the page. On one line it shows whole when pointed at.
-                    Text::new(dir.display().to_string())
-                        .shade(Shade::Muted)
-                        .elide(craft_ui::display::Elide::Middle)
-                        .show(ui);
+                    folder_line(ui, dir);
                 } else {
-                    caption(ui, "Files on disk and external ISOs will be kept.");
+                    caption(ui, "It has no disk. External ISOs are kept.");
                 }
+                let mut keep = false;
+                let mut delete = false;
+                let mut cancel = false;
                 ui.horizontal_wrapped(|ui| {
-                    let only = if live { "Power off and remove definition only" } else { "Remove definition only" };
-                    if action(ui, only, "trash", Variant::DANGER) {
-                        if live {
-                            stop = Some(false);
-                        } else {
-                            result = Some(
-                                self.manager
-                                    .remove(id)
-                                    .map(|kept| format!("Machine definition removed. {}", kept_note(kept)))
-                                    .map_err(|err| err.to_string()),
-                            );
-                        }
+                    if attached {
+                        let label = if live { "Power off and keep its files" } else { "Keep its files" };
+                        keep = action(ui, label, "folder", Variant::SECONDARY);
+                        let label = if live { "Power off and delete its files…" } else { "Delete its files…" };
+                        delete = can_delete && action(ui, label, "trash", Variant::DANGER);
+                    } else {
+                        let label = if live { "Power off and remove" } else { "Remove machine" };
+                        keep = action(ui, label, "trash", Variant::DANGER);
                     }
-                    let trash = if live { "Power off and trash disk…" } else { "Remove and trash disk…" };
-                    if can_trash && Button::new(trash).variant(Variant::SECONDARY).show(ui).clicked() {
-                        self.confirm_disk_trash = Some(id);
+                    let stay = Button::new("Cancel").icon(IconId::new("x_circle")).variant(Variant::SECONDARY).show(ui);
+                    if focus {
+                        stay.response.request_focus();
                     }
-                    if Button::new("Cancel").show(ui).clicked() {
-                        self.confirm_remove = false;
-                        self.confirm_disk_trash = None;
-                    }
+                    cancel = stay.clicked();
                 });
+                // Said beside the choices, not only when pointed at.
+                if attached && !can_delete {
+                    caption(
+                        ui,
+                        if self.job.is_some() {
+                            "Its files can be deleted once the current task has finished."
+                        } else {
+                            "BoxCraft cannot delete this machine's files here. Keep them, and delete the folder yourself to free the space."
+                        },
+                    );
+                }
+                if keep {
+                    if live {
+                        stop = Some(false);
+                    } else {
+                        result = Some(
+                            self.manager
+                                .remove(id)
+                                .map(|kept| format!("Machine removed. {}", kept_note(kept)))
+                                .map_err(|err| err.to_string()),
+                        );
+                    }
+                }
+                if delete {
+                    self.confirm_delete_files = Some(id);
+                    self.focus_question = true;
+                }
+                if cancel {
+                    self.confirm_remove = false;
+                    self.confirm_delete_files = None;
+                }
             }
-            if let Some(trash) = stop {
+            if let Some(delete) = stop {
                 self.confirm_remove = false;
-                self.confirm_disk_trash = None;
+                self.confirm_delete_files = None;
                 match self.session.as_mut().filter(|r| r.id == id) {
                     Some(running) => running.power_off_now(),
                     None => self.begin(id, Request::Power(Control::PowerOff)),
                 }
-                self.remove_when_off = Some(crate::RemoveWhenOff { id, trash, waited: None });
-                self.message = if trash {
-                    "Powering off. The machine is removed and its disk moved to BoxCraft Trash once it has stopped."
+                self.remove_when_off = Some(crate::RemoveWhenOff { id, delete, waited: None });
+                self.message = if delete {
+                    "Powering off. The machine is removed and its files deleted once it has stopped."
                 } else {
                     "Powering off. The machine is removed once it has stopped."
                 }
@@ -2044,15 +2080,17 @@ fn native_pick(
     }
 }
 
-/// Where a removed machine's disk went, for the status line.
-pub(super) fn trash_note(outcome: boxcraft_engine::DiskRemoval) -> String {
+/// What removing a machine with its files freed, for the status line, which reads it out.
+pub(super) fn removed_note(outcome: boxcraft_engine::DiskRemoval) -> String {
     match outcome {
-        boxcraft_engine::DiskRemoval::MovedToTrash { path } => {
-            format!("Disk kept in BoxCraft Trash at {}.", path.display())
+        boxcraft_engine::DiskRemoval::Deleted { bytes_freed, .. } => {
+            format!("Machine removed and its files deleted. {} freed.", activity::bytes(bytes_freed))
         }
-        boxcraft_engine::DiskRemoval::Kept { path, reason } => {
-            format!("The disk stayed at {}. {reason}", path.display())
-        }
+        boxcraft_engine::DiskRemoval::Kept { path, reason } => format!(
+            "Machine removed, but its files were not all deleted. {reason} Disks and media lists what is left at {}.",
+            path.display()
+        ),
+        boxcraft_engine::DiskRemoval::NoFolder => "Machine removed. It had no files to delete.".into(),
     }
 }
 
@@ -2060,12 +2098,17 @@ pub(super) fn trash_note(outcome: boxcraft_engine::DiskRemoval) -> String {
 pub(super) fn kept_note(kept: Option<boxcraft_engine::KeptDisk>) -> String {
     match kept {
         Some(kept) => format!(
-            "Its folder and disk were kept at {} ({} on this computer). File → Disks and media lists kept disks, makes one a machine again or moves it to BoxCraft Trash, as `boxcraft-cli kept-disks` does.",
+            "Its files were kept at {} ({} on this computer). File → Disks and media lists kept disks, restores one as a machine or deletes it, as `boxcraft-cli kept-disks` does.",
             kept.path.display(),
             activity::bytes(kept.bytes_on_host)
         ),
         None => "It had no disk folder. External ISOs were kept.".into(),
     }
+}
+
+/// A machine folder's path, on one line, whole when pointed at. A path has no spaces to wrap at.
+fn folder_line(ui: &mut Ui, dir: &std::path::Path) {
+    Text::new(dir.display().to_string()).shade(Shade::Muted).elide(craft_ui::display::Elide::Middle).show(ui);
 }
 
 #[cfg(target_os = "macos")]
