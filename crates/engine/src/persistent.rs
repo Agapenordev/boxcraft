@@ -186,14 +186,43 @@ mod qemu {
             }
             Instance::load(&self.disk_dir(id)?, id)
         }
-        /// An Apple or Hyper-V disk is in use while its guest holds the lock on its identity file.
+        /// An Apple or Hyper-V disk is in use while its guest holds the lock on its identity file. A Hyper-V
+        /// disk is also in use while the guest BoxCraft left running in Hyper-V has it.
         fn native_running(&self, id: MachineId) -> Result<bool, String> {
             #[cfg(target_os = "macos")]
             return storage::apple_disk_busy(&self.path, id).map_err(|e| e.to_string());
             #[cfg(target_os = "windows")]
-            return storage::disk_busy(&self.path, id).map_err(|e| e.to_string());
+            return Ok(
+                storage::disk_busy(&self.path, id).map_err(|e| e.to_string())? || self.hyperv_background(id).is_some()
+            );
             #[cfg(target_os = "linux")]
             Err(format!("Machine {id} has no native disk"))
+        }
+        /// The disk of a Hyper-V guest BoxCraft left running, and what Hyper-V says about it. Only a machine whose
+        /// disk folder has the marker is asked about, and none while a session holds the disk's lock. A guest
+        /// found off has its VM removed here; its disk stays.
+        #[cfg(target_os = "windows")]
+        pub(crate) fn hyperv_background(
+            &self,
+            id: MachineId,
+        ) -> Option<(std::path::PathBuf, boxcraft_host::hyperv_vm::State)> {
+            use boxcraft_host::hyperv_vm;
+            if !self.native_disk(id) || storage::disk_busy(&self.path, id).unwrap_or(true) {
+                return None;
+            }
+            let image = self.disk_dir(id).ok()?.join(storage::HYPERV_IMAGE);
+            if !hyperv_vm::marker(&image).exists() {
+                return None;
+            }
+            match hyperv_vm::query(&image) {
+                Ok(state) if state.holds_disk() => Some((image, state)),
+                Ok(_) => {
+                    let _ = hyperv_vm::remove(&image);
+                    None
+                }
+                // Hyper-V did not answer. The disk counts as in use rather than be risked.
+                Err(_) => Some((image, hyperv_vm::State::Changing)),
+            }
         }
         /// The machine folder of a running Apple disk guest, where a detached one keeps its control socket.
         #[cfg(target_os = "macos")]
@@ -213,6 +242,10 @@ mod qemu {
             #[cfg(target_os = "macos")]
             if let Some(dir) = self.apple_guest(id) {
                 return boxcraft_host::vz::capture(&dir);
+            }
+            #[cfg(target_os = "windows")]
+            if let Some((image, _)) = self.hyperv_background(id) {
+                return boxcraft_host::hyperv_vm::screenshot(&image);
             }
             self.instance(id)?.capture()
         }
@@ -314,6 +347,10 @@ mod qemu {
                 return live.state();
             }
             if self.native_disk(id) {
+                #[cfg(target_os = "windows")]
+                if let Some((_, state)) = self.hyperv_background(id) {
+                    return Ok(state.label().into());
+                }
                 let running = self.native_running(id)?;
                 // Only a detached Apple guest says whether it is paused. One in the desktop's console counts as running.
                 #[cfg(target_os = "macos")]
@@ -380,12 +417,21 @@ mod qemu {
         pub(crate) fn not_suspended(&self, id: MachineId) -> Result<(), String> {
             if self.is_suspended(id) { Err(SUSPENDED_FIRST.into()) } else { Ok(()) }
         }
-        /// A running QEMU session whose console a client can open. A guest of the host's own engine
-        /// that runs detached has a control channel and no console to open.
+        /// A running QEMU session whose console a client can open, or a Hyper-V disk guest BoxCraft left
+        /// running. An Apple guest that runs detached has a control channel and no console to open.
         pub fn can_reconnect(&self, id: MachineId) -> bool {
+            #[cfg(target_os = "windows")]
+            if self.hyperv_background(id).is_some() {
+                return true;
+            }
             self.instance(id).is_ok_and(|run| run.running())
         }
         pub fn reconnect(&self, id: MachineId) -> Result<LiveSession, String> {
+            #[cfg(target_os = "windows")]
+            if let Some((image, _)) = self.hyperv_background(id) {
+                let nat = self.get(id).map_err(|e| e.to_string())?.config.network == crate::Network::Nat;
+                return boxcraft_host::reconnect_hyperv(&image, nat);
+            }
             self.instance(id)?.attach()
         }
         /// Press one key, alone or with modifiers held. Ctrl+Alt+Delete needs `confirm`.
@@ -449,6 +495,10 @@ mod qemu {
             #[cfg(target_os = "macos")]
             if let Some(dir) = self.apple_guest(id) {
                 return boxcraft_host::vz::control(&dir, action);
+            }
+            #[cfg(target_os = "windows")]
+            if let Some((image, _)) = self.hyperv_background(id) {
+                return boxcraft_host::hyperv_vm::control(&image, action);
             }
             // Cutting the power of a suspended guest is dropping its saved memory.
             if action == Control::PowerOff && self.is_suspended(id) && !self.is_running(id) {
@@ -586,10 +636,19 @@ mod qemu {
             if self.native_disk(id) {
                 return self.apple_start(id, iso, devices, false);
             }
-            // A Hyper-V guest lives inside its session, so nothing can start one and walk away.
+            // A Hyper-V disk guest starts in BoxCraft's console, which then lets go of it. Its VM runs on in the
+            // Hyper-V service.
             #[cfg(target_os = "windows")]
             if self.native_disk(id) {
-                return Err("On Windows a Hyper-V disk guest runs only while its console is open. Start it from the desktop, or with boxcraft-cli start, which waits for it.".into());
+                let mut session = self.start_hyperv(id, iso, devices, true)?;
+                session.release_console();
+                if !session.persistent() {
+                    return Err(
+                        "The guest stopped before it could run in the background. Start it with Start VM to see why."
+                            .into(),
+                    );
+                }
+                return Ok(session);
             }
             self.launch_manual(id, iso, devices, None)
         }

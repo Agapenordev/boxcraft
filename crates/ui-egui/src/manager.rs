@@ -465,11 +465,8 @@ const MACOS_INSTALL_NOTE: &str =
 const MACOS_NO_ISO: &str = "A macOS guest installs from Apple's restore image, not an ISO. Use Install macOS….";
 const NO_CONSOLE: &str = "This guest runs in the background without a console this window can open. Its power buttons work from here and the preview shows its screen. To use it in this window, shut it down and start it here.";
 /// Why no machine starts in the background on a host where a guest ends with its console.
-const NO_BACKGROUND_HOST: &str = if HYPERV_MANAGED_HOST {
-    "On Windows a guest runs only while its console is open, so it cannot start in the background. Use Start VM."
-} else {
-    "On this computer a guest runs only while its console is open, so it cannot start in the background."
-};
+const NO_BACKGROUND_HOST: &str =
+    "On this computer a guest runs only while its console is open, so it cannot start in the background.";
 /// Said beside the choice, before it is taken, for a disk of the host's own engine.
 const BACKGROUND_NO_CONSOLE: &str = "Start in background runs this machine without a console. Its disk uses Apple Virtualization, so this window then shows its screen as a preview and sends power requests, but cannot open its console until the guest is shut down and started with Start VM. A QEMU disk guest can be reconnected instead.";
 /// The same for a QEMU disk, which keeps a console that can be opened later.

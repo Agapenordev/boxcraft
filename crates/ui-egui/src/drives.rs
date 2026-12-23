@@ -243,8 +243,8 @@ fn run(
                 return Err("On this computer a guest runs only while its console is open.".into());
             }
             let resumed = manager.is_suspended(id);
-            // The engine call behind `boxcraft-cli start`: no console is kept and the guest outlives its caller.
-            let session = manager.start_foreground(id, None, &devices)?;
+            // No console is kept and the guest outlives its caller. A Hyper-V disk guest's VM runs on in Hyper-V.
+            let session = manager.start(id, None, &devices)?;
             Ok(leave_running(&manager, id, session, resumed))
         }
         Request::Encryption { old, new } => manager
