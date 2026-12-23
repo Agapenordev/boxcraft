@@ -312,3 +312,88 @@ fn the_guests_own_report_is_read_from_its_items_and_nothing_else() {
     assert_eq!(guest_line(&[item("FullyQualifiedDomainName", "lab").as_str()]), "");
     assert_eq!(guest_line(&["<INSTANCE><PROPERTY NAME=\"Name\""]), "");
 }
+
+#[test]
+fn the_cable_and_a_file_copy_change_only_this_guests_settings() {
+    let mut hyper_v = fake(2);
+    let port = |vm: &str| {
+        object(
+            "Msvm_EthernetPortAllocationSettingData",
+            &format!("port-{vm}"),
+            &[("InstanceID", text(&format!(r"Microsoft:{vm}\C3F1"))), ("EnabledState", Value::U16(2))],
+        )
+    };
+    hyper_v.objects.push(port(OURS));
+    hyper_v.objects.push(object(
+        "Msvm_GuestServiceInterfaceComponentSettingData",
+        "gsi",
+        &[("InstanceID", text(&format!(r"Microsoft:{OURS}\6C09BB55"))), ("EnabledState", Value::U16(3))],
+    ));
+    hyper_v.objects.push(object("Msvm_GuestFileService", "copier", &[("SystemName", text(OURS))]));
+    let vm = ours(&hyper_v);
+    let (_tx, _rx, link, _events) = console();
+    assert_eq!(
+        act(&hyper_v, &vm, Control::Link(false), &link).unwrap(),
+        Done::On(Some(Said::Message("Network disconnected".into())))
+    );
+    let Some(Value::List(changed)) = hyper_v.arg("ModifyResourceSettings", "ResourceSettings").pop() else { panic!() };
+    let [Value::Text(port)] = changed.as_slice() else { panic!("one port: {changed:?}") };
+    assert!(port.contains(OURS) && port.contains(r#"NAME="EnabledState" TYPE="uint16"><VALUE>3<"#), "{port}");
+    // A file copy turns the Guest Service Interface on, then copies without replacing an existing file.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, b"12345").unwrap();
+    *link.paste.lock().unwrap() = Some(format!("copy\t{}\tC:\\Users\\me", file.display()));
+    let Done::On(Some(Said::Message(sent))) = act(&hyper_v, &vm, Control::SendFile, &link).unwrap() else { panic!() };
+    assert!(sent.starts_with("Sent 5 bytes"), "{sent}");
+    let Some(Value::List(copied)) = hyper_v.arg("CopyFilesToGuest", "CopyFileToGuestSettings").pop() else { panic!() };
+    let [Value::Text(setting)] = copied.as_slice() else { panic!() };
+    assert!(setting.contains(r#"NAME="OverwriteExisting" TYPE="boolean"><VALUE>FALSE<"#), "{setting}");
+    assert_eq!(hyper_v.methods().iter().filter(|m| *m == "ModifyResourceSettings").count(), 2);
+    // Nothing queued: nothing is sent.
+    assert_eq!(act(&hyper_v, &vm, Control::SendFile, &link).unwrap(), Done::On(None));
+}
+
+#[test]
+fn a_capture_is_the_guests_screen_and_nothing_without_one() {
+    let hyper_v = fake(2);
+    let frame = capture(&hyper_v, &ours(&hyper_v)).unwrap();
+    assert_eq!((frame.width, frame.height), (2, 1));
+    let mut dark = fake(2);
+    dark.objects.retain(|o| o.class != "Msvm_VideoHead");
+    assert!(capture(&dark, &ours(&dark)).is_err());
+    assert!(!dark.methods().contains(&"GetVirtualSystemThumbnailImage".to_owned()));
+}
+
+#[test]
+fn the_console_follows_a_pause_made_elsewhere_and_passes_on_the_guests_report() {
+    let mut hyper_v = fake(32768);
+    let item = |name: &str, data: &str| {
+        Value::Text(format!(
+            r#"<INSTANCE CLASSNAME="Msvm_KvpExchangeDataItem"><PROPERTY NAME="Data" TYPE="string"><VALUE>{data}</VALUE></PROPERTY><PROPERTY NAME="Name" TYPE="string"><VALUE>{name}</VALUE></PROPERTY></INSTANCE>"#
+        ))
+    };
+    hyper_v.objects.push(object(
+        "Msvm_KvpExchangeComponent",
+        "kvp",
+        &[
+            ("SystemName", text(OURS)),
+            (
+                "GuestIntrinsicExchangeItems",
+                Value::List(vec![item("OSName", "Alpine Linux"), item("NetworkAddressIPv4", "10.0.0.5")]),
+            ),
+        ],
+    ));
+    let vm = Vm { state: State::Running, ..ours(&hyper_v) };
+    let (tx, rx, link, events) = console();
+    let tx = RefCell::new(Some(tx));
+    serve(&hyper_v, &vm, &rx, &link, &|| {
+        tx.borrow_mut().take();
+    });
+    let said: Vec<_> = events.try_iter().collect();
+    assert!(matches!(said[..], [Notice::Running, Notice::Paused, Notice::Guest(_)]), "{said:?}");
+    let Notice::Guest(guest) = &said[2] else { unreachable!() };
+    assert_eq!((guest.os.as_str(), guest.addresses.as_slice()), ("Alpine Linux", &["10.0.0.5".to_owned()][..]));
+    // Paused: no picture is taken.
+    assert!(!hyper_v.methods().contains(&"GetVirtualSystemThumbnailImage".to_owned()));
+}
