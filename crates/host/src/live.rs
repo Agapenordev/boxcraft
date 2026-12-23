@@ -496,8 +496,9 @@ pub fn boot_hyperv_disk(
     config.validate().map_err(|e| e.to_string())?;
     crate::cpus_fit(config)?;
     crate::memory_exists(config)?;
-    crate::no_secure_boot(config)?;
     let firmware = compatibility(config)?;
+    // Hyper-V gives a UEFI disk guest the saved TPM and Secure Boot. Anything it cannot do is refused here.
+    let security = crate::hyperv_security::plan(config, firmware)?;
     let local = |path: &Path| {
         let path = path.to_str().ok_or("Expected a Unicode image path")?;
         let path = path.strip_prefix(r"\\?\").unwrap_or(path);
@@ -521,6 +522,9 @@ pub fn boot_hyperv_disk(
             return Err(report.blocked.unwrap_or_else(|| "Hyper-V lists no GPU it can partition.".into()));
         }
     }
+    // The script announces the VM it defined and waits, so BoxCraft can change it through WMI while it is off.
+    // It calls that step the GPU partition's, and BoxCraft also sets the TPM and Secure Boot there.
+    let prepare = gpu || security.wanted();
     let disk = local(image)?;
     // After a guest was left running: a VM left powered off is removed first, and one that still runs keeps
     // the disk. Without the marker nothing is asked, so a start that never used this is as before.
@@ -530,7 +534,7 @@ pub fn boot_hyperv_disk(
     }
     let mut command = super::platform::command(if embedded { "console" } else { "live" })?;
     command
-        .env("BOXCRAFT_GPU", if gpu { "1" } else { "0" })
+        .env("BOXCRAFT_GPU", if prepare { "1" } else { "0" })
         .env("BOXCRAFT_FIRMWARE", firmware.label())
         .env("BOXCRAFT_NAT", if nat { "1" } else { "0" })
         .env("BOXCRAFT_MAC", mac(id).replace(':', ""))
@@ -554,8 +558,8 @@ pub fn boot_hyperv_disk(
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Cannot start the Hyper-V console ({e})"))?;
-        if gpu {
-            add_gpu_partition(&mut child)?;
+        if prepare {
+            prepare_vm(&mut child, gpu, security)?;
         }
         let console = super::hyperv::attach(&mut child)?;
         return Ok(LiveSession {
@@ -569,11 +573,11 @@ pub fn boot_hyperv_disk(
             hyperv_disk: Some(disk),
         });
     }
-    let piped = || if gpu { Stdio::piped() } else { Stdio::null() };
+    let piped = || if prepare { Stdio::piped() } else { Stdio::null() };
     let mut child =
         command.stdin(piped()).stdout(piped()).spawn().map_err(|e| format!("Cannot open the Hyper-V console ({e})"))?;
-    if gpu {
-        add_gpu_partition(&mut child)?;
+    if prepare {
+        prepare_vm(&mut child, gpu, security)?;
         // The script reads nothing more and writes nothing more there. Its input closes with this handle.
         drop(child.stdin.take());
         if let Some(mut rest) = child.stdout.take() {
@@ -609,10 +613,15 @@ pub fn reconnect_hyperv(image: &Path, nat: bool) -> Result<LiveSession, String> 
     })
 }
 
-/// Wait for the script to define the VM, add its GPU partition through WMI while it is off, then let the
-/// script start it. On failure the script removes the VM it created and the disk is left as it was.
+/// Wait for the script to define the VM, give it Secure Boot, a TPM and a GPU partition through WMI while it
+/// is off, as the machine asks, then let the script start it. On failure the script removes the VM it created
+/// and the disk is left as it was.
 #[cfg(target_os = "windows")]
-fn add_gpu_partition(child: &mut std::process::Child) -> Result<(), String> {
+fn prepare_vm(
+    child: &mut std::process::Child,
+    gpu: bool,
+    security: crate::hyperv_security::Security,
+) -> Result<(), String> {
     use std::io::{Read, Write};
     let mut stdout = child.stdout.take().ok_or("The Hyper-V script has no output")?;
     // One line, read a byte at a time so nothing after it is taken from the console's reader.
@@ -622,8 +631,12 @@ fn add_gpu_partition(child: &mut std::process::Child) -> Result<(), String> {
         line.push(byte[0]);
     }
     child.stdout = Some(stdout);
-    let added =
-        crate::gpu_partition::announced(&String::from_utf8_lossy(&line)).and_then(crate::gpu_partition::assign_to);
+    let added = crate::gpu_partition::announced(&String::from_utf8_lossy(&line)).and_then(|vm| {
+        if security.wanted() {
+            crate::hyperv_security::apply_to(vm.clone(), security)?;
+        }
+        if gpu { crate::gpu_partition::assign_to(vm) } else { Ok(()) }
+    });
     if let Some(stdin) = child.stdin.as_mut() {
         let _ = writeln!(stdin, "{}", if added.is_ok() { "go" } else { "stop" }).and_then(|()| stdin.flush());
     }

@@ -37,6 +37,9 @@ pub enum Value {
     Real(f64),
     Text(String),
     List(Vec<Value>),
+    /// An embedded object: an out parameter such as a new key protector, or, given with its path, an
+    /// in parameter the provider takes as an object rather than as CIM-XML text.
+    Object(Box<Object>),
 }
 
 impl Value {
@@ -277,7 +280,7 @@ pub fn announced(line: &str) -> Result<String, String> {
     if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Ok(id.to_ascii_uppercase());
     }
-    Err("Hyper-V ended before the VM was defined, so no GPU partition was added.".into())
+    Err("Hyper-V ended before the VM was defined, so nothing was added to it.".into())
 }
 
 /// What a Hyper-V method's return code means, from Microsoft's method pages.
@@ -533,7 +536,7 @@ pub fn embedded(object: &Object) -> String {
     let mut xml = format!(r#"<INSTANCE CLASSNAME="{}">"#, escape(&object.class));
     for (name, value) in &object.props {
         match value {
-            Value::Null => {}
+            Value::Null | Value::Object(_) => {}
             Value::List(items) => {
                 let Some(kind) = items.iter().find_map(cim_type) else { continue };
                 xml += &format!(r#"<PROPERTY.ARRAY NAME="{}" TYPE="{kind}"><VALUE.ARRAY>"#, escape(name));
@@ -554,7 +557,7 @@ pub fn embedded(object: &Object) -> String {
 
 fn cim_type(value: &Value) -> Option<&'static str> {
     Some(match value {
-        Value::Null | Value::List(_) => return None,
+        Value::Null | Value::List(_) | Value::Object(_) => return None,
         Value::Bool(_) => "boolean",
         Value::U8(_) => "uint8",
         Value::U16(_) => "uint16",
@@ -590,7 +593,7 @@ fn scalar(value: &Value) -> String {
         Value::I64(n) => n.to_string(),
         Value::Real(n) => n.to_string(),
         Value::Text(text) => text.clone(),
-        Value::Null | Value::List(_) => String::new(),
+        Value::Null | Value::List(_) | Value::Object(_) => String::new(),
     }
 }
 

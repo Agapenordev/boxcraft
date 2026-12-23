@@ -376,6 +376,6 @@ fn only_a_vm_announcement_lets_the_partition_be_added() {
     assert_eq!(announced(&format!("V {}\r\n", VM.to_lowercase())).as_deref(), Ok(VM));
     assert_eq!(announced("E This disk is already in use.").unwrap_err(), "This disk is already in use.");
     for odd in ["", "V ", "V x' OR 1=1", "F 640 480 12", "N running"] {
-        assert!(announced(odd).unwrap_err().contains("no GPU partition"), "{odd}");
+        assert!(announced(odd).unwrap_err().contains("nothing was added"), "{odd}");
     }
 }

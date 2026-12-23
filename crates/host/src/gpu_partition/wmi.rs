@@ -40,13 +40,15 @@ fn value(variant: Variant) -> Value {
         Variant::R4(n) => Value::Real(n.into()),
         Variant::R8(n) => Value::Real(n),
         Variant::Array(items) => Value::List(items.into_iter().map(value).collect()),
-        Variant::Empty | Variant::Null | Variant::Unknown(_) | Variant::Object(_) => Value::Null,
+        Variant::Object(found) => object(found).map_or(Value::Null, |found| Value::Object(Box::new(found))),
+        Variant::Empty | Variant::Null | Variant::Unknown(_) => Value::Null,
     }
 }
 
 fn variant(value: &Value) -> Variant {
     match value {
-        Value::Null => Variant::Null,
+        // `Wmi::call` passes an object by its path. Nothing else reaches here with one.
+        Value::Null | Value::Object(_) => Variant::Null,
         Value::Bool(b) => Variant::Bool(*b),
         Value::U8(n) => Variant::UI1(*n),
         Value::U16(n) => Variant::UI2(*n),
@@ -86,7 +88,14 @@ impl Cim for Wmi {
         let input = signature.map(|s| s.spawn_instance()).transpose().map_err(text)?;
         if let Some(input) = &input {
             for (name, value) in args {
-                input.put_property(name, variant(value)).map_err(text)?;
+                let value = match value {
+                    // The provider takes this one as an object, so the live object at its path is passed.
+                    Value::Object(given) if !given.path.is_empty() => {
+                        Variant::Object(self.0.get_object(&given.path).map_err(text)?)
+                    }
+                    value => variant(value),
+                };
+                input.put_property(name, value).map_err(text)?;
             }
         }
         match self.0.exec_method(path, method, input.as_ref()).map_err(text)? {
