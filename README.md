@@ -20,12 +20,13 @@
 <p align="center">
   A Rust alternative to VirtualBox for people who want to keep their VMs on their own machines:
   a familiar machine manager, a short path from ISO to desktop and a scriptable engine. It uses the
-  virtualization your computer already has: KVM with QEMU on Linux, Hyper-V on Windows and
-  Apple's Virtualization framework on macOS.
+  virtualization your computer already has: QEMU/KVM on Linux, Hyper-V and QEMU/WHPX on Windows,
+  and Apple Virtualization and QEMU/HVF on macOS. On Apple silicon, QEMU also runs x86 guests
+  through software emulation.
 </p>
 
 <p align="center">
-  <a href="#status"><img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-c2571a?style=flat-square"></a>
+  <a href="#status"><img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-c2571a?style=flat-square"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-b83a24?style=flat-square&logo=rust&logoColor=white">
   <a href="#status"><img alt="Hosts: Linux, Windows and macOS, each with its own limits" src="https://img.shields.io/badge/hosts-Linux%20%C2%B7%20Windows%20%C2%B7%20macOS-555555?style=flat-square"></a>
   <a href="docs/MCP.md"><img alt="MCP server for agents" src="https://img.shields.io/badge/agents-MCP%20server-555555?style=flat-square"></a>
@@ -56,12 +57,12 @@
 </p>
 
 > [!NOTE]
-> **BoxCraft is an experiment.** No release has been published yet, so you
-> [build it from source](#quick-start). The release workflow already builds Linux, macOS, Windows
-> and FreeBSD packages, and nightly builds are being set up: see [Downloads](#downloads).
-> Linux x86-64 does the most. Windows and macOS do less: see
-> [Status](#status). Use trusted media, and do not rely on BoxCraft to contain a hostile guest:
-> read the [security notes](SECURITY.md) first.
+> **BoxCraft is in active pre-release development.** Create, install and run persistent virtual
+> machines today, including Linux, Windows 11 and macOS guests on supported hosts. Packaging and
+> nightly workflows are implemented, but no release has been published yet.
+> [Build from source](#quick-start) to try it. Capabilities vary by host and disk engine:
+> see [Status](#status) and the [guest compatibility tests](docs/GUESTS.md). Use trusted media;
+> BoxCraft is not a hardened sandbox for hostile guests. Read the [security notes](SECURITY.md).
 
 ## Why BoxCraft
 
@@ -105,9 +106,9 @@ lab between hosts.
 
 ## What works today
 
-**Build a new lab today.** Install Ubuntu Server unattended, boot another OS from an ISO, or take a
-snapshot before an experiment. What follows is checked on Linux x86-64 unless it names another
-host; the [Status](#status) table says what Windows and macOS can do.
+**Build and run a lab today.** Create persistent machines, install operating systems unattended,
+manage running guests, take snapshots and independent clones, and move machines between supported
+engines. See [Status](#status) for host-specific capabilities and the remaining validation.
 
 - **From an ISO to a working machine.** Choose **Download ISO** to browse
   [verified installers and vendor links](docs/CATALOG.md), including the operating systems
@@ -342,38 +343,58 @@ That part was written from the published documentation and has not been run agai
 
 ## Status
 
-BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64, is in progress. Each host has its own provider and its own limits:
+BoxCraft is a functioning, pre-release virtual machine manager, well beyond its original
+live-ISO prototype. The first installed-guest milestone has been demonstrated, with much of the
+everyday-workstation feature set implemented and exercised on real hosts. Release qualification
+and provider-specific parity are still in progress.
 
-| Host | Provider and display | Works today | Not there |
-| --- | --- | --- | --- |
-| **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment and 3D displays need physical hardware tests. Secure Boot has run only on firmware with no keys enrolled, which enforces nothing. Suspend to disk has not been run with KVM. Snapshots with memory are BIOS only. |
-| **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. From the CLI with QEMU and the Windows Hypervisor Platform, QCOW2 disks for BIOS machines with offline snapshots, clones, imports and exports. | Guided setup, port forwarding, import and export in the desktop, and device passthrough. A Hyper-V disk guest can keep running in the background and be reconnected, which has not been run on hardware yet ([Hyper-V guests in the background](docs/HOSTS.md#hyper-v-guests-in-the-background)). A live ISO runs only while its console is open. A UEFI disk gets the saved TPM and Secure Boot through Hyper-V, not yet run on hardware, and its TPM is new at every start ([TPM and Secure Boot on Hyper-V](docs/HOSTS.md#tpm-and-secure-boot-on-hyper-v)). |
-| **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, a serial port to a log or a socket, data disks, a kept disc, a floppy drive for x86 machines, automatic snapshots, a remote display, shared folders over 9p, clipboard text in the directions you allow, port forwarding, a guest that keeps running in the background, offline snapshots, and imports of other products' machines and disks. An Apple disk has shared folders and a shared clipboard. Debian, Ubuntu Server and Desktop and Fedora Server Arm64 images and Windows 11 on Arm through guided setup on a QEMU disk. [macOS guests](docs/HOSTS.md#macos-guests-on-a-mac-with-apple-silicon) from Apple's restore image, with Apple's paravirtualized GPU and Metal, installed from the CLI or the desktop. | Guided setup of x86 images, snapshots with memory, sound, a second monitor, disk encryption and traffic capture. Everything in the QEMU list for an Apple disk. A disk never changes its engine. |
-| **Linux Arm64** | KVM | Host probe only. | Booting a guest. |
-| **FreeBSD (x86-64, Arm64)** | None (`bhyve` planned); QEMU probed when installed | Library management, CLI, server and desktop compile and package (`.tar.gz` and `pkg(8)`); `host` reports `planned` and probes QEMU without inferring hypervisor support. | Booting a guest, managed disks and interactive desktop runtime verification (runtime unqualified). |
+### Host capabilities
 
-**What's missing everywhere:**
+| Host | Available today | Main limits and validation still needed |
+| --- | --- | --- |
+| **Linux x86-64** | QEMU/KVM, embedded console, persistent QCOW2 disks, manual and guided installation, BIOS/UEFI, offline and BIOS live-memory snapshots, clones, suspend, data disks, disk encryption, networking, guest integration, import/export and headless automation. | UEFI live-memory snapshots and linked clones are not implemented. Suspend still needs native KVM testing; bridged networking, real GPUs, USB/VFIO and Secure Boot with enrolled keys need broader hardware qualification. |
+| **macOS, Apple silicon** | Apple Virtualization and QEMU/HVF for Arm64; QEMU software emulation for x86/x86-64. Embedded console, persistent QEMU disks, offline snapshots with EFI variables, suspend, clones, resize, imports/exports, data disks, NAT, port forwarding, shared folders, clipboard and background reconnect. Guided Arm64 Linux and Windows 11 installs; macOS guests with Metal acceleration and unattended provisioning on macOS 27. | Apple raw disks have fewer disk operations and cannot reconnect to a detached console. Live-memory snapshots, disk encryption, bridged networking, broader device support and guided x86 installation remain restricted or unavailable. Secure Boot for Windows on Arm requires compatible firmware; enforcing-mode testing remains. |
+| **Windows x64** | Hyper-V desktop console with persistent VHDX disks, BIOS/UEFI, NAT, offline snapshots and full clones; QEMU/WHPX for live media. QEMU QCOW2 disk machines via CLI support persistent boots, offline snapshots, clones, resize, imports/exports and NAT or Host-only networking. | QEMU disk management in the desktop, guided setup on Windows hosts, port forwarding and broader device parity remain. Hyper-V background reconnect, UEFI Secure Boot/TPM and GPU partitioning are implemented but need real-host tests; Hyper-V TPM state does not survive power-off. |
+| **Linux Arm64** | KVM probing and library operations. | Guest boot and managed virtualization. |
+| **Windows Arm64** | Build support with unsupported QEMU paths excluded. | Native guest runtime and management qualification. |
+| **FreeBSD x86-64 / Arm64** | Workspace build and packaging paths (.tar.gz and pkg) for library management, CLI, server and desktop. | bhyve provider, guest boot, managed disks and desktop runtime qualification. |
 
-- Secure Boot firmware with Microsoft's keys that BoxCraft finds by itself on a Mac: Homebrew's QEMU has no Arm build
-  with Secure Boot, so Windows 11 on Arm passes Setup's own Secure Boot check only with
-  [one you install](docs/HOSTS.md#secure-boot-for-arm64-guests-on-a-mac), and guided setup skips that check otherwise.
-  On Linux a guided install on firmware with Microsoft's keys enrolled has not been run, and a
-  Hyper-V disk on Windows gets the TPM and Secure Boot but has not been run on hardware;
-- published releases and installers (the packages are built but none is published yet), signed
-  updates and guest tools of BoxCraft's own;
-- linked clones, and suspend to disk for Apple and Hyper-V disks;
-- bridged networking on a Mac and checked on Linux and Windows hardware, multiple network adapters
-  and a network editor;
-- more than two displays, seamless windows, and 3D acceleration off Linux except for a macOS
-  guest on a Mac, which has Apple's paravirtualized GPU with Metal. On Linux, 3D displays exist,
-  and Hyper-V GPU partitioning is offered for a Windows guest on Windows, but neither has been
-  run on a real GPU.
+### What has been demonstrated
 
-Disk encryption and a second monitor exist on Linux only.
+- **Linux:** Guided installations of Ubuntu Server and Desktop, Debian, Alpine, Fedora Server,
+  Rocky Linux, AlmaLinux, openSUSE, Arch and FreeBSD, with disk-only boots and persistence
+  checks on supported recipes. Windows 11 x64 installed through the guided workflow in BIOS
+  and UEFI with TPM configurations. See the [guided setup test results](docs/GUIDED-SETUP.md#boot-and-networking-checks).
+- **Apple silicon:** Guided Arm64 Linux installations, Windows 11 on Arm with a working NAT
+  connection and VirtIO drivers, and macOS 27.3.1 with Apple's paravirtualized GPU reached
+  usable systems. QEMU suspend/resume and UEFI snapshot restoration were exercised on real
+  guests. See [Arm64 guided setup](docs/GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac)
+  and [macOS guests](docs/HOSTS.md#macos-guests-on-a-mac-with-apple-silicon).
+- **Windows:** Hyper-V and QEMU booted a broad range of modern and legacy guests. Persistent
+  Alpine disks, QEMU snapshot restore and an independent clone were tested, as was migration
+  of a VirtualBox-created VDI with a sector-for-sector export comparison.
+  See [Windows guest tests](docs/GUESTS.md#windows-host-qemu).
+- **Migration and automation:** Cold VirtualBox and VMware machine imports, standalone
+  VDI/VHD/VMDK and OVF/OVA exchange work on supported QEMU paths, with source disks kept
+  unchanged and compared after conversion. The desktop, CLI, local MCP and REST interfaces
+  and SSH provider share the engine; each exposes its supported subset.
+  See [migration coverage](docs/STORAGE.md#virtualbox-migration-coverage).
 
-The [product spec](docs/SPEC.md), [feature matrix](docs/FEATURES.md),
-[hands-on reference audit](docs/REFERENCE-AUDIT.md) and [roadmap](ROADMAP.md) track the full scope
-and what remains.
+### Remaining work
+
+- First public signed release and nightly installers, and validation of packaged installation,
+  updates and recovery. Packaging entry points, nightly profile isolation and update checks exist.
+- Additional hardware and platform qualification: Secure Boot with enrolled keys, TPM state on
+  Hyper-V, GPU acceleration, USB/device passthrough, advanced networking and displays.
+- Broader migration for linked disks, snapshot chains and additional disk layouts, plus expanded
+  guest integration and cross-host remote controls.
+- Remaining advanced lab and connected-environment workflows. Full VirtualBox or Workstation Pro
+  equivalence is not yet claimed.
+
+The [feature matrix](docs/FEATURES.md), [product spec](docs/SPEC.md),
+[reference audit](docs/REFERENCE-AUDIT.md) and [roadmap](ROADMAP.md) distinguish working,
+partial and planned features. The dated [guest compatibility matrix](docs/GUESTS.md) records
+what actually booted or installed; an implemented feature does not imply it was tested on every provider.
 
 ## Documentation
 
