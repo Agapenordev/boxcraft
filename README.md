@@ -82,8 +82,8 @@ lab between hosts.
   with Ctrl, or Command on a Mac: N new machine, S settings, I inspect an appliance to import,
   O clone, L troubleshooting log, R remove, B start in the background, and for a guest in the
   background P pause or resume and T reset. **File → Disks and media…** lists every disk and disc the library keeps or points
-  at, with its size, the machine that uses it and what can be deleted, and is where Trash is
-  emptied ([storage guide](docs/STORAGE.md#see-every-disk-and-disc)). A control that is off says
+  at, with its size, the machine that uses it and what can be deleted. It is where Trash is
+  emptied, and where a disk kept by a removal can become a machine again ([storage guide](docs/STORAGE.md#see-every-disk-and-disc)). A control that is off says
   why when you point at it. BoxCraft is an independent
   clean-room project that works from public behavior and published formats; the rules are in
   [AGENTS.md](AGENTS.md).
@@ -126,11 +126,11 @@ host; the [Status](#status) table says what Windows and macOS can do.
     Ubuntu Server and Ubuntu Desktop 24.04.5 and 26.04.1 and Fedora Server 45; Ubuntu Desktop
     24.04.5 asks first and then downloads its kernel during setup. There `boxcraft-cli install`,
     and Guided setup in the desktop, also installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM and with Setup's Secure Boot check skipped. Windows
-    on Arm has no driver for the machine's VirtIO devices, so that install makes a driver disc from
-    the [VirtIO drivers](docs/BUNDLED-SOFTWARE.md#the-virtio-drivers-for-windows) a BoxCraft package
-    carries or, in a build from source, tells you and downloads the Fedora Project's VirtIO driver
-    disc and checks it, and adds its drivers during setup, in the CLI and the desktop alike;
-    `--no-virtio-drivers` declines. It also installs Windows 11 from Microsoft's English (United States) x64 image, which
+    on Arm has no drivers for the machine's VirtIO devices, so that install adds the network,
+    graphics and other VirtIO drivers and the QEMU guest agent during setup. A BoxCraft package
+    carries the drivers; a build without them first tells you, then downloads the Fedora
+    Project's VirtIO driver disc and checks it. `--no-virtio-drivers` declines, and Windows then
+    has no network. It also installs Windows 11 from Microsoft's English (United States) x64 image, which
     BoxCraft cannot verify: the review shows the file's SHA-256 for you to compare with Microsoft's
     value and asks you to confirm it. On a UEFI machine with Secure Boot firmware and a TPM,
     Windows Setup runs its own checks. On a BIOS machine the install skips Setup's TPM and
@@ -147,21 +147,23 @@ host; the [Status](#status) table says what Windows and macOS can do.
   Linux and macOS 14 or later, ask the guest to resize its display to the window. With input released, F11 toggles full
   screen. See the [console guide](docs/CONSOLE.md).
 - **Guests that keep running.** **Manager** leaves your guest running and shows a live preview.
-  Choose **Show console** to return. On Linux, and for a QEMU disk on an Apple silicon Mac, with a
-  disk guest you can also choose **Keep running** when closing the app, then **Reconnect** after reopening it, or pause, shut down or
+  Choose **Show console** to return. On Linux, and on a Mac for a disk QEMU runs, with a disk
+  guest you can also choose **Keep running** when closing the app, then **Reconnect** after reopening it, or pause, shut down or
   power off the background guest from the manager.
 - **A remote display, off by default.** On Linux, and on a Mac for a disk QEMU runs, **Machine → Remote display** can let another VNC
   client view and control a running disk guest. It is weakly protected, so read
   [its limits](docs/CONSOLE.md#remote-display) first.
 - **Managed disks** keep changes between boots. On Linux x86-64, BoxCraft uses sparse QCOW2,
-  supports offline BIOS and UEFI snapshots shown as a tree, a UEFI one with its firmware
-  variables, and BIOS snapshots with memory when the guest is running, full clones, and suspend to
-  disk, can grow a disk, add data disks and encrypt the system disk with LUKS, and can take an
-  opt-in automatic snapshot before each start. On an Apple silicon Mac with QEMU installed a new
-  disk is the same QCOW2, with offline snapshots, automatic snapshots, clones, resize, data disks
-  and suspend to disk, which was run there and not yet with KVM on Linux. A disk of Apple's own
-  framework has none of these. On Windows a Hyper-V machine has one VHDX, and snapshots and
-  clones are full copies of a powered-off disk. See [storage and networking](docs/STORAGE.md).
+  supports BIOS and UEFI snapshots shown as a tree, with memory when a BIOS guest is running, and
+  full clones, can grow a disk, add data disks and encrypt the system disk with LUKS, and can take
+  an opt-in automatic snapshot before each start. A UEFI snapshot keeps the firmware's variables
+  from the same moment. A QEMU disk guest can be suspended to disk, which was run on a Mac and not
+  yet with KVM. On Windows a machine has one VHDX, and snapshots and clones are full
+  copies of a powered-off disk. On Apple silicon a QEMU disk works as on Linux, except for
+  snapshots with memory and encryption, and an Apple disk is a private sparse disk without
+  snapshots or clones. Removing a machine can keep its disk folder, which can be restored as a
+  machine later. See
+  [storage and networking](docs/STORAGE.md).
 - **Networking.** A machine starts disconnected. On Linux a disk guest can use NAT with TCP and
   UDP port forwards on the host's loopback address, Host-only, or an Internal segment shared with
   the library's other Internal guests. On Windows NAT uses Hyper-V's Default Switch, without port
@@ -174,7 +176,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
   socket, and have a TPM 2.0 device. A UEFI guest can use the Secure Boot firmware your
   distribution installs, which enforces signatures only when it comes with keys enrolled.
   Clipboard text needs spice-vdagent in the guest and file
-  transfer needs qemu-guest-agent, which BoxCraft names but does not install. On Windows the
+  transfer needs qemu-guest-agent. Guided setup installs the agent; for other guests BoxCraft
+  names it but does not install it. On Windows the
   console can type the host clipboard's text into any guest as key presses. On Apple silicon a
   disk guest can mount the same folders, over virtiofs on an Apple disk and over 9p on a QEMU
   disk. On an Apple disk it can also follow the console's size and share the Mac's clipboard in
@@ -191,11 +194,12 @@ host; the [Status](#status) table says what Windows and macOS can do.
   its disk only, and a machine with a TPM is exported only when you agree to leave the TPM
   behind. In the desktop these are
   **File → Add existing machine or disk…**, which shows what the file holds before anything is
-  copied, and **Machine → Export…**; the CLI has a command for each. On a Mac the desktop also
-  imports, always into a QEMU disk, and on Windows the desktop does not import yet, and says so.
-  The CLI does both on a Mac and, for QEMU disks, on Windows. The copy is compared with the source,
-  and the source stays unchanged. A VirtualBox machine may have several disks on one controller.
-  Snapshots, linked clones, split disks and VMware machines with more than one disk are refused, and the VMware path has only met hand-written fixtures, so keep existing
+  copied, and **Machine → Export…**; the CLI has a command for each. On an Apple silicon Mac with
+  QEMU the same imports and exports work, and an import always makes a QEMU disk. The Windows desktop does
+  not import or export yet, and says so; the CLI does both there for QEMU disks. The copy is compared with the source, and the source
+  stays unchanged. A VirtualBox machine may have several disks on one storage controller, and
+  its lowest slot becomes the system disk. Snapshots, linked clones, split disks and other
+  multi-disk machines are refused, and the VMware path has only met hand-written fixtures, so keep existing
   machines where they are until you have tested the copy. See the
   [migration coverage](docs/STORAGE.md#virtualbox-migration-coverage).
 - **Shared library** in the Craft desktop and CLI. Create, search, group and edit machines, mark
@@ -310,7 +314,7 @@ absolute path to `boxcraft-cli` and the arguments `mcp --automation-read-root DI
 --automation-write-root DIR`. The server does not start without those two folders: they are the
 only places a tool may read an installer ISO from or download one to. For a dedicated lab put
 `--library /absolute/path/to/lab.json` before `mcp`. The twelve default tools let a client inspect
-host capabilities, machines, power and setup status, activity, snapshots, kept disks, the troubleshooting log, explained settings, guest tools advice and the ISO
+host capabilities, machines, power and setup status, activity, snapshots, the troubleshooting log, explained settings, guest tools advice, kept disks and the ISO
 catalog, and plan a machine from a local ISO. Two JSON resources expose the library and catalog. Add
 `--allow-capture` to share guest screens or `--allow-write` to allow creating, editing, cloning and
 removing machines, restoring kept disks, disk allocation and growth, data disks, optical and floppy media, port rules,
@@ -353,9 +357,10 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
   updates and guest tools of BoxCraft's own;
 - linked clones, and suspend to disk for Apple and Hyper-V disks;
 - bridged networking, multiple network adapters and a network editor;
-- more than two displays and seamless windows. 3D exists as VirtIO 3D displays on Linux and a
-  Hyper-V GPU partition on Windows, neither yet run on a real GPU, and as Apple's paravirtualized
-  GPU for macOS guests on an Apple silicon Mac ([GPUs and 3D](docs/GPU.md)).
+- more than two displays, seamless windows, and 3D acceleration off Linux except for a macOS
+  guest on a Mac, which has Apple's paravirtualized GPU with Metal. On Linux, 3D displays exist,
+  and Hyper-V GPU partitioning is offered for a Windows guest on Windows, but neither has been
+  run on a real GPU.
 
 Disk encryption and a second monitor exist on Linux only.
 
