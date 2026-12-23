@@ -56,8 +56,10 @@
 </p>
 
 > [!NOTE]
-> **BoxCraft is an experiment.** There are no releases or installers yet, so you
-> [build it from source](#quick-start). Linux x86-64 does the most. Windows and macOS do less: see
+> **BoxCraft is an experiment.** No release has been published yet, so you
+> [build it from source](#quick-start). The release workflow already builds Linux, macOS, Windows
+> and FreeBSD packages, and nightly builds are being set up: see [Downloads](#downloads).
+> Linux x86-64 does the most. Windows and macOS do less: see
 > [Status](#status). Use trusted media, and do not rely on BoxCraft to contain a hostile guest:
 > read the [security notes](SECURITY.md) first.
 
@@ -134,8 +136,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
     BoxCraft cannot verify: the review shows the file's SHA-256 for you to compare with Microsoft's
     value and asks you to confirm it. On a UEFI machine with Secure Boot firmware and a TPM,
     Windows Setup runs its own checks. On a BIOS machine the install skips Setup's TPM and
-    Secure Boot checks. Without a product key Windows is not activated. See
-    [guided setup](docs/GUIDED-SETUP.md).
+    Secure Boot checks. Without a product key Windows is not activated. The MCP tool `install_machine` runs the same
+    guided setup. See [guided setup](docs/GUIDED-SETUP.md).
   - **Install OS → Manual install** boots the installer with a writable disk. The guest installer
     controls partitioning. Choose this for other media, including older systems.
   - **Create machine → Start live ISO** tries the ISO with no disk or network. Powering off
@@ -157,7 +159,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
   supports BIOS and UEFI snapshots shown as a tree, with memory when a BIOS guest is running, and
   full clones, can grow a disk, add data disks and encrypt the system disk with LUKS, and can take
   an opt-in automatic snapshot before each start. A UEFI snapshot keeps the firmware's variables
-  from the same moment. On Windows a machine has one VHDX, and snapshots and clones are full
+  from the same moment. A QEMU disk guest can be suspended to disk, which was run on a Mac and not
+  yet with KVM. On Windows a machine has one VHDX, and snapshots and clones are full
   copies of a powered-off disk. On Apple silicon a QEMU disk works as on Linux, except for
   snapshots with memory and encryption, and an Apple disk is a private sparse disk without
   snapshots or clones. Removing a machine can keep its disk folder, which can be restored as a
@@ -182,7 +185,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
   console can type the host clipboard's text into any guest as key presses. On Apple silicon a
   disk guest can mount the same folders, over virtiofs on an Apple disk and over 9p on a QEMU
   disk. On an Apple disk it can also follow the console's size and share the Mac's clipboard in
-  both directions at once. A QEMU disk guest there exchanges clipboard text as on Linux.
+  both directions at once. A QEMU disk guest there exchanges clipboard text and writes its serial port as on Linux, and an
+  Arm64 one can have a TPM 2.0 device.
 - **Bring machines in, take disks out.** Every desktop host can preview OVF and descriptor-first
   OVA metadata. On Linux x86-64, BoxCraft can also import a trusted appliance with one raw or
   stream-optimized VMDK disk. It can import a standalone VDI, VHD or sparse VMDK, or
@@ -195,8 +199,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
   behind. In the desktop these are
   **File → Add existing machine or disk…**, which shows what the file holds before anything is
   copied, and **Machine → Export…**; the CLI has a command for each. On an Apple silicon Mac with
-  QEMU the same imports and exports work, and an import always makes a QEMU disk. Windows does
-  not import or export yet, and says so. The copy is compared with the source, and the source
+  QEMU the same imports and exports work, and an import always makes a QEMU disk. The Windows desktop does
+  not import or export yet, and says so; the CLI does both there for QEMU disks. The copy is compared with the source, and the source
   stays unchanged. A VirtualBox machine may have several disks on one storage controller, and
   its lowest slot becomes the system disk. Snapshots, linked clones, split disks and other
   multi-disk machines are refused, and the VMware path has only met hand-written fixtures, so keep existing
@@ -240,7 +244,7 @@ Only the guest display goes into the PNG. Click either image for the original re
 
 ## Quick start
 
-BoxCraft is built from source. There are no installers or packages yet. Use
+No release has been published yet, so build BoxCraft from source. Use
 [Rust 1.95 or newer](https://rustup.rs/) with Cargo, [Git](https://git-scm.com/) and a native
 linker. The first build fetches the pinned Craft libraries and desktop forks.
 
@@ -266,8 +270,8 @@ hypervisor, and the manager itself needs no hypervisor. To boot a guest, the hos
 On Linux, QEMU never opens a window of its own. The desktop renders every guest in its console
 over a private socket. A CLI live ISO session runs with no window and can be opened in the desktop
 console while it runs. Managed VMs run in the background and expose a reconnectable console. ISO selection
-lasts for the current window, so choose media again after reopening a definition; on Linux x86-64
-a machine can instead [keep a disc in its optical drive](docs/STORAGE.md#keep-a-disc-in-the-optical-drive).
+lasts for the current window, so choose media again after reopening a definition; on Linux x86-64, and for a QEMU disk on
+an Apple silicon Mac, a machine can instead [keep a disc in its optical drive](docs/STORAGE.md#keep-a-disc-in-the-optical-drive).
 See [host setup](docs/HOSTS.md) for each host's details and limits.
 
 ## CLI, MCP and remote providers
@@ -342,9 +346,9 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 
 | Host | Provider and display | Works today | Not there |
 | --- | --- | --- | --- |
-| **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment and 3D displays need physical hardware tests. Secure Boot, suspend to disk and snapshots with memory of a running UEFI guest are pending. |
-| **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. | Guided setup, port forwarding, appliance and disk import and export, and device passthrough. A Hyper-V disk guest can keep running in the background and be reconnected, which has not been run on hardware yet ([Hyper-V guests in the background](docs/HOSTS.md#hyper-v-guests-in-the-background)). A live ISO runs only while its console is open. A UEFI disk gets the saved TPM and Secure Boot through Hyper-V, not yet run on hardware, and its TPM is new at every start ([TPM and Secure Boot on Hyper-V](docs/HOSTS.md#tpm-and-secure-boot-on-hyper-v)). |
-| **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, a serial port to a log or a socket, data disks, a kept disc, a floppy drive for x86 machines, automatic snapshots, a remote display, shared folders over 9p, clipboard text in the directions you allow, port forwarding, a guest that keeps running in the background, offline snapshots, and imports of other products' machines and disks. An Apple disk has shared folders and a shared clipboard. Windows 11 on Arm through guided setup on a QEMU disk. [macOS guests](docs/HOSTS.md#macos-guests-on-a-mac-with-apple-silicon) from Apple's restore image, with Apple's paravirtualized GPU and Metal, installed from the CLI or the desktop. | Other guided setup and snapshots with memory. Everything in the QEMU list for an Apple disk. A disk never changes its engine. |
+| **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment and 3D displays need physical hardware tests. Secure Boot has run only on firmware with no keys enrolled, which enforces nothing. Suspend to disk has not been run with KVM. Snapshots with memory are BIOS only. |
+| **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. From the CLI with QEMU and the Windows Hypervisor Platform, QCOW2 disks for BIOS machines with offline snapshots, clones, imports and exports. | Guided setup, port forwarding, import and export in the desktop, and device passthrough. A Hyper-V disk guest can keep running in the background and be reconnected, which has not been run on hardware yet ([Hyper-V guests in the background](docs/HOSTS.md#hyper-v-guests-in-the-background)). A live ISO runs only while its console is open. A UEFI disk gets the saved TPM and Secure Boot through Hyper-V, not yet run on hardware, and its TPM is new at every start ([TPM and Secure Boot on Hyper-V](docs/HOSTS.md#tpm-and-secure-boot-on-hyper-v)). |
+| **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, a serial port to a log or a socket, data disks, a kept disc, a floppy drive for x86 machines, automatic snapshots, a remote display, shared folders over 9p, clipboard text in the directions you allow, port forwarding, a guest that keeps running in the background, offline snapshots, and imports of other products' machines and disks. An Apple disk has shared folders and a shared clipboard. Debian, Ubuntu Server and Desktop and Fedora Server Arm64 images and Windows 11 on Arm through guided setup on a QEMU disk. [macOS guests](docs/HOSTS.md#macos-guests-on-a-mac-with-apple-silicon) from Apple's restore image, with Apple's paravirtualized GPU and Metal, installed from the CLI or the desktop. | Guided setup of x86 images, snapshots with memory, sound, a second monitor, disk encryption and traffic capture. Everything in the QEMU list for an Apple disk. A disk never changes its engine. |
 | **Linux Arm64** | KVM | Host probe only. | Booting a guest. |
 | **FreeBSD (x86-64, Arm64)** | None (`bhyve` planned); QEMU probed when installed | Library management, CLI, server and desktop compile and package (`.tar.gz` and `pkg(8)`); `host` reports `planned` and probes QEMU without inferring hypervisor support. | Booting a guest, managed disks and interactive desktop runtime verification (runtime unqualified). |
 
@@ -355,8 +359,9 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
   [one you install](docs/HOSTS.md#secure-boot-for-arm64-guests-on-a-mac), and guided setup skips that check otherwise.
   On Linux a guided install on firmware with Microsoft's keys enrolled has not been run, and a
   Hyper-V disk on Windows gets the TPM and Secure Boot but has not been run on hardware;
-- releases, installers, signed updates and guest tools of BoxCraft's own;
-- suspend to disk and linked clones;
+- published releases and installers (the packages are built but none is published yet), signed
+  updates and guest tools of BoxCraft's own;
+- linked clones, and suspend to disk for Apple and Hyper-V disks;
 - bridged networking on a Mac and checked on Linux and Windows hardware, multiple network adapters
   and a network editor;
 - more than two displays, seamless windows, and 3D acceleration off Linux except for a macOS
@@ -408,7 +413,12 @@ rules are in [AGENTS.md](AGENTS.md).
 
 ## Downloads
 
-There are no published releases yet. Until then, [build from source](#quick-start).
+No release has been published yet, and there is nothing to download from the
+[releases page](https://github.com/storytold/boxcraft/releases). The release workflow builds
+`.deb`, `.rpm`, AppImage, tarball and Flatpak packages for Linux, DMGs for Apple silicon and Intel
+Macs, an MSI for Windows and FreeBSD packages, and runs nightly as a dry run that signs and
+publishes nothing. Unsigned nightly builds through the suite's shared workflow are being set up
+and have not published anything yet. Until a release appears, [build from source](#quick-start).
 
 ## License and credits
 
