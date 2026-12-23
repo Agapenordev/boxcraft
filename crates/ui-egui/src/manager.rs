@@ -241,6 +241,8 @@ struct ToolbarState {
     running: bool,
     /// The machine is off with its memory saved. Starting it resumes.
     suspended: bool,
+    /// This host forwards ports for this machine: QEMU runs its disk.
+    forwarding: bool,
     /// The machine's disk belongs to the host's own engine. Started in the background, its guest has
     /// no console this window can open.
     no_console: bool,
@@ -284,6 +286,7 @@ impl ToolbarState {
             paused,
             running,
             suspended,
+            forwarding,
             no_console,
             remote_display,
             macos,
@@ -336,7 +339,7 @@ impl ToolbarState {
             ("boxcraft.settings", "Settings…", Settings, idle),
             ("boxcraft.media", "Choose ISO…", Media, idle && !macos),
             ("boxcraft.eject", "Clear ISO", Eject, idle && media),
-            ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && PERSISTENT_HOST),
+            ("boxcraft.forwarding", "Port forwarding…", Forwarding, idle && forwarding),
             ("boxcraft.shares", "Shared folders…", Shares, idle && SHARES_HOST),
             // Works on a running guest too. Only QEMU on Linux and on a Mac has one, so other hosts do not list it.
             ("boxcraft.remote-display", "Remote display…", RemoteDisplay, available && disk && remote_display),
@@ -514,7 +517,7 @@ impl Desktop {
             .then(|| self.manager.disk_encrypted(id).ok())
             .flatten();
         if let (Some(editor), Ok(machine)) = (&mut self.editor, self.manager.get(id)) {
-            editor.refresh(machine, encrypted, open);
+            editor.refresh(machine, encrypted, open, self.manager.forwarding(id));
         }
     }
 
@@ -812,6 +815,7 @@ impl Desktop {
                 && machine.is_some_and(|m| boxcraft_engine::is_macos(&m.config) && m.disk.is_none()),
             snapshots: machine.is_some_and(|m| snapshots_supported(m, engine)),
             clone: clone_supported(engine),
+            forwarding: selection.is_some_and(|id| self.manager.forwarding(id).is_ok()),
             remote_display: selection.is_some_and(|id| self.manager.remote_display_offered(id).is_ok()),
         }
     }
@@ -1133,6 +1137,7 @@ impl Desktop {
         let macos = APPLE_MANAGED_HOST && !attached && boxcraft_engine::is_macos(&cfg);
         let engine = self.manager.disk_engine(id);
         let snapshots = snapshots_supported(m, engine);
+        let forwarding = self.manager.forwarding(id).is_ok();
         let background = self.background.contains(&id);
         let reconnect = background && BACKGROUND_HOST && self.outside.reconnectable.contains(&id);
         // Only a QEMU session reports its activity.
@@ -1483,8 +1488,7 @@ impl Desktop {
                 }
                 if !live {
                     let off = state.unavailable(Command::Forwarding);
-                    if PERSISTENT_HOST && offer(ui, "Port forwarding…", "network", Variant::SECONDARY, state.idle, off)
-                    {
+                    if forwarding && offer(ui, "Port forwarding…", "network", Variant::SECONDARY, state.idle, off) {
                         choice = Some(Choice::Run(Command::Forwarding));
                     }
                     if cfg!(all(target_os = "linux", target_arch = "x86_64"))
@@ -1618,7 +1622,8 @@ impl Desktop {
             .map(|renderer| renderer.unwrap_or_else(|_| "None: 3D cannot start here, see Settings → Display".into()));
         let width = ui.available_width();
         let column = if width >= 570. { (width * 0.6).floor() } else { width };
-        let network = if m.forwards.is_empty() {
+        // Rules nothing here applies are not counted.
+        let network = if m.forwards.is_empty() || !forwarding {
             cfg.network.label().to_owned()
         } else {
             let noun = if m.forwards.len() == 1 { "rule" } else { "rules" };

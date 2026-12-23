@@ -1407,10 +1407,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         Command::Forward { id, rule, clear } => {
             let mut manager = open()?;
             if clear || !rule.is_empty() {
-                // Only QEMU applies them. Clearing stays possible everywhere.
-                if !rule.is_empty() {
-                    boxcraft_engine::forwards_host()?;
-                }
+                // The engine refuses rules nothing here would apply. Clearing stays possible everywhere.
                 manager.set_forwards(id, rule)?;
             }
             json!({"id":id,"forwards":manager.get(id)?.forwards})

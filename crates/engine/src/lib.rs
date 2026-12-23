@@ -23,7 +23,6 @@ pub use media_library::{
     TrashedFrom,
 };
 mod network;
-pub use network::forwards_host;
 mod organize;
 pub(crate) use organize::now;
 mod persistent;

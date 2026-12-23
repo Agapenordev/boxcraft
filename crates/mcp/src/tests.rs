@@ -517,7 +517,9 @@ fn a_write_session_edits_and_removes_what_it_made_and_the_engine_refuses_the_res
     assert_eq!(count(&mut server), 1);
     // Port rules and folders are saved only where a host applies them, and cleared anywhere.
     let rules = call(&mut server, "set_forwards", json!({"id":id,"rules":["tcp:2222:22"]}));
-    assert_eq!(rules["result"]["isError"] == true, boxcraft_engine::forwards_host().is_err(), "{rules}");
+    let machine: boxcraft_engine::MachineId = id.as_str().unwrap().parse().unwrap();
+    let applied = Manager::open(server.tools().library.clone()).unwrap().forwarding(machine).is_ok();
+    assert_eq!(rules["result"]["isError"] == true, !applied, "{rules}");
     assert_eq!(call(&mut server, "set_forwards", json!({"id":id,"rules":["tcp:22"]}))["result"]["isError"], true);
     assert_eq!(data(&call(&mut server, "set_forwards", json!({"id":id,"rules":[]})))["forwards"], json!([]));
     // A folder entry takes its three members only: a misspelt permission is not read as read-only.

@@ -463,10 +463,7 @@ impl LibraryTools {
                     .iter()
                     .map(|rule| Ok(rule.as_str().ok_or("A rule is text such as tcp:2222:22")?.parse()?))
                     .collect::<Result<Vec<boxcraft_engine::Forward>, Box<dyn std::error::Error>>>()?;
-                // Only QEMU on Linux applies them. Clearing stays possible everywhere, as in the CLI.
-                if !rules.is_empty() {
-                    boxcraft_engine::forwards_host()?;
-                }
+                // The engine refuses rules nothing here would apply. Clearing stays possible everywhere, as in the CLI.
                 let mut manager = open()?;
                 manager.set_forwards(id, rules)?;
                 json!({"id":id, "forwards":manager.get(id)?.forwards})
