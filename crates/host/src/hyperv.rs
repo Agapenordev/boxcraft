@@ -1,9 +1,16 @@
 //! Hyper-V frames and keys through the management script, drawn by BoxCraft's own console.
-use super::{Console, Control, Frame, Notice};
+//! Off Windows only the parts the WMI console shares are built, for its tests.
+use super::Frame;
+#[cfg(target_os = "windows")]
+use super::{Console, Control, Notice};
+#[cfg(target_os = "windows")]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "windows")]
 use std::process::{Child, ChildStdout};
+#[cfg(target_os = "windows")]
 use std::sync::{Arc, Mutex, mpsc};
 
+#[cfg(target_os = "windows")]
 pub(crate) fn attach(child: &mut Child) -> Result<Console, String> {
     let stdout = child.stdout.take().ok_or("The Hyper-V console has no output")?;
     let mut stdin = child.stdin.take().ok_or("The Hyper-V console has no input")?;
@@ -68,6 +75,7 @@ fn pointer(held: &mut u8, x: u16, y: u16, buttons: u8) -> String {
     lines
 }
 
+#[cfg(target_os = "windows")]
 fn read(stdout: ChildStdout, slot: &Mutex<Option<Frame>>, notices: &mpsc::Sender<Notice>) {
     let mut input = BufReader::with_capacity(1 << 20, stdout);
     let mut line = String::new();
@@ -115,7 +123,7 @@ fn read(stdout: ChildStdout, slot: &Mutex<Option<Frame>>, notices: &mpsc::Sender
 
 /// The OS name, release, host name and address lists the guest's key-value daemon gave Hyper-V,
 /// separated by tabs. The guest writes all of it.
-fn guest(line: &str) -> crate::GuestInfo {
+pub(crate) fn guest(line: &str) -> crate::GuestInfo {
     let clean = |field: &str| field.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
     let mut fields = line.trim_end_matches(['\r', '\n']).split('\t');
     let mut next = || fields.next().unwrap_or_default();
@@ -153,7 +161,7 @@ fn guest_report_keeps_routable_addresses_and_drops_what_is_not_text_or_an_addres
 }
 
 /// RGB565 rows, after the four-byte length WMI puts before the image.
-fn decode(width: usize, height: usize, raw: &[u8]) -> Option<Frame> {
+pub(crate) fn decode(width: usize, height: usize, raw: &[u8]) -> Option<Frame> {
     let data = raw.get(raw.len().checked_sub(width * height * 2)?..)?;
     let mut pixels = Vec::with_capacity(width * height * 4);
     for pixel in data.as_chunks::<2>().0 {

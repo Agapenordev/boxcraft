@@ -1018,6 +1018,11 @@ impl Manager {
         }
         #[cfg(all(windows, qemu_host))]
         self.release_stopped();
+        // A Hyper-V guest left running holds its disk without holding the lock.
+        #[cfg(all(windows, qemu_host))]
+        if self.hyperv_background(id).is_some() {
+            return Err(boxcraft_host::hyperv_vm::RUNNING.into());
+        }
         let lease = storage::lease(&self.path, machine).map_err(|e| e.to_string())?;
         if boxcraft_io::load(&self.path).map_err(|e| e.to_string())? != self.library {
             return Err(boxcraft_io::Error::Conflict.to_string());

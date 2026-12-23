@@ -1059,8 +1059,11 @@ impl Editor {
         }
         ui.add_space(14.);
         super::section(ui, "Starting and closing");
-        // A QEMU disk guest on Linux and on a Mac keeps running without its window. Only Linux starts with BoxCraft.
-        let keeps = super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk);
+        // A QEMU disk guest on Linux and on a Mac, and a Hyper-V disk guest on Windows, keeps running without its
+        // window. Only Linux starts with BoxCraft.
+        let keeps = super::PERSISTENT_HOST
+            || (super::APPLE_MANAGED_HOST && self.qemu_disk)
+            || (super::HYPERV_MANAGED_HOST && !self.qemu_disk);
         if super::PERSISTENT_HOST {
             Checkbox::new(Bind::bound(&mut self.autostart)).label("Start when BoxCraft opens").show(ui);
             caption(
@@ -1071,7 +1074,7 @@ impl Editor {
             caption(
                 ui,
                 &format!(
-                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this Mac, choose Start in background on the machine page. {ELSEWHERE}"
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this computer, choose Start in background on the machine page. {ELSEWHERE}"
                 ),
             );
         }
@@ -1087,7 +1090,7 @@ impl Editor {
             caption(
                 ui,
                 &format!(
-                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon. {ELSEWHERE}"
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon and for Hyper-V disk guests on Windows. {ELSEWHERE}"
                 ),
             );
         }

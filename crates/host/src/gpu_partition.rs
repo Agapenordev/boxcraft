@@ -40,10 +40,10 @@ pub enum Value {
 }
 
 impl Value {
-    fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         if let Self::Text(text) = self { Some(text) } else { None }
     }
-    fn number(&self) -> Option<u64> {
+    pub(crate) fn number(&self) -> Option<u64> {
         match *self {
             Self::U8(n) => Some(n.into()),
             Self::U16(n) => Some(n.into()),
@@ -66,13 +66,13 @@ pub struct Object {
 }
 
 impl Object {
-    fn text(&self, name: &str) -> Option<&str> {
+    pub(crate) fn text(&self, name: &str) -> Option<&str> {
         self.props.get(name).and_then(Value::text)
     }
-    fn number(&self, name: &str) -> Option<u64> {
+    pub(crate) fn number(&self, name: &str) -> Option<u64> {
         self.props.get(name).and_then(Value::number)
     }
-    fn texts(&self, name: &str) -> Vec<&str> {
+    pub(crate) fn texts(&self, name: &str) -> Vec<&str> {
         match self.props.get(name) {
             Some(Value::List(items)) => items.iter().filter_map(Value::text).collect(),
             Some(Value::Text(one)) => vec![one],
@@ -301,7 +301,12 @@ fn returned(code: u64) -> &'static str {
 const ACCESS: &str = "Hyper-V denied this account access. Add it to the Hyper-V Administrators group, then sign out and back in. If it is already a member, Windows may want an administrator for this: sign in as one and start BoxCraft normally. BoxCraft never elevates itself.";
 
 /// Call a method and wait for its job, if it started one. Returns the out parameters.
-fn run(cim: &dyn Cim, path: &str, method: &str, args: &[(&str, Value)]) -> Result<BTreeMap<String, Value>, String> {
+pub(crate) fn run(
+    cim: &dyn Cim,
+    path: &str,
+    method: &str,
+    args: &[(&str, Value)],
+) -> Result<BTreeMap<String, Value>, String> {
     let out = cim.call(path, method, args)?;
     let code = out.get("ReturnValue").and_then(Value::number).unwrap_or(u64::MAX);
     match code {
@@ -331,7 +336,7 @@ fn run(cim: &dyn Cim, path: &str, method: &str, args: &[(&str, Value)]) -> Resul
     Err(format!("Hyper-V did not finish {method} in time"))
 }
 
-fn service(v2: &dyn Cim) -> Result<Object, String> {
+pub(crate) fn service(v2: &dyn Cim) -> Result<Object, String> {
     v2.query("SELECT * FROM Msvm_VirtualSystemManagementService")?
         .into_iter()
         .next()
@@ -339,7 +344,7 @@ fn service(v2: &dyn Cim) -> Result<Object, String> {
 }
 
 /// A WQL string literal for a value BoxCraft got from Hyper-V or made itself.
-fn literal(value: &str) -> Result<String, String> {
+pub(crate) fn literal(value: &str) -> Result<String, String> {
     if value.contains(['\'', '\\', '\n', '\r']) {
         return Err("Unexpected characters in a Hyper-V identifier".into());
     }
@@ -633,7 +638,7 @@ pub fn driver_files(folder: &std::path::Path) -> Result<Vec<(std::path::PathBuf,
 
 #[cfg(target_os = "windows")]
 #[path = "gpu_partition/wmi.rs"]
-mod wmi;
+pub(crate) mod wmi;
 #[cfg(target_os = "windows")]
 pub use wmi::{assign_to, copy_to_guest, host_report};
 

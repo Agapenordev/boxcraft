@@ -930,6 +930,8 @@ impl Instance {
             notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
+            #[cfg(target_os = "windows")]
+            hyperv_disk: None,
         })
     }
 }

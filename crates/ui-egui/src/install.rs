@@ -102,7 +102,7 @@ fn engine_line(engine: DiskEngine, config: &Definition) -> String {
             )
         }
         DiskEngine::Apple => "Apple Virtualization   ·   A raw disk image. Gives shared folders and an optional shared clipboard. Lacks snapshots, clone, resize, export, Trash, suspend and x86 guests, and the guest stops when its console closes.".into(),
-        DiskEngine::HyperV => "Hyper-V   ·   A VHDX disk. Gives snapshots and clones as full copies. The guest stops when its console closes.".into(),
+        DiskEngine::HyperV => "Hyper-V   ·   A VHDX disk. Gives snapshots and clones as full copies. When its console closes the guest can keep running in Hyper-V, as Settings or the close question say.".into(),
     }
 }
 

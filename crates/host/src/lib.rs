@@ -5,8 +5,10 @@ mod devices;
 mod emulation;
 mod gl;
 pub mod gpu_partition;
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 mod hyperv;
+#[cfg(any(test, target_os = "windows"))]
+pub mod hyperv_vm;
 mod keys;
 mod live;
 mod macos;
@@ -25,7 +27,7 @@ pub use live::boot_desktop;
 #[cfg(qemu_host)]
 pub use live::boot_headless;
 #[cfg(target_os = "windows")]
-pub use live::boot_hyperv_disk;
+pub use live::{boot_hyperv_disk, reconnect_hyperv};
 pub use live::{boot_with_devices, compatibility};
 pub use macos::{AppleGuest, MacAccount, RestoreImage};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
