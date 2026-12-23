@@ -246,6 +246,8 @@ impl Problem {
 const CATEGORY_LIST_WIDTH: f32 = 148.;
 
 /// Ends the line about a setting this computer does not read.
+/// Said at the top of Settings while the machine's guest runs.
+const RUNNING: &str = "This machine is running. Group, notes, favorite and the starting and closing choices can be changed now. The rest shows what is saved: power off the machine first to change it.";
 const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. The Configuration page and boxcraft-cli edit can change it.";
 
 pub struct Editor {
@@ -258,6 +260,9 @@ pub struct Editor {
     pub floppy: Option<(PathBuf, bool)>,
     iso_boot_modes: Option<(bool, bool)>,
     pub fixed_disk: bool,
+    /// The machine's guest runs. Only what the engine lets a running guest change is editable; the rest shows
+    /// its saved value.
+    pub running: bool,
     /// The disk that exists belongs to QEMU: it can grow, and on a Mac shares no clipboard.
     pub qemu_disk: bool,
     /// QEMU runs this machine's disk on this computer, or would run the disk it gets, read when Settings
@@ -380,6 +385,7 @@ impl Editor {
             floppy: None,
             iso_boot_modes: None,
             fixed_disk: false,
+            running: false,
             qemu_disk: false,
             runs_on_qemu: false,
             // A new machine's disk is made by the host's own engine off Linux, which has no serial port.
@@ -889,6 +895,10 @@ impl Editor {
     fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
         heading(ui, "Machine settings");
         caption(ui, &self.suggested.name);
+        if self.running {
+            ui.add_space(super::gaps(ui).inline);
+            caption(ui, RUNNING);
+        }
         ui.add_space(12.);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -928,6 +938,12 @@ impl Editor {
     }
 
     fn category_page(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+        // General holds what a running guest lets change and turns off the rest itself.
+        let editable = !self.running || self.category == Category::General;
+        ui.add_enabled_ui(editable, |ui| self.category_fields(ui, event));
+    }
+
+    fn category_fields(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         match self.category {
             Category::General => self.general_page(ui),
             Category::System => self.system_page(ui),
@@ -1007,7 +1023,8 @@ impl Editor {
     }
 
     fn general_page(&mut self, ui: &mut Ui) {
-        self.general(ui, false);
+        let editable = !self.running;
+        ui.add_enabled_ui(editable, |ui| self.general(ui, false));
         checked_field(ui, "Group", &mut self.group, "No group", &mut self.problem, Field::Group);
         let notes = self.notes.clone();
         ui.horizontal(|ui| {
@@ -1031,39 +1048,7 @@ impl Editor {
             "Machines with the same group name are listed under one heading. Type a new name to start a group. Group, notes and favorite only organize the list and never touch the disk.",
         );
         ui.add_space(14.);
-        super::section(ui, "Clipboard");
-        // QEMU's console asks for each direction itself, on Linux and on a Mac alike.
-        if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
-            Checkbox::new(Bind::bound(&mut self.clipboard.to_guest))
-                .label("Allow sending host clipboard text to the guest")
-                .show(ui);
-            Checkbox::new(Bind::bound(&mut self.clipboard.to_host))
-                .label("Allow copying guest clipboard text to the host")
-                .show(ui);
-            caption(
-                ui,
-                "Off by default. The guest must run spice-vdagent, otherwise nothing is shared. Text only, up to 64 KiB, from the console's Devices menu after the next disk boot.",
-            );
-        } else if super::APPLE_MANAGED_HOST {
-            // A one-way choice saved on another host stays as it is until this box changes.
-            let was = self.clipboard.both();
-            let mut both = was;
-            Checkbox::new(Bind::bound(&mut both)).label("Share the clipboard with the guest").show(ui);
-            if both != was {
-                self.clipboard = Clipboard { to_guest: both, to_host: both };
-            }
-            caption(
-                ui,
-                "Off by default. While the guest runs in BoxCraft's console after the next disk boot, macOS keeps this Mac's clipboard and the guest's in step by itself, in both directions. Everything you copy on this Mac is offered to the guest, and what the guest copies replaces your clipboard. macOS cannot limit this to one direction or to a size. The guest must run spice-vdagent, otherwise nothing is shared.",
-            );
-        } else {
-            caption(
-                ui,
-                &format!(
-                    "Clipboard sharing is offered for disk guests on Linux x86-64 and on a Mac with Apple silicon. {ELSEWHERE}"
-                ),
-            );
-        }
+        ui.add_enabled_ui(editable, |ui| self.clipboard_section(ui));
         ui.add_space(14.);
         super::section(ui, "Starting and closing");
         // A QEMU disk guest on Linux and on a Mac keeps running without its window. Only Linux starts with BoxCraft.
@@ -1095,6 +1080,42 @@ impl Editor {
                 ui,
                 &format!(
                     "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon. {ELSEWHERE}"
+                ),
+            );
+        }
+    }
+
+    fn clipboard_section(&mut self, ui: &mut Ui) {
+        super::section(ui, "Clipboard");
+        // QEMU's console asks for each direction itself, on Linux and on a Mac alike.
+        if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
+            Checkbox::new(Bind::bound(&mut self.clipboard.to_guest))
+                .label("Allow sending host clipboard text to the guest")
+                .show(ui);
+            Checkbox::new(Bind::bound(&mut self.clipboard.to_host))
+                .label("Allow copying guest clipboard text to the host")
+                .show(ui);
+            caption(
+                ui,
+                "Off by default. The guest must run spice-vdagent, otherwise nothing is shared. Text only, up to 64 KiB, from the console's Devices menu after the next disk boot.",
+            );
+        } else if super::APPLE_MANAGED_HOST {
+            // A one-way choice saved on another host stays as it is until this box changes.
+            let was = self.clipboard.both();
+            let mut both = was;
+            Checkbox::new(Bind::bound(&mut both)).label("Share the clipboard with the guest").show(ui);
+            if both != was {
+                self.clipboard = Clipboard { to_guest: both, to_host: both };
+            }
+            caption(
+                ui,
+                "Off by default. While the guest runs in BoxCraft's console after the next disk boot, macOS keeps this Mac's clipboard and the guest's in step by itself, in both directions. Everything you copy on this Mac is offered to the guest, and what the guest copies replaces your clipboard. macOS cannot limit this to one direction or to a size. The guest must run spice-vdagent, otherwise nothing is shared.",
+            );
+        } else {
+            caption(
+                ui,
+                &format!(
+                    "Clipboard sharing is offered for disk guests on Linux x86-64 and on a Mac with Apple silicon. {ELSEWHERE}"
                 ),
             );
         }

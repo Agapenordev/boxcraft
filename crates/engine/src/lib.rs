@@ -90,7 +90,7 @@ pub use boxcraft_host::{
     renderer, secure_boot_available, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
-pub use boxcraft_host::{Memory as HostMemory, memory as host_memory};
+pub use boxcraft_host::{Memory as HostMemory, cpu_count as host_cpu_count, memory as host_memory};
 pub use boxcraft_host::{PointerButton, PointerStep};
 pub use boxcraft_io::catalog;
 pub use boxcraft_io::guided;
@@ -139,6 +139,25 @@ impl Error {
 pub struct Manager {
     path: PathBuf,
     library: Library,
+}
+
+/// The saved definition with only what a running guest lets change taken from `edited`: notes, group, favorite,
+/// autostart and the close choice, which never reach a hypervisor. Saving those needs no disk lease, so the
+/// desktop, the CLI and MCP change them while the guest runs and refuse the rest until it is powered off.
+pub fn running_changes(saved: &Definition, edited: &Definition) -> Definition {
+    Definition {
+        notes: edited.notes.clone(),
+        group: edited.group.clone(),
+        favorite: edited.favorite,
+        autostart: edited.autostart,
+        keep_running_on_close: edited.keep_running_on_close,
+        ..saved.clone()
+    }
+}
+
+/// `edited` differs from `saved` only in what [`running_changes`] takes.
+pub fn only_running_changes(saved: &Definition, edited: &Definition) -> bool {
+    running_changes(saved, edited) == *edited
 }
 
 impl Manager {
@@ -199,16 +218,6 @@ impl Manager {
 
     pub fn update(&mut self, id: MachineId, config: Definition) -> Result<(), Error> {
         let mut next = self.library.clone();
-        // Notes, group, favorite, autostart and the close choice never reach a hypervisor. Changing only those
-        // needs no disk lease and works while the guest runs.
-        let labels = |c: &Definition| Definition {
-            notes: String::new(),
-            group: String::new(),
-            favorite: false,
-            autostart: false,
-            keep_running_on_close: false,
-            ..c.clone()
-        };
         let current = self.get(id)?;
         firmware_change(Some(&current.config), &config).map_err(boxcraft_io::Error::from)?;
         if current.disk.is_some() && current.config.secure_boot != config.secure_boot {
@@ -225,7 +234,7 @@ impl Manager {
         if current.config.memory_mib != config.memory_mib {
             boxcraft_host::memory_exists(&config).map_err(Error::Host)?;
         }
-        let _lease = if labels(&current.config) == labels(&config) { None } else { self.edit_guard(id)? };
+        let _lease = if only_running_changes(&current.config, &config) { None } else { self.edit_guard(id)? };
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or(Error::Missing(id))?;
         machine.config = config;
         self.commit(next)

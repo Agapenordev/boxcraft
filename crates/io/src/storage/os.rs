@@ -12,6 +12,12 @@ pub(super) struct FileStamp {
     times: [i64; 4],
 }
 
+impl FileStamp {
+    pub(super) fn same_file(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+
 /// Replace `target` with the finished staging file. The file under `target` may be open here.
 pub(super) fn replace(stage: tempfile::TempPath, target: &Path) -> io::Result<()> {
     // std's rename replaces a file that is still open on Windows too, which MoveFileEx refuses.

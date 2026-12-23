@@ -211,6 +211,13 @@ pub fn cpu_count() -> Option<usize> {
 /// accepts such a definition and this check runs where one is created, edited or started.
 pub fn cpus_fit(config: &boxcraft_model::Definition) -> Result<(), String> {
     cpus_within(config.cpus, cpu_count())
+        .map_err(|why| format!("{why} Lower Virtual CPUs in Settings → Hardware (edit --cpus)."))
+}
+
+/// Why `cpus` is more than this computer has, without saying where to change it, for a value that is not a
+/// machine's own such as the new-machine preference. The bound [`cpus_fit`] applies.
+pub fn cpus_here(cpus: u16) -> Result<(), String> {
+    cpus_within(cpus, cpu_count())
 }
 
 /// An unknown host count refuses nothing.
@@ -222,9 +229,7 @@ fn cpus_within(cpus: u16, host: Option<usize>) -> Result<(), String> {
             } else {
                 (format!("{host} CPUs"), format!("1–{host} virtual CPUs"))
             };
-            Err(format!(
-                "This computer has {has}, so a machine here can have {range}, not {cpus}. Lower Virtual CPUs in Settings → Hardware (edit --cpus)."
-            ))
+            Err(format!("This computer has {has}, so a machine here can have {range}, not {cpus}."))
         }
         _ => Ok(()),
     }
@@ -264,14 +269,21 @@ fn meminfo(text: &str) -> Memory {
 /// Refuse more memory than this computer has. A library can come from a bigger computer, so the model
 /// accepts such a definition and this check runs where one is created, edited or started.
 pub fn memory_exists(config: &boxcraft_model::Definition) -> Result<(), String> {
-    memory_within(config.memory_mib, memory().total_mib)
+    memory_here(config.memory_mib)
+        .map_err(|why| format!("{why} Lower Memory in Settings → System (edit --memory-mib)."))
+}
+
+/// Why `memory_mib` is more than this computer has, without saying where to change it, for a value that is
+/// not a machine's own such as the new-machine preference. The bound [`memory_exists`] applies.
+pub fn memory_here(memory_mib: u32) -> Result<(), String> {
+    memory_within(memory_mib, memory().total_mib)
 }
 
 /// An unknown total refuses nothing.
 fn memory_within(memory_mib: u32, total: Option<u64>) -> Result<(), String> {
     match total {
         Some(total) if u64::from(memory_mib) > total => Err(format!(
-            "This computer has {total} MiB of memory, so a machine here can have at most {total} MiB, not {memory_mib}. Lower Memory in Settings → System (edit --memory-mib)."
+            "This computer has {total} MiB of memory, so a machine here can have at most {total} MiB, not {memory_mib}."
         )),
         _ => Ok(()),
     }

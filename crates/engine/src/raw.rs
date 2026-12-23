@@ -17,6 +17,11 @@ impl Refusal {
 }
 
 /// The member a model rule is about.
+/// `edited` differs from `current` only in what a running guest lets change.
+fn only_running_changes(current: &Machine, edited: &Machine) -> bool {
+    *edited == Machine { config: super::running_changes(&current.config, &edited.config), ..current.clone() }
+}
+
 fn setting_of(invalid: &Invalid, edited: &Machine) -> Option<String> {
     let setting = match invalid {
         Invalid::DiskProfile => match &edited.disk {
@@ -195,8 +200,12 @@ impl Manager {
                 "Shared folders cannot be edited here. Their own page and command check each host folder.",
             ));
         }
-        if self.is_running(id) {
-            return Err(Refusal::plain("Shut down the machine before editing its configuration"));
+        // A running guest takes what Settings and the CLI save while it runs, and nothing else.
+        let labels_only = only_running_changes(current, &edited);
+        if self.is_running(id) && !labels_only {
+            return Err(Refusal::plain(
+                "This machine is running. Only notes, group, favorite, autostart and the close choice can change now. Power it off first to change the rest.",
+            ));
         }
         if edited.config.cpus != current.config.cpus {
             boxcraft_host::cpus_fit(&edited.config).map_err(|message| fixed("config.cpus", &message))?;
@@ -219,7 +228,9 @@ impl Manager {
     /// Replace the settings and forwarding rules of a stopped machine, after the checks of `check_raw_config`.
     pub fn set_raw_config(&mut self, id: MachineId, json: &str) -> Result<(), String> {
         let edited = self.check_raw_config(id, json).map_err(|refusal| refusal.message)?;
-        let _lease = self.edit_guard(id).map_err(|e| e.to_string())?;
+        let current = self.get(id).map_err(|e| e.to_string())?;
+        let labels_only = only_running_changes(current, &edited);
+        let _lease = if labels_only { None } else { self.edit_guard(id).map_err(|e| e.to_string())? };
         let mut next = self.library.clone();
         *next.machines.iter_mut().find(|m| m.id == id).ok_or("Machine not found")? = edited;
         self.commit(next).map_err(|e| e.to_string())
