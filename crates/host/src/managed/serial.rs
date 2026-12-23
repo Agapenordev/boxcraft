@@ -21,6 +21,8 @@ pub(super) const NAME: &str = "serial.log";
 const OLD: &str = "serial.log.1";
 const FIFO: &str = "serial.fifo";
 pub const SOCKET: &str = "serial";
+/// What a socket port's QEMU argument has for its log. A suspended guest saved without it resumes.
+pub(super) const SOCKET_LOG: &str = ",logfile=serial.fifo";
 /// Each of the two log files stops at this size. Keep it equal to the number in `DRAIN`.
 const CAP: u64 = 1024 * 1024;
 const TAIL: usize = 64 * 1024;
