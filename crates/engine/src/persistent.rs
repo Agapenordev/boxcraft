@@ -23,6 +23,8 @@ impl Manager {
     }
 
     /// The disk belongs to the host's own engine, Apple's framework or Hyper-V, and not to QEMU.
+    // Hosts without a QEMU or native engine (Linux aarch64, FreeBSD) never ask.
+    #[cfg(any(qemu_host, target_os = "windows"))]
     pub(crate) fn native_disk(&self, id: MachineId) -> bool {
         self.disk_engine(id).is_some_and(|engine| engine != crate::DiskEngine::Qemu)
     }
@@ -978,8 +980,9 @@ mod unsupported {
             false
         }
         #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
-        pub fn machine_state(&self, _: MachineId) -> Result<String, String> {
-            unavailable()
+        pub fn machine_state(&self, id: MachineId) -> Result<String, String> {
+            self.get(id).map_err(|e| e.to_string())?;
+            Ok("off".into())
         }
         #[cfg(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64")))]
         pub fn is_running(&self, id: MachineId) -> bool {
@@ -1055,13 +1058,23 @@ mod unsupported {
         pub fn type_text(&self, _: MachineId, _: &str) -> Result<usize, String> {
             unavailable()
         }
-        pub fn click(&self, _: MachineId, _: u16, _: u16, _: crate::PointerButton, _: u8) -> Result<(), String> {
+        pub fn click(
+            &self,
+            _: MachineId,
+            x: u16,
+            y: u16,
+            button: crate::PointerButton,
+            count: u8,
+        ) -> Result<(), String> {
+            boxcraft_host::pointer::click(x, y, button, count)?;
             unavailable()
         }
-        pub fn drag(&self, _: MachineId, _: (u16, u16), _: (u16, u16)) -> Result<(), String> {
+        pub fn drag(&self, _: MachineId, from: (u16, u16), to: (u16, u16)) -> Result<(), String> {
+            boxcraft_host::pointer::drag(from, to)?;
             unavailable()
         }
-        pub fn scroll(&self, _: MachineId, _: u16, _: u16, _: i32) -> Result<(), String> {
+        pub fn scroll(&self, _: MachineId, x: u16, y: u16, notches: i32) -> Result<(), String> {
+            boxcraft_host::pointer::scroll(x, y, notches)?;
             unavailable()
         }
         pub fn network_delay(&self, _: MachineId, _: u16) -> Result<(), String> {

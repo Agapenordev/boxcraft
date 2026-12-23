@@ -576,6 +576,7 @@ impl Desktop {
             "windows" => "Windows",
             "macos" => "macOS",
             "linux" => "Linux",
+            "freebsd" => "FreeBSD",
             os => os,
         };
         let ready = matches!(self.host.status, Status::Available { .. } | Status::NativeReady);

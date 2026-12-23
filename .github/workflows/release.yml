@@ -76,11 +76,15 @@ jobs:
       app-name: boxcraft
       app-title: BoxCraft
       # Desktop, CLI and server binaries in one package per platform. No web build, and no
-      # Arch, riscv64 or FreeBSD package yet: no provider runs guests there.
+      # Arch or riscv64 package yet: no provider runs guests there.
       has-web: false
       has-arch: false
       has-riscv64: false
-      has-freebsd: false
+      # FreeBSD x86_64 and aarch64 tarballs and pkg(8) packages from packaging/freebsd/package.sh,
+      # which the shared nightly producer builds with every Linux nightly too. They carry the
+      # desktop, CLI and server only: FreeBSD has no hypervisor provider yet (docs/FEATURES.md
+      # HOST05), so the host panel reports what is missing and guests do not start there.
+      has-freebsd: true
       version: ${{ inputs.version }}
       contributors-artifact: ${{ needs.credits.outputs.artifact-name }}
     secrets:
