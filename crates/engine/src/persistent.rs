@@ -862,7 +862,7 @@ mod qemu {
                 if !cfg!(all(target_os = "macos", target_arch = "aarch64")) || !cfg.guest.starts_with("Windows") {
                     return Err(requirements());
                 }
-                return Ok(Target::Arm { tpm: cfg.tpm });
+                return Ok(Target::Arm { tpm: cfg.tpm, secure_boot: !cfg.secure_boot.is_off() });
             }
             if !cfg!(target_os = "linux") {
                 return Err(LINUX_ONLY.into());
@@ -900,9 +900,9 @@ mod qemu {
         /// adds its drivers; the file is checked against the pin again here. Its graphics driver is
         /// then in Windows, so an Automatic display becomes VirtIO graphics for every start from disk. On BIOS the
         /// answer file skips Setup's TPM and Secure Boot checks. On x86-64 UEFI the machine must have
-        /// Secure Boot firmware and a TPM, both stay attached, and Setup checks them itself. An Arm64
-        /// machine on a Mac has no Secure Boot firmware, so that check is skipped, and its TPM, when
-        /// it has one, stays attached.
+        /// Secure Boot firmware and a TPM, both stay attached, and Setup checks them itself. On an Arm64
+        /// machine on a Mac, Setup checks Secure Boot when the machine has it on and the TPM when it
+        /// has one, which stays attached, and the answer file skips the check it cannot pass.
         pub fn install_windows(
             &mut self,
             id: MachineId,
@@ -949,7 +949,7 @@ mod qemu {
             let tpm = match target {
                 Target::Bios => false,
                 Target::Uefi => true,
-                Target::Arm { tpm } => tpm,
+                Target::Arm { tpm, .. } => tpm,
             };
             if tpm {
                 boxcraft_host::tpm_for(cfg)?;

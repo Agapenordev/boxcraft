@@ -968,8 +968,8 @@ fn guided_windows_setup_names_the_checks_it_skips_or_refuses_the_machine() {
     };
     let plain = target("plain", &|_| {});
     if mac {
-        assert_eq!(plain, Ok(Target::Arm { tpm: false }));
-        assert_eq!(target("tpm", &|config| config.tpm = true), Ok(Target::Arm { tpm: true }));
+        assert_eq!(plain, Ok(Target::Arm { tpm: false, secure_boot: false }));
+        assert_eq!(target("tpm", &|config| config.tpm = true), Ok(Target::Arm { tpm: true, secure_boot: false }));
         // The board gives only a guest labelled Windows the devices Windows has drivers for.
         assert!(target("other", &|config| config.guest = "Other".into()).is_err());
         // An x86-64 machine runs under emulation here, which guided setup does not use.

@@ -124,7 +124,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
     [Arm64 images](docs/GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac) of Debian 13.8,
     Ubuntu Server and Ubuntu Desktop 24.04.5 and 26.04.1 and Fedora Server 45; Ubuntu Desktop
     24.04.5 asks first and then downloads its kernel during setup. There `boxcraft-cli install`,
-    and Guided setup in the desktop, also installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM and with Setup's Secure Boot check skipped. Windows
+    and Guided setup in the desktop, also installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM. Setup runs its own Secure Boot check when an
+    [Arm Secure Boot build](docs/HOSTS.md#secure-boot-for-arm64-guests-on-a-mac) is installed, and skips it otherwise. Windows
     on Arm has no drivers for the machine's VirtIO devices, so that install adds the network,
     graphics and other VirtIO drivers and the QEMU guest agent during setup. A BoxCraft package
     carries the drivers; a build without them first tells you, then downloads the Fedora
@@ -347,8 +348,10 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 
 **What's missing everywhere:**
 
-- a Windows 11 installation that passes Setup's own TPM and Secure Boot checks, on any host
-  (guided setup on Linux skips them, and on a Mac it skips the Secure Boot check);
+- Secure Boot firmware with Microsoft's keys that BoxCraft finds by itself on a Mac: Homebrew's QEMU has no Arm build
+  with Secure Boot, so Windows 11 on Arm passes Setup's own Secure Boot check only with
+  [one you install](docs/HOSTS.md#secure-boot-for-arm64-guests-on-a-mac), and guided setup skips that check otherwise.
+  On Linux a guided install on firmware with Microsoft's keys enrolled has not been run;
 - releases, installers, signed updates and guest tools of BoxCraft's own;
 - suspend to disk and linked clones;
 - bridged networking, multiple network adapters and a network editor;
