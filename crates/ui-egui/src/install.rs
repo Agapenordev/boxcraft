@@ -72,7 +72,7 @@ fn wants_drivers(config: &Definition) -> bool {
 
 fn windows_target(config: &Definition) -> windows::Target {
     if config.architecture.resolved() == Architecture::Aarch64 {
-        windows::Target::Arm { tpm: config.tpm }
+        windows::Target::Arm { tpm: config.tpm, secure_boot: !config.secure_boot.is_off() }
     } else if config.firmware == Firmware::Uefi {
         windows::Target::Uefi
     } else {
@@ -865,7 +865,7 @@ mod tests {
         (config.cpus, config.memory_mib, config.disk_gib) = (windows::CPUS, windows::MEMORY_MIB, windows::DISK_GIB);
         config.guest = "Windows 11".into();
         assert_eq!(guided_eligibility(&config, None, true).is_ok(), crate::APPLE_MANAGED_HOST);
-        assert_eq!(windows_target(&config), windows::Target::Arm { tpm: false });
+        assert_eq!(windows_target(&config), windows::Target::Arm { tpm: false, secure_boot: false });
         if crate::APPLE_MANAGED_HOST {
             config.guest = "Fedora".into();
             assert!(guided_eligibility(&config, None, true).unwrap_err().contains("set to Windows"));

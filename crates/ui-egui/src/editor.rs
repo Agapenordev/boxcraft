@@ -312,8 +312,11 @@ pub struct Editor {
     secure_boot_saved: SecureBoot,
     /// The user agreed to that new variables file.
     pub replace_variables: bool,
-    /// Why this host has no firmware for Supported and for Enforcing, read once when the settings open.
-    secure_boot_missing: [Option<String>; 2],
+    /// Why this host has no firmware for Supported and for Enforcing, for x86-64 and then for Arm64,
+    /// read once when the settings open.
+    secure_boot_missing: [[Option<String>; 2]; 2],
+    /// Whether the enforcing variables template holds Microsoft's keys, for x86-64 and then for Arm64.
+    secure_boot_microsoft: [bool; 2],
     sockets: String,
     processor: Processor,
     serial: Serial,
@@ -424,8 +427,15 @@ impl Editor {
             secure_boot: config.secure_boot,
             secure_boot_saved: config.secure_boot,
             replace_variables: false,
-            secure_boot_missing: [SecureBoot::Capable, SecureBoot::Enforcing]
-                .map(|mode| boxcraft_engine::secure_boot_available(mode).err()),
+            secure_boot_missing: [Architecture::X86_64, Architecture::Aarch64].map(|architecture| {
+                [SecureBoot::Capable, SecureBoot::Enforcing]
+                    .map(|mode| boxcraft_engine::secure_boot_available(mode, architecture).err())
+            }),
+            secure_boot_microsoft: [Architecture::X86_64, Architecture::Aarch64].map(|architecture| {
+                let enforcing =
+                    Definition { architecture, secure_boot: SecureBoot::Enforcing, ..Definition::default() };
+                boxcraft_engine::secure_boot_microsoft(&enforcing) == Some(true)
+            }),
             sockets: config.processor.sockets.to_string(),
             processor: config.processor,
             serial: config.serial,
@@ -1384,18 +1394,30 @@ impl Editor {
             } else {
                 readout(ui, "Saved TPM", if self.tpm { "On" } else { "Off" });
             }
-            readout(ui, "Saved Secure Boot", self.secure_boot.label());
-            beside(ui, &self.problem, Field::SecureBoot);
-            let limits = if tpm {
-                "Secure Boot and disk encryption are offered for QEMU disk guests on Linux x86-64."
+            // And Secure Boot, from an Arm Secure Boot build when one is installed, as `create --secure-boot` does.
+            let secure_boot = self.runs_on_qemu
+                && cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && self.architecture.resolved() == Architecture::Aarch64;
+            if secure_boot {
+                super::section(ui, "Secure Boot");
+                self.secure_boot(ui);
+                ui.add_space(super::gaps(ui).section);
             } else {
-                "The TPM is offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Secure Boot and disk encryption are offered for QEMU disk guests on Linux x86-64."
+                readout(ui, "Saved Secure Boot", self.secure_boot.label());
+                beside(ui, &self.problem, Field::SecureBoot);
+            }
+            let limits = if secure_boot {
+                "Disk encryption is offered for QEMU disk guests on Linux x86-64, and Secure Boot for x86-64 guests there."
+            } else if tpm {
+                "Secure Boot is offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64."
+            } else {
+                "The TPM and Secure Boot are offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64."
             };
             caption(ui, &format!("{limits} {ELSEWHERE}"));
             return;
         }
         self.tpm_section(ui);
-        // Only a QEMU disk boot on Linux configures it. Other hosts refuse to start a machine that has it on.
+        // A QEMU disk boot configures it. Other starts refuse a machine that has it on.
         ui.add_space(14.);
         super::section(ui, "Secure Boot");
         self.secure_boot(ui);
@@ -1607,18 +1629,29 @@ impl Editor {
             return;
         }
         choices(ui, "Secure Boot", &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
+        let arm = usize::from(self.architecture.resolved() == Architecture::Aarch64);
         let (about, missing) = match self.secure_boot {
             SecureBoot::Off => ("Off by default. The firmware has no Secure Boot.", None),
             SecureBoot::Capable => (
                 "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
-                self.secure_boot_missing[0].as_ref(),
+                self.secure_boot_missing[arm][0].as_ref(),
             ),
             SecureBoot::Enforcing => (
                 "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
-                self.secure_boot_missing[1].as_ref(),
+                self.secure_boot_missing[arm][1].as_ref(),
             ),
         };
         caption(ui, about);
+        if self.secure_boot == SecureBoot::Enforcing && missing.is_none() {
+            caption(
+                ui,
+                if self.secure_boot_microsoft[arm] {
+                    "This computer's variables file has Microsoft's keys enrolled, which Windows starts with."
+                } else {
+                    "This computer's variables file does not have Microsoft's keys enrolled, so it refuses Windows' own boot manager."
+                },
+            );
+        }
         if let Some(reason) = missing {
             caption(ui, reason);
         }
