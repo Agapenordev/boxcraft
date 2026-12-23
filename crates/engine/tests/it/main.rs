@@ -145,12 +145,26 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
         assert_eq!(plan.config.architecture, architecture);
         // A Linux x86-64 host has the guided install for 64-bit x86 media. It suggests UEFI with Secure Boot
         // and the TPM when this computer has the firmware and swtpm, and BIOS otherwise. An Apple silicon Mac
-        // has it for Arm64 media, from the CLI and with the Secure Boot check skipped.
+        // has it for Arm64 media, with the Secure Boot check skipped, and suggests the TPM when QEMU can run
+        // that disk here and swtpm was found. Without swtpm it says what to install.
         let guided = cfg!(all(target_os = "linux", target_arch = "x86_64")) && architecture == Architecture::X86_64;
         let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         let mac_guided = mac && architecture == Architecture::Aarch64;
+        let qemu_arm = mac_guided
+            && boxcraft_engine::disk_engines(&plan.config)
+                .iter()
+                .any(|offer| offer.engine == boxcraft_engine::DiskEngine::Qemu && offer.firmware.is_ok());
         let secure = !plan.config.secure_boot.is_off();
         assert!(!secure || (guided && plan.config.tpm));
+        if mac_guided {
+            let swtpm = boxcraft_engine::swtpm().is_ok();
+            assert!(!secure);
+            assert_eq!(plan.config.tpm, qemu_arm && swtpm);
+            assert_eq!(plan.guidance.contains("brew install swtpm"), !swtpm);
+            assert_eq!(plan.guidance.contains("add a TPM, served by swtpm"), plan.config.tpm);
+        } else {
+            assert_eq!(plan.config.tpm, secure);
+        }
         assert_eq!(plan.config.firmware, if guided && !secure { Firmware::Bios } else { Firmware::Uefi });
         assert!(plan.guidance.contains("Secure Boot and TPM 2.0"));
         // The plan never says Windows 11 cannot be installed where `install` would install this media, and
@@ -159,7 +173,7 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
         assert_eq!(plan.guidance.contains("cannot install Windows 11"), !guided && !mac_guided && !other_media);
         assert_eq!(plan.guidance.contains("media only"), other_media);
         assert_eq!(plan.guidance.contains("or boxcraft-cli install) can install"), mac_guided);
-        assert_eq!(plan.guidance.contains("skip that check"), mac_guided);
+        assert_eq!(plan.guidance.contains("skip the Secure Boot check"), mac_guided);
         assert_eq!(plan.guidance.contains("guided setup can install"), guided && !secure);
         assert_eq!(plan.guidance.contains("Windows Setup runs its own checks"), secure);
         plan.config.validate().unwrap();
@@ -176,8 +190,13 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
     assert_eq!(plan.config.guest, "Windows 11");
     // The volume label decides, not the filename: only an Apple silicon Mac installs this Arm64 image.
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let qemu_arm = mac
+        && boxcraft_engine::disk_engines(&plan.config)
+            .iter()
+            .any(|offer| offer.engine == boxcraft_engine::DiskEngine::Qemu && offer.firmware.is_ok());
     assert_eq!(plan.guidance.contains("or boxcraft-cli install) can install"), mac);
     assert!(!plan.guidance.contains("guided setup can install"));
+    assert_eq!(plan.config.tpm, qemu_arm && boxcraft_engine::tpm_for(&plan.config).is_ok());
     assert_eq!(fs::read(&path).unwrap(), image);
 
     let path = dir.path().join("tiny11-x86.iso");
