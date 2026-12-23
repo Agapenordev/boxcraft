@@ -1202,9 +1202,7 @@ impl Manager {
         let lease = self.lease(id)?;
         let lock = lease.hyperv_lock().map_err(|e| e.to_string())?;
         let machine = self.get(id).map_err(|e| e.to_string())?;
-        if machine.config.tpm {
-            boxcraft_host::tpm_available()?;
-        }
+        // Hyper-V gives a UEFI disk guest its own TPM, so swtpm is not asked for. The start refuses what it cannot do.
         boxcraft_host::boot_hyperv_disk(id, &machine.config, iso, &lease.image, lock, console)
             .inspect(|_| self.note_start(id))
     }

@@ -246,6 +246,8 @@ impl Problem {
 const CATEGORY_LIST_WIDTH: f32 = 148.;
 
 /// Ends the line about a setting this computer does not read.
+/// What a Hyper-V disk does with the saved TPM and Secure Boot.
+const HYPERV_SECURITY: &str = "On this computer a Hyper-V disk on a UEFI machine starts with the saved TPM and Secure Boot. Enforcing uses Microsoft's Windows template for a Windows guest and the Microsoft UEFI Certificate Authority template for others, and Supported, not enforcing is refused. The TPM is new at every start, so turn off BitLocker device encryption in the guest or keep its recovery key. Disk encryption is offered for QEMU disk guests on Linux x86-64. The Configuration page and boxcraft-cli edit can change these settings.";
 const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. The Configuration page and boxcraft-cli edit can change it.";
 
 pub struct Editor {
@@ -1386,6 +1388,11 @@ impl Editor {
             }
             readout(ui, "Saved Secure Boot", self.secure_boot.label());
             beside(ui, &self.problem, Field::SecureBoot);
+            if super::HYPERV_MANAGED_HOST && !self.runs_on_qemu {
+                // Not run on hardware yet: see docs/HOSTS.md, TPM and Secure Boot on Hyper-V.
+                caption(ui, HYPERV_SECURITY);
+                return;
+            }
             let limits = if tpm {
                 "Secure Boot and disk encryption are offered for QEMU disk guests on Linux x86-64."
             } else {

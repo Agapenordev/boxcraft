@@ -37,13 +37,16 @@ pub enum Value {
     Real(f64),
     Text(String),
     List(Vec<Value>),
+    /// An embedded object: an out parameter such as a new key protector, or, given with its path, an
+    /// in parameter the provider takes as an object rather than as CIM-XML text.
+    Object(Box<Object>),
 }
 
 impl Value {
-    fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         if let Self::Text(text) = self { Some(text) } else { None }
     }
-    fn number(&self) -> Option<u64> {
+    pub(crate) fn number(&self) -> Option<u64> {
         match *self {
             Self::U8(n) => Some(n.into()),
             Self::U16(n) => Some(n.into()),
@@ -66,10 +69,10 @@ pub struct Object {
 }
 
 impl Object {
-    fn text(&self, name: &str) -> Option<&str> {
+    pub(crate) fn text(&self, name: &str) -> Option<&str> {
         self.props.get(name).and_then(Value::text)
     }
-    fn number(&self, name: &str) -> Option<u64> {
+    pub(crate) fn number(&self, name: &str) -> Option<u64> {
         self.props.get(name).and_then(Value::number)
     }
     fn texts(&self, name: &str) -> Vec<&str> {
@@ -277,7 +280,7 @@ pub fn announced(line: &str) -> Result<String, String> {
     if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Ok(id.to_ascii_uppercase());
     }
-    Err("Hyper-V ended before the VM was defined, so no GPU partition was added.".into())
+    Err("Hyper-V ended before the VM was defined, so nothing was added to it.".into())
 }
 
 /// What a Hyper-V method's return code means, from Microsoft's method pages.
@@ -301,7 +304,12 @@ fn returned(code: u64) -> &'static str {
 const ACCESS: &str = "Hyper-V denied this account access. Add it to the Hyper-V Administrators group, then sign out and back in. If it is already a member, Windows may want an administrator for this: sign in as one and start BoxCraft normally. BoxCraft never elevates itself.";
 
 /// Call a method and wait for its job, if it started one. Returns the out parameters.
-fn run(cim: &dyn Cim, path: &str, method: &str, args: &[(&str, Value)]) -> Result<BTreeMap<String, Value>, String> {
+pub(crate) fn run(
+    cim: &dyn Cim,
+    path: &str,
+    method: &str,
+    args: &[(&str, Value)],
+) -> Result<BTreeMap<String, Value>, String> {
     let out = cim.call(path, method, args)?;
     let code = out.get("ReturnValue").and_then(Value::number).unwrap_or(u64::MAX);
     match code {
@@ -331,7 +339,7 @@ fn run(cim: &dyn Cim, path: &str, method: &str, args: &[(&str, Value)]) -> Resul
     Err(format!("Hyper-V did not finish {method} in time"))
 }
 
-fn service(v2: &dyn Cim) -> Result<Object, String> {
+pub(crate) fn service(v2: &dyn Cim) -> Result<Object, String> {
     v2.query("SELECT * FROM Msvm_VirtualSystemManagementService")?
         .into_iter()
         .next()
@@ -339,7 +347,7 @@ fn service(v2: &dyn Cim) -> Result<Object, String> {
 }
 
 /// A WQL string literal for a value BoxCraft got from Hyper-V or made itself.
-fn literal(value: &str) -> Result<String, String> {
+pub(crate) fn literal(value: &str) -> Result<String, String> {
     if value.contains(['\'', '\\', '\n', '\r']) {
         return Err("Unexpected characters in a Hyper-V identifier".into());
     }
@@ -528,7 +536,7 @@ pub fn embedded(object: &Object) -> String {
     let mut xml = format!(r#"<INSTANCE CLASSNAME="{}">"#, escape(&object.class));
     for (name, value) in &object.props {
         match value {
-            Value::Null => {}
+            Value::Null | Value::Object(_) => {}
             Value::List(items) => {
                 let Some(kind) = items.iter().find_map(cim_type) else { continue };
                 xml += &format!(r#"<PROPERTY.ARRAY NAME="{}" TYPE="{kind}"><VALUE.ARRAY>"#, escape(name));
@@ -549,7 +557,7 @@ pub fn embedded(object: &Object) -> String {
 
 fn cim_type(value: &Value) -> Option<&'static str> {
     Some(match value {
-        Value::Null | Value::List(_) => return None,
+        Value::Null | Value::List(_) | Value::Object(_) => return None,
         Value::Bool(_) => "boolean",
         Value::U8(_) => "uint8",
         Value::U16(_) => "uint16",
@@ -585,7 +593,7 @@ fn scalar(value: &Value) -> String {
         Value::I64(n) => n.to_string(),
         Value::Real(n) => n.to_string(),
         Value::Text(text) => text.clone(),
-        Value::Null | Value::List(_) => String::new(),
+        Value::Null | Value::List(_) | Value::Object(_) => String::new(),
     }
 }
 
@@ -633,7 +641,7 @@ pub fn driver_files(folder: &std::path::Path) -> Result<Vec<(std::path::PathBuf,
 
 #[cfg(target_os = "windows")]
 #[path = "gpu_partition/wmi.rs"]
-mod wmi;
+pub(crate) mod wmi;
 #[cfg(target_os = "windows")]
 pub use wmi::{assign_to, copy_to_guest, host_report};
 
