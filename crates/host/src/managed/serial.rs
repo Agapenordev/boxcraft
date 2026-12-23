@@ -200,6 +200,27 @@ impl Terminal {
     }
 }
 
+impl Terminal {
+    /// Read the guest's side of a connected socket on a thread of its own.
+    fn over(stream: UnixStream, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
+        let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+        reader.set_read_timeout(None).map_err(|e| e.to_string())?;
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = reader.read(&mut buffer) {
+                if sender.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+                wake();
+            }
+            drop(sender);
+            wake();
+        });
+        Ok(Self { stream, output, closed: false })
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         // Ends the reading thread and lets QEMU serve the next client.
@@ -220,22 +241,7 @@ impl Instance {
                 Some(false) => {}
             }
         }
-        let stream = connect(&self.dir, SOCKET).map_err(port_error)?;
-        let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
-        reader.set_read_timeout(None).map_err(|e| e.to_string())?;
-        let (sender, output) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            while let Ok(read @ 1..) = reader.read(&mut buffer) {
-                if sender.send(buffer[..read].to_vec()).is_err() {
-                    break;
-                }
-                wake();
-            }
-            drop(sender);
-            wake();
-        });
-        Ok(Terminal { stream, output, closed: false })
+        Terminal::over(connect(&self.dir, SOCKET).map_err(port_error)?, wake)
     }
     /// Write `bytes` to the guest's serial port, then collect what it writes back for `wait`, at most
     /// `WAIT_LIMIT`. Refused while another client holds the socket.
@@ -258,6 +264,36 @@ impl Instance {
         answer.extend_from_slice(&terminal.take().0);
         Ok(answer)
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_passes_typing_and_output_and_notices_the_guest_leaving() {
+    let (ours, mut guest) = UnixStream::pair().unwrap();
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = woken.clone();
+    let mut terminal = Terminal::over(ours, move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .unwrap();
+    terminal.send(b"ls\r").unwrap();
+    let mut typed = [0; 3];
+    guest.read_exact(&mut typed).unwrap();
+    assert_eq!(&typed, b"ls\r");
+    guest.write_all(b"kest> ").unwrap();
+    drop(guest);
+    let mut seen = Vec::new();
+    for _ in 0..250 {
+        let (data, closed) = terminal.take();
+        seen.extend(data);
+        if closed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(seen, b"kest> ");
+    assert!(terminal.take().1 && terminal.send(b"x").is_err());
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
 }
 
 #[test]

@@ -119,24 +119,32 @@ fn problem_notice(ui: &mut Ui, message: &str) {
     Notice::new(Tone::Bad, message.to_owned()).show(ui);
 }
 
-/// The bytes a terminal sends for this pass's typing: text as UTF-8, keys as a VT100 sends them.
+/// The bytes a terminal sends for this pass's typing: text as UTF-8, keys as a VT100 sends them, in
+/// the order they arrived. Craft's keyboard router can take a key, such as Tab or Escape, out of the
+/// pass's events and keep it in its own record, `routed`: such a key is sent from there, after the rest.
 /// Ctrl+Alt is the console's release chord and sends nothing.
-pub(super) fn typed(keys: &[(usize, Input)], events: &[Input]) -> Vec<u8> {
+pub(super) fn typed(routed: &[(usize, Input)], events: &[Input]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for (_, event) in keys {
-        if let Input::Key { key, pressed: true, modifiers, .. } = event
-            && !(modifiers.ctrl && modifiers.alt)
-            && let Some(sequence) = key_bytes(*key, *modifiers)
-        {
-            bytes.extend(sequence);
+    let press = |event: &Input| match event {
+        Input::Key { key, pressed: true, modifiers, .. } if !(modifiers.ctrl && modifiers.alt) => {
+            key_bytes(*key, *modifiers)
         }
-    }
+        _ => None,
+    };
     for event in events {
         match event {
             Input::Text(text) => bytes.extend_from_slice(text.as_bytes()),
             // A pasted line break is Enter.
             Input::Paste(text) => bytes.extend(text.replace("\r\n", "\r").replace('\n', "\r").bytes()),
-            _ => {}
+            event => bytes.extend(press(event).unwrap_or_default()),
+        }
+    }
+    let kept = |key: &Key| events.iter().any(|e| matches!(e, Input::Key { key: k, pressed: true, .. } if k == key));
+    for (_, event) in routed {
+        if let Input::Key { key, .. } = event
+            && !kept(key)
+        {
+            bytes.extend(press(event).unwrap_or_default());
         }
     }
     bytes
@@ -182,15 +190,20 @@ fn key_bytes(key: Key, mods: Modifiers) -> Option<Vec<u8>> {
 
 #[test]
 fn typing_sends_what_a_serial_terminal_sends() {
-    let key = |key, modifiers| (0, Input::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    let key = |key, modifiers| Input::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
     let none = Modifiers::NONE;
     let keys =
         [key(Key::C, Modifiers::CTRL), key(Key::Enter, none), key(Key::ArrowUp, none), key(Key::Backspace, none)];
-    assert_eq!(typed(&keys, &[]), b"\x03\r\x1b[A\x7f");
-    // Text keeps the keyboard's own characters, and a pasted line break is a carriage return.
-    let text = [Input::Text("ls é".into()), Input::Paste("a\nb\r\n".into())];
-    assert_eq!(typed(&[], &text), "ls éa\rb\r".as_bytes());
+    assert_eq!(typed(&[], &keys), b"\x03\r\x1b[A\x7f");
+    // Text keeps the keyboard's own characters and its place among the keys, and a pasted line break is
+    // a carriage return.
+    let text = [Input::Text("ls é".into()), key(Key::Enter, none), Input::Paste("a\nb\r\n".into())];
+    assert_eq!(typed(&[], &text), "ls é\ra\rb\r".as_bytes());
+    // A key the router kept is sent once, whether or not the pass's events still hold it.
+    let tab = key(Key::Tab, none);
+    assert_eq!(typed(&[(1, tab.clone())], &[Input::Text("x".into())]), b"x\t");
+    assert_eq!(typed(&[(0, tab.clone())], &[tab]), b"\t");
     // The release chord and a letter key's press without Ctrl, which arrives as text, send nothing more.
     let held = Modifiers { ctrl: true, alt: true, ..none };
-    assert!(typed(&[key(Key::A, held), key(Key::A, none)], &[]).is_empty());
+    assert!(typed(&[], &[key(Key::A, held), key(Key::A, none)]).is_empty());
 }

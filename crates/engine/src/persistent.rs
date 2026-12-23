@@ -294,9 +294,13 @@ mod qemu {
             wake: impl Fn() + Send + 'static,
         ) -> Result<crate::SerialTerminal, String> {
             let instance = self.serial_instance(id)?;
-            // Read the log first: what the guest writes after this arrives on the socket.
+            let mut port = instance.serial_terminal(wake)?;
+            // Connected first, so nothing the guest writes falls between the log and the socket. The log's
+            // helper copies in blocks, so give it a moment, then drop what both delivered.
+            std::thread::sleep(std::time::Duration::from_millis(150));
             let earlier = managed::serial::read_raw(&self.disk_dir(id)?).unwrap_or_default();
-            Ok(crate::SerialTerminal { port: instance.serial_terminal(wake)?, earlier })
+            let (live, _) = port.take();
+            Ok(crate::SerialTerminal { port, earlier: crate::terminal::join_history(earlier, &live) })
         }
         /// Type `text` on a running guest's serial port and return the lines it writes back within `wait`.
         /// Refused while another program holds the socket.

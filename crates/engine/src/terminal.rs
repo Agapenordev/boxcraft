@@ -155,7 +155,7 @@ impl Screen {
         let count = first.unwrap_or(1).max(1);
         let column = self.column;
         match end {
-            'C' => self.column = (column + count).min(WIDTH - 1),
+            'C' => self.column = column.saturating_add(count).min(WIDTH - 1),
             'D' => self.column = column.saturating_sub(count),
             'G' => self.column = (count - 1).min(WIDTH - 1),
             'K' => {
@@ -170,7 +170,7 @@ impl Screen {
             'P' => {
                 let line = self.line();
                 if column < line.len() {
-                    let end = (column + count).min(line.len());
+                    let end = column.saturating_add(count).min(line.len());
                     line.drain(column..end);
                 }
             }
@@ -278,10 +278,32 @@ fn scrollback_and_line_length_stay_bounded_under_a_flood() {
     long.extend(vec![b'1'; 100]);
     long.extend_from_slice(b"Avisible");
     screen.feed(&long);
-    assert!(screen.text().ends_with(
-        "line
-visible"
-    ));
+    assert!(screen.text().ends_with("line\nvisible"));
+}
+
+#[test]
+fn counts_the_guest_chooses_stay_inside_the_line() {
+    // The largest count a 64-bit parameter holds, after two characters and a backspace.
+    let mut screen = Screen::default();
+    screen.feed(b"ab\x08\x1b[18446744073709551615P\x1b[18446744073709551615Cz\x1b[18446744073709551615G!");
+    assert!(screen.text().starts_with('a') && screen.text().chars().count() <= WIDTH);
+}
+
+/// Join the end of the serial log to what the socket delivered right after connecting. Both copies of
+/// the bytes written in between come from one QEMU write, so the longest start of `live` that ends
+/// `earlier` is dropped once.
+pub fn join_history(mut earlier: Vec<u8>, live: &[u8]) -> Vec<u8> {
+    let overlap = (0..=live.len().min(earlier.len())).rev().find(|&k| earlier.ends_with(&live[..k])).unwrap_or(0);
+    earlier.extend_from_slice(&live[overlap..]);
+    earlier
+}
+
+#[test]
+fn output_seen_in_the_log_and_on_the_socket_is_shown_once() {
+    assert_eq!(join_history(b"boot\r\nkest> ".to_vec(), b"kest> "), b"boot\r\nkest> ");
+    assert_eq!(join_history(b"boot\r\nkes".to_vec(), b"kest> "), b"boot\r\nkest> ");
+    assert_eq!(join_history(b"boot\r\n".to_vec(), b"kest> "), b"boot\r\nkest> ");
+    assert_eq!(join_history(Vec::new(), b"x"), b"x");
 }
 
 /// A connection to a running guest's serial socket. QEMU serves no other client until it is dropped.

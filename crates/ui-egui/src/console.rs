@@ -962,7 +962,8 @@ impl Running {
                 }
             });
         });
-        if terminal {
+        // A command above may have switched to the display or the manager, which let go of the socket.
+        if terminal && self.visible && self.serial.shown {
             self.serial.open(library, self.id, ui.ctx());
             self.serial.poll(ui.ctx());
             egui::CentralPanel::default().show(ui, |ui| self.terminal(ui, block_input));
