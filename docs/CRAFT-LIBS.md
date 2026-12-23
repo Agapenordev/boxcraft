@@ -21,6 +21,8 @@ Use [storytold/craft-libs at the workspace revision](https://github.com/storytol
 | craft-xtask | Workspace metadata, layer checks and shared tooling conventions |
 | craft-design-lint | `cargo xtask widgets`: the suite's `clippy.toml` list of stock egui widgets, tooltips and raw colours, and the count of literal sizes, colour constants and style changes in the desktop, held at a baseline |
 | craft-update | Help → **Check for Updates…**: the release check against GitHub, its dialogs on a craft-ui dialog host, and the self-update helper. On request, and at start only when the preferences turn that on. It needs ureq 3.5, whose `_ring` feature 3.6 dropped, so the lockfile holds ureq there |
+| craft-platform | Showing a folder in the system file manager, and the host clipboard of the console |
+| craft-nightly | The `nightly-v1` build flavor: launch profile, profile root validation and the isolated nightly paths ([preferences](ARCHITECTURE.md#preferences)) |
 | craft-menu, craft-keymap | The macOS system menu bar. The manager's shortcuts are craft-keymap chords: Ctrl on Linux and Windows, Command on a Mac, where the menu items carry them |
 
 ## Integrate when a consumer exists
@@ -29,16 +31,16 @@ These entries are candidates at the pin. Confirm each feature, direction, resour
 
 | Matrix area | Reuse | First check |
 | --- | --- | --- |
-| LIB, HOST | craft-i18n, craft-platform, craft-window, craft-nightly | Resolve translations, restore a window |
+| LIB, HOST | craft-i18n, craft-window | Resolve translations, restore a window |
 | VM, DISK | craft-file-formats, craft-sniff, craft-mime, craft-browse, craft-docpath | Identify supported content, mark unknown media honestly, reject imported references outside the approved source root |
-| VM, OPS | craft-xml, craft-gzip, craft-zip, craft-tar, craft-codepage | Preserve foreign XML names, decode metadata and enforce cumulative extraction limits. Add a dedicated writer if the archive crate only reads. |
-| API | craft-ipc, craft-control-protocol, craft-control, craft-automation, craft-mcp | Authenticate a local client and restrict tools to allowed actions, paths and machines. Keep guest commands separate from UI automation. |
+| VM, OPS | craft-gzip, craft-codepage, and more of craft-xml, craft-zip and craft-tar | Preserve foreign XML names, decode metadata and enforce cumulative extraction limits. Add a dedicated writer if the archive crate only reads. |
+| API | craft-ipc, craft-control-protocol, craft-control, craft-automation | Authenticate a local client and restrict tools to allowed actions, paths and machines. Keep guest commands separate from UI automation. |
 | VIEW | craft-frame, craft-gpu, craft-gpu-wgpu, craft-gpu-yuv | Convert a framebuffer with correct stride and color, update dirty regions and bound GPU memory |
-| VIEW, GUEST | craft-png, craft-image-codecs, craft-jpeg, craft-webp | Encode a screenshot, decode the preview under limits and negotiate clipboard formats |
+| VIEW, GUEST | craft-image-codecs, craft-jpeg, craft-webp | Encode a screenshot, decode the preview under limits and negotiate clipboard formats |
 | VIEW, DEV | craft-audio, craft-audio-dsp, craft-video, craft-media | Capture PCM, resample, encode Opus and VP8, and mux WebM. Exercise timestamp drift, backpressure, interrupted finalization and playback before considering other codecs. |
-| NET | craft-pcap | Inspect bounded PCAP and PCAPNG traces. Packet capture and writing still need providers. |
+| NET | craft-pcap | Inspect bounded PCAP and PCAPNG traces. Capture itself is QEMU's `filter-dump` on Linux, which writes classic pcap, so only an inspector would use it. |
 | REM, OPS | craft-http-url, craft-trace, craft-time, craft-csv | Validate endpoints, redact support traces, record timestamps and export measurements |
-| HOST, OPS | craft-testkit, craft-ui-test-kit, craft-xtask | Exercise hostile inputs, keyboard workflows, screenshots, accessibility and platform-specific checks |
+| HOST, OPS | craft-testkit, craft-ui-test-kit | Exercise hostile inputs, keyboard workflows, screenshots, accessibility and platform-specific checks |
 
 ## Gaps and decisions
 
