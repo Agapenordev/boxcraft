@@ -829,11 +829,11 @@ impl Manager {
     /// live session of it runs, while its disk is in use, and while its folder holds anything BoxCraft did
     /// not put there, which the reason names.
     pub fn remove_deleting_files(&mut self, id: MachineId) -> Result<DiskRemoval, String> {
-        let lease = self.edit_guard(id).map_err(|e| e.to_string())?;
+        let held = self.removal_guard(id).map_err(|e| e.to_string())?;
         let dir = storage::directory(&self.path, id).map_err(|e| e.to_string())?;
-        if let Some(lease) = &lease {
-            drop_partial(&lease.dir);
-            lease.deletable().map_err(|e| e.to_string())?;
+        if let Some(held) = &held {
+            drop_partial(&held.dir);
+            held.deletable().map_err(|e| e.to_string())?;
         }
         self.end_live(id);
         // Saved first: a deletion that stops after the definition is gone leaves a kept disk with its name.
@@ -841,8 +841,8 @@ impl Manager {
         let mut next = self.library.clone();
         next.machines.retain(|m| m.id != id);
         self.commit(next).map_err(|e| e.to_string())?;
-        // The library no longer names the folder. Its lease ends so the deletion can take the lock itself.
-        drop(lease);
+        // The library no longer names the folder. Its hold ends so the deletion can take the lock itself.
+        drop(held);
         if std::fs::symlink_metadata(&dir).is_err() {
             return Ok(DiskRemoval::NoFolder);
         }
@@ -1059,6 +1059,21 @@ impl Manager {
             return Err(boxcraft_io::Error::Conflict.to_string());
         }
         Ok(lease)
+    }
+
+    /// What removing a machine needs: the machine and any live session of it powered off and not suspended,
+    /// and the lock on its disk's identity file. Unlike `edit_guard` it reads neither the firmware nor the image,
+    /// which only starting a machine uses, so a machine whose firmware is gone can still be removed.
+    pub(super) fn removal_guard(&self, id: MachineId) -> Result<Option<storage::RemovalHold>, Error> {
+        let running = self.is_running(id);
+        self.not_suspended(id).map_err(Error::ManagedDisk)?;
+        if running {
+            return Err(Error::ManagedDisk("This machine is running. Power it off first.".into()));
+        }
+        if self.get(id)?.disk.is_none() {
+            return Ok(None);
+        }
+        storage::hold_for_removal(&self.path, id).map(Some).map_err(|e| Error::ManagedDisk(e.to_string()))
     }
 
     pub(super) fn edit_guard(&self, id: MachineId) -> Result<Option<DiskLease>, Error> {
@@ -1327,6 +1342,58 @@ mod tests {
         assert!(matches!(&removed, DiskRemoval::Deleted { path, .. } if *path == folder), "{removed:?}");
         assert!(removed.bytes_freed() > 0 && !folder.exists() && manager.get(id).is_err());
         assert!(manager.kept_disks().unwrap().is_empty());
+    }
+
+    /// Removing a machine, keeping or deleting its files, needs neither its UEFI firmware nor its image: only
+    /// starting it does. The firmware here is a path that no longer exists, so a lease is refused.
+    #[cfg(qemu_host)]
+    #[test]
+    fn a_machine_whose_firmware_is_gone_is_still_removed_keeping_or_deleting_its_files() {
+        use crate::{DiskRemoval, MachineId};
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("lab.json");
+        let machine = |name: &str| {
+            let (id, disk) = (MachineId::new_v4(), MachineId::new_v4());
+            let entry = format!(
+                r#"{{"id": "{id}", "config": {{"name": "{name}", "guest": "Other", "cpus": 1, "memory_mib": 512, "disk_gib": 1, "network": "disconnected", "architecture": "x86_64", "firmware": "uefi"}}, "disk": {{"id": "{disk}", "gib": 1, "architecture": "x86_64", "firmware": "uefi"}}}}"#
+            );
+            (id, disk, entry)
+        };
+        let (kept, kept_disk, one) = machine("Kept");
+        let (gone, gone_disk, two) = machine("Gone");
+        std::fs::write(&library, format!(r#"{{"version": 2, "library": {{"machines": [{one}, {two}]}}}}"#)).unwrap();
+        let mut manager = Manager::open(Some(library)).unwrap();
+        for (id, disk) in [(kept, kept_disk), (gone, gone_disk)] {
+            let folder = manager.disk_dir(id).unwrap();
+            let mut private = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private.recursive(true).create(&folder).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(folder.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            let spec = format!(
+                r#"{{"version":1,"machine":"{id}","disk":{{"id":"{disk}","gib":1,"architecture":"x86_64","firmware":"uefi"}},"code":"/nonexistent/boxcraft-test/OVMF_CODE.fd"}}"#
+            );
+            for (name, bytes) in
+                [("spec.json", spec.as_bytes()), ("disk.qcow2", &[7; 1 << 16][..]), ("vars.fd", &[0; 4096][..])]
+            {
+                std::fs::write(folder.join(name), bytes).unwrap();
+                #[cfg(unix)]
+                std::fs::set_permissions(folder.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                    .unwrap();
+            }
+        }
+        assert!(manager.lease(kept).is_err(), "starting would need the firmware");
+
+        let folder = manager.remove(kept).unwrap().expect("the folder is kept").path;
+        assert!(folder.join("disk.qcow2").is_file() && manager.get(kept).is_err());
+        let folder = manager.disk_dir(gone).unwrap();
+        let removed = manager.remove_deleting_files(gone).unwrap();
+        assert!(matches!(removed, DiskRemoval::Deleted { .. }), "{removed:?}");
+        assert!(!folder.exists() && manager.get(gone).is_err());
+        // The kept one is deleted later the same way.
+        assert!(manager.delete_kept_disk(kept).unwrap().bytes_freed > 0);
     }
 
     /// A kept folder becomes its machine again in place, its disk untouched, and a folder kept before

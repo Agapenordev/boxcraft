@@ -46,6 +46,20 @@ pub struct Unlisted {
     pub deleting: bool,
 }
 
+/// A machine's folder held for removing the machine: the lock on its disk's identity file, which a running
+/// guest or another BoxCraft working on the disk holds instead. Unlike a lease it reads neither the image nor
+/// the firmware, so a machine whose firmware is gone or whose image is damaged can still be removed.
+#[derive(Debug)]
+pub struct RemovalHold {
+    pub dir: PathBuf,
+    #[cfg(qcow_store)]
+    engine: Engine,
+    #[cfg(qcow_store)]
+    efi: bool,
+    #[cfg(qcow_store)]
+    _lock: std::fs::File,
+}
+
 /// A machine folder that was deleted for good, and the host space its files took.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct DeletedFolder {
@@ -333,8 +347,8 @@ pub use platform::free_space;
 #[cfg(qcow_store)]
 pub use platform::{add_data_disk, allocate_encrypted, grow, is_encrypted, recrypt, set_secure_boot};
 pub use platform::{
-    allocate, copy_disk, deletable_unlisted, delete_unlisted, directory, engine, folder_disk, import_disk, lease,
-    open_raw_appliance, open_standalone_disk, open_virtualbox, open_vmware, pending_clone,
+    allocate, copy_disk, deletable_unlisted, delete_unlisted, directory, engine, folder_disk, hold_for_removal,
+    import_disk, lease, open_raw_appliance, open_standalone_disk, open_virtualbox, open_vmware, pending_clone,
 };
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -425,12 +439,16 @@ mod platform {
     pub fn deletable_unlisted(_: &Path, _: MachineId) -> Result<(), Error> {
         unsupported()
     }
-    impl DiskLease {
-        pub fn registered(&self) -> Result<(), Error> {
+    pub fn hold_for_removal(_: &Path, _: MachineId) -> Result<super::RemovalHold, Error> {
+        unsupported()
+    }
+    impl super::RemovalHold {
+        pub fn deletable(&self) -> Result<(), Error> {
             unsupported()
         }
-
-        pub fn deletable(&self) -> Result<(), Error> {
+    }
+    impl DiskLease {
+        pub fn registered(&self) -> Result<(), Error> {
             unsupported()
         }
     }
@@ -1130,10 +1148,10 @@ mod platform {
         Ok(())
     }
 
-    /// The folder of a machine no definition points to, checked for deletion, with the lock on its identity
-    /// file held, which a running guest or another BoxCraft working on the disk holds instead. The image
-    /// is not opened, so a folder whose image is damaged can still be deleted.
-    fn doomed_folder(path: &Path, id: MachineId) -> Result<(PathBuf, File), Error> {
+    /// A machine's folder with the lock on its identity file held, which a running guest or another BoxCraft
+    /// working on the disk holds instead. Neither the image nor the firmware is read, so a folder whose image
+    /// is damaged or whose firmware is gone can still be removed or deleted.
+    pub fn hold_for_removal(path: &Path, id: MachineId) -> Result<super::RemovalHold, Error> {
         let nothing = "Nothing was deleted.";
         let dir = directory(path, id)?;
         if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
@@ -1172,8 +1190,23 @@ mod platform {
             }
             fs::TryLockError::Error(e) => Error::File(e),
         })?;
-        super::folder::check(&dir, engine, efi)?;
-        Ok((dir, lock))
+        Ok(super::RemovalHold { dir, engine, efi, _lock: lock })
+    }
+
+    impl super::RemovalHold {
+        /// Whether this folder holds only what BoxCraft keeps there for its engine, so that it can be deleted
+        /// whole. Reads names and metadata only.
+        pub fn deletable(&self) -> Result<(), Error> {
+            private_folders(&self.dir)?;
+            super::folder::check(&self.dir, self.engine, self.efi)
+        }
+    }
+
+    /// The folder of a machine no definition points to, held and checked for deletion.
+    fn doomed_folder(path: &Path, id: MachineId) -> Result<super::RemovalHold, Error> {
+        let held = hold_for_removal(path, id)?;
+        held.deletable()?;
+        Ok(held)
     }
 
     /// Whether `delete_unlisted` would delete this folder now, and why not. Changes nothing.
@@ -1215,16 +1248,17 @@ mod platform {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        let (dir, lock) = doomed_folder(path, id)?;
+        let held = doomed_folder(path, id)?;
+        let dir = held.dir.clone();
         // Windows does not rename a folder while a file in it is open.
         #[cfg(windows)]
-        drop(lock);
+        drop(held);
         os::rename_new(&dir, &doomed)?;
         if let Some(parent) = dir.parent() {
             os::sync_dir(parent)?;
         }
         #[cfg(not(windows))]
-        drop(lock);
+        drop(held);
         bytes_freed += super::folder::finish(&doomed)?;
         Ok(super::DeletedFolder { path: dir, bytes_freed })
     }
@@ -1241,13 +1275,6 @@ mod platform {
                 return Err(Error::Disk("Disk metadata changed during registration.".into()));
             }
             clear_pending(&self.dir)
-        }
-
-        /// Whether the folder of this leased disk holds only what BoxCraft keeps there, so that removing its
-        /// machine can delete it whole. Reads names and metadata only.
-        pub fn deletable(&self) -> Result<(), Error> {
-            private_folders(&self.dir)?;
-            super::folder::check(&self.dir, self.engine(), self.efi.is_some())
         }
     }
 
@@ -2440,7 +2467,8 @@ mod tests {
         for name in ["out.vdi", "out.vhd", "out.vmdk"] {
             assert!(disk.export_disk(&temp.path().join(name)).unwrap().image.is_file(), "{name}");
         }
-        disk.deletable().unwrap();
+        drop(disk);
+        super::hold_for_removal(&path, id).unwrap().deletable().unwrap();
     }
 
     #[test]

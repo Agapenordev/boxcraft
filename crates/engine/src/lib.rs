@@ -234,7 +234,8 @@ impl Manager {
     /// stays beside the library, with its size, for the client to tell the user. None when the
     /// machine had no folder.
     pub fn remove(&mut self, id: MachineId) -> Result<Option<KeptDisk>, Error> {
-        let _lease = self.edit_guard(id)?;
+        // Not a lease: removing needs neither the firmware nor the image, only that nothing uses the disk.
+        let _held = self.removal_guard(id)?;
         // An interrupted CLI can leave the files of a stopped live session behind.
         self.end_live(id);
         // Before the definition goes, so the folder that stays says what it was and can become it again.
