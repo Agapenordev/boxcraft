@@ -1303,6 +1303,17 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         bridged(cfg)?;
     }
     cfg.validate().map_err(text)?;
+    // Guided setup's answers name the PC's SATA or IDE disk, and Windows Setup has no driver for the others.
+    let bus = DiskBus::of(cfg);
+    if guided
+        && matches!(bus, DiskBus::VirtioBlock | DiskBus::Nvme)
+        && cfg.architecture.resolved() != Architecture::Aarch64
+    {
+        return Err(format!(
+            "Guided setup installs onto a SATA disk. Choose SATA under Settings → Storage → Disk controller for the installation, or install manually onto {}.",
+            bus.label()
+        ));
+    }
     crate::cpus_fit(cfg)?;
     crate::memory_exists(cfg)?;
     crate::qemu_disk(cfg)?;
@@ -3224,7 +3235,11 @@ fn virtio_and_nvme_disks_and_the_random_number_generator_keep_their_pci_slots() 
     let run: Instance =
         serde_json::from_value(json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":true}))
             .unwrap();
-    let start = |config: Definition, installer| {
+    let busy_run: Instance = serde_json::from_value(
+        json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":false,"optical":true,"network":true,"balloon":true}),
+    )
+    .unwrap();
+    let start_with = |config: Definition, installer, run: &Instance| {
         let plan = Boot {
             id: run.id,
             config: &config,
@@ -3242,9 +3257,10 @@ fn virtio_and_nvme_disks_and_the_random_number_generator_keep_their_pci_slots() 
             floppy: None,
             setup: None,
         };
-        let cmd = command(&plan, &run).unwrap();
+        let cmd = command(&plan, run).unwrap();
         cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
     };
+    let start = |config, installer| start_with(config, installer, &run);
     let args = |config| start(config, false);
     let devices = |args: &[String]| -> Vec<String> {
         args.windows(2).filter(|pair| pair[0] == "-device").map(|pair| pair[1].clone()).collect()
@@ -3278,7 +3294,12 @@ fn virtio_and_nvme_disks_and_the_random_number_generator_keep_their_pci_slots() 
             balloon: true,
             ..x86(controller)
         };
-        assert_eq!(pinned(&args(busier)), pinned(&plain));
+        let busy = start_with(busier, false, &busy_run);
+        assert!(devices(&busy).iter().any(|d| d.starts_with("e1000")), "{busy:?}");
+        assert!(devices(&busy).iter().any(|d| d.contains("balloon")), "{busy:?}");
+        assert_eq!(pinned(&busy), pinned(&plain));
+        // Guided setup's answers name a SATA disk, so it is refused before anything is made.
+        assert!(preflight(&Definition { name: "Lab".into(), ..x86(controller) }, true).unwrap_err().contains("SATA"));
         let quieter = Definition { guest_agent: Some(false), rng: false, ..x86(controller) };
         assert_eq!(pinned(&args(quieter)), pinned(&plain)[1..]);
     }

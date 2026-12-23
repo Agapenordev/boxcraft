@@ -1375,6 +1375,7 @@ impl Editor {
                 "On for new machines. A VirtIO device on PCI slot 4 gives the guest random numbers from this computer, so it need not wait for its own when it starts. A guest without its driver ignores it. It applies at the next start from disk, and turning it on in a machine saved without it can move devices that have no fixed slot by one, which an installed system notices.",
             );
         } else {
+            readout(ui, "Saved random number generator", if self.rng { "On" } else { "Off" });
             caption(ui, &format!("The random number generator is offered for QEMU disk guests. {ELSEWHERE}"));
         }
         ui.add_space(14.);
