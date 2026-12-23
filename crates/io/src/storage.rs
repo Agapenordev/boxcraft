@@ -271,6 +271,9 @@ fn only_exact_timestamp_names_count_as_automatic() {
 
 pub struct VirtualBoxMetadata {
     pub name: String,
+    /// Only the Arm platform identifies a specific architecture; x86 bitness still needs a choice.
+    pub architecture: Option<boxcraft_model::Architecture>,
+    pub guest: Option<String>,
     pub cpus: u16,
     pub memory_mib: u32,
     pub firmware: boxcraft_model::Firmware,
@@ -338,7 +341,7 @@ mod platform {
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
         unsupported()
     }
-    pub fn open_virtualbox(_: &Path) -> Result<(super::RawAppliance, super::VirtualBoxMetadata), Error> {
+    pub fn open_virtualbox(_: &Path) -> Result<(Vec<super::RawAppliance>, super::VirtualBoxMetadata), Error> {
         unsupported()
     }
     pub fn open_vmware(_: &Path) -> Result<(super::RawAppliance, super::VirtualBoxMetadata), Error> {
@@ -350,7 +353,14 @@ mod platform {
     pub fn open_raw_appliance(_: &Path) -> Result<super::RawAppliance, Error> {
         unsupported()
     }
-    pub fn import_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: super::RawAppliance) -> Result<(), Error> {
+    pub fn import_disk(
+        _: &Path,
+        _: &Library,
+        _: &Library,
+        _: MachineId,
+        _: super::RawAppliance,
+        _: Vec<super::RawAppliance>,
+    ) -> Result<(), Error> {
         unsupported()
     }
     pub fn directory(path: &Path, id: MachineId) -> Result<PathBuf, Error> {
@@ -783,7 +793,7 @@ mod platform {
         Ok(())
     }
 
-    pub fn open_virtualbox(path: &Path) -> Result<(RawAppliance, super::VirtualBoxMetadata), Error> {
+    pub fn open_virtualbox(path: &Path) -> Result<(Vec<RawAppliance>, super::VirtualBoxMetadata), Error> {
         if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("vbox")) {
             return Err(Error::Appliance("Choose a local .vbox settings file"));
         }
@@ -805,8 +815,20 @@ mod platform {
             return Err(Error::Appliance("VirtualBox settings changed during import"));
         }
         // The parser permits only a plain basename; lookup stays on the same directory handle.
-        let medium = read_owned(vm.file.as_ref())?;
-        Ok((read_standalone(Path::new(&vm.file), medium)?, vm.settings))
+        let disks = vm
+            .files
+            .iter()
+            .map(|file| {
+                let medium = read_owned(file.as_ref())?;
+                read_standalone(Path::new(file), medium)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        for (index, disk) in disks.iter().enumerate() {
+            if disks[..index].iter().any(|other| disk.source_stamp.same_file(&other.source_stamp)) {
+                return Err(Error::Appliance("Multiple VirtualBox disk slots reference the same source file"));
+            }
+        }
+        Ok((disks, vm.settings))
     }
 
     /// The VMware counterpart of `open_virtualbox`, with the same file rules.
@@ -924,12 +946,13 @@ mod platform {
         next: &Library,
         id: MachineId,
         raw: RawAppliance,
+        extra: Vec<RawAppliance>,
     ) -> Result<(), Error> {
-        publish(path, previous, next, id, Source::Raw(raw))
+        publish(path, previous, next, id, Source::Raw(raw), extra)
     }
 
     pub fn allocate(path: &Path, previous: &Library, next: &Library, id: MachineId) -> Result<(), Error> {
-        publish(path, previous, next, id, Source::Empty)
+        publish(path, previous, next, id, Source::Empty, Vec::new())
     }
 
     pub fn allocate_encrypted(
@@ -948,7 +971,7 @@ mod platform {
             Err(Error::Disk(ENCRYPTION_HOST.into()))
         }
         #[cfg(target_os = "linux")]
-        publish(path, previous, next, id, Source::Keyed(passphrase))
+        publish(path, previous, next, id, Source::Keyed(passphrase), Vec::new())
     }
 
     pub fn copy_disk(
@@ -962,7 +985,7 @@ mod platform {
         if source.native.is_some() {
             return super::native::copy_disk(path, previous, next, id, source);
         }
-        publish(path, previous, next, id, Source::Clone(source))
+        publish(path, previous, next, id, Source::Clone(source), Vec::new())
     }
 
     fn make_image(parent: &Path, image: &Path, disk: &Disk, source: &mut Source<'_>) -> Result<(), Error> {
@@ -1256,20 +1279,18 @@ mod platform {
             Ok(serde_json::from_reader(file)?)
         };
         let machine = read()?;
-        if machine.id != id
-            || machine.disk.is_none()
-            || !machine.forwards.is_empty()
-            || !machine.shares.is_empty()
-            || !machine.data_disks.is_empty()
-        {
+        if machine.id != id || machine.disk.is_none() || !machine.forwards.is_empty() || !machine.shares.is_empty() {
             return Err(Error::Disk("Invalid pending clone identity or settings".into()));
         }
-        machine.config.validate()?;
+        Library { machines: vec![machine.clone()] }.validate()?;
         let pending = lease_or_grow(path, &machine, None)?;
         if machine != read()? || !pending.snapshots.is_empty() {
             return Err(Error::Disk("Pending clone changed. Reload before recovery.".into()));
         }
         command(&["check", "-q", "-f", "qcow2"], &pending.image)?;
+        for image in &pending.data {
+            command(&["check", "-q", "-f", "qcow2"], image)?;
+        }
         Ok((machine, pending))
     }
 
@@ -1279,10 +1300,15 @@ mod platform {
         next: &Library,
         id: MachineId,
         mut source: Source<'_>,
+        extra: Vec<RawAppliance>,
     ) -> Result<(), Error> {
         let machine =
             next.machines.iter().find(|m| m.id == id).ok_or_else(|| Error::Disk("Missing target machine".into()))?;
         let disk = machine.disk.clone().ok_or_else(|| Error::Disk("Missing disk".into()))?;
+        if extra.len() != machine.data_disks.len() {
+            return Err(Error::Disk("Import does not have a source for each data disk".into()));
+        }
+        let mut extra_sources: Vec<_> = extra.into_iter().map(Source::Raw).collect();
         let dir = directory(path, id)?;
         let parent = dir.parent().expect("parent");
         // A clone keeps its source's firmware build and copies its variables, enrolled keys included.
@@ -1314,6 +1340,11 @@ mod platform {
             let stage = os::stage_dir(parent, "allocating-")?;
             let image = stage.path().join(IMAGE);
             make_image(parent, &image, &disk, &mut source)?;
+            for (extra, source) in machine.data_disks.iter().zip(&mut extra_sources) {
+                let data = super::data_image(stage.path(), extra.id);
+                let identity = Disk { id: extra.id, gib: extra.gib, ..disk.clone() };
+                make_image(parent, &data, &identity, source)?;
+            }
             if let Some((_, template)) = &pair {
                 // A clone's source is already a private raw copy.
                 write_vars(template, &stage.path().join(VARS), matches!(source, Source::Clone(_)))?;
@@ -1337,6 +1368,14 @@ mod platform {
                 let mut marker = os::create_new(&stage.path().join(PENDING_CLONE))?;
                 marker.write_all(&serde_json::to_vec(machine)?)?;
                 marker.sync_all()?;
+            }
+            // Earlier disks must remain unchanged while later disks are copied.
+            for source in std::iter::once(&source).chain(extra_sources.iter()) {
+                if let Source::Raw(raw) = source
+                    && stamp(&raw.file)? != raw.source_stamp
+                {
+                    return Err(Error::Disk("Source disk changed during import; no machine was registered".into()));
+                }
             }
             os::sync_dir(stage.path())?;
             os::rename_new(stage.path(), &dir)?;

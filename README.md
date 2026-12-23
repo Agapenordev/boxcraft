@@ -177,7 +177,7 @@ host; the [Status](#status) table says what Windows and macOS can do.
 - **Bring machines in, take disks out.** Every desktop host can preview OVF and descriptor-first
   OVA metadata. On Linux x86-64, BoxCraft can also import a trusted appliance with one raw or
   stream-optimized VMDK disk. It can import a standalone VDI, VHD or sparse VMDK, or
-  a cold VirtualBox or VMware machine with one disk beside its settings file, and export a stopped
+  a cold VirtualBox machine with supported adjacent disks (one storage controller), or a VMware machine with one disk beside its settings file, and export a stopped
   disk as VDI, VHD or VMDK or a powered-off machine as OVA or OVF: BIOS or UEFI, x86, x86-64 or
   Arm64. An appliance carries the firmware, architecture and guest label, so importing it into
   another BoxCraft library moves the machine. It never carries the UEFI variables or TPM state:
