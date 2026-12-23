@@ -21,6 +21,9 @@ boxcraft-mcp = { path = "crates/mcp" }
 boxcraft-ui-egui = { path = "crates/ui-egui" }
 
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd", features = ["app"] }
+craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
 craft-update = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd", features = ["ui"] }
 craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
