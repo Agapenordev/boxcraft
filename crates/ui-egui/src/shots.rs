@@ -513,6 +513,39 @@ fn the_bios_choice_is_off_with_a_reason_while_the_architecture_is_arm64() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// Settings of a running machine opens with what the engine lets a running guest change editable, and the rest
+/// off under one sentence that says why.
+#[test]
+fn a_running_machines_settings_keep_only_notes_and_list_labels_editable() {
+    use boxcraft_engine::Definition;
+    let folder = std::env::temp_dir().join(format!("boxcraft-running-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let config = Definition { name: "Lab".into(), ..Default::default() };
+    let id = Manager::open(Some(library.clone())).expect("library").create(config.clone()).expect("machine");
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 900.));
+    fixture.settle();
+    let mut page = |running| {
+        let mut editor = crate::editor::Editor::new(Some(id), config.clone());
+        editor.running = running;
+        app.borrow_mut().0.as_mut().expect("desktop").editor = Some(editor);
+        fixture.settle();
+        let tree = fixture.tree();
+        let off = |label: &str| {
+            let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(label)).expect(label);
+            tree.is_disabled_key(key)
+        };
+        let why = fixture.texts().iter().any(|run| run.text.contains("power off the machine first"));
+        (off("Name"), off("Notes"), why)
+    };
+    assert_eq!(page(false), (false, false, false));
+    assert_eq!(page(true), (true, false, true), "the name waits for a power-off, the notes do not");
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Every action of a machine's page is in the row under its name: Shared folders follows Settings,
 /// Remove ends the row, nothing is left under the sections, and a narrow window wraps the row.
 #[test]
@@ -600,6 +633,8 @@ fn removing_a_running_machine_names_the_folder_that_stays() {
     let dir = folder.join("library.json.machines").join(id.to_string());
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).expect("machine folder");
     std::fs::write(dir.join("disk.qcow2"), [0; 4096]).expect("disk");
+    // The identity file says which engine runs the disk. Nothing reads it here.
+    std::fs::write(dir.join("spec.json"), b"{}").expect("identity");
     let app = Rc::new(RefCell::new(Late(None, library, None)));
     let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
     fixture.window(egui::vec2(1000., 700.));
@@ -619,11 +654,79 @@ fn removing_a_running_machine_names_the_folder_that_stays() {
     assert!(names.iter().any(|name| name.contains("Power off")), "not the running question: {names:?}");
     let shown = std::path::absolute(&dir).expect("absolute").display().to_string();
     assert!(names.iter().any(|name| name.contains(&shown)), "{shown} is not named: {names:?}");
-    assert!(names.contains(&"Power off and remove definition only"), "{names:?}");
+    assert!(names.contains(&"Power off and keep its files"), "{names:?}");
+    assert!(names.contains(&"Power off and delete its files…"), "{names:?}");
     // Nothing is powered off or removed until a choice is made.
     assert!(app.borrow().0.as_ref().expect("desktop").remove_when_off.is_none());
     drop(fixture);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Removing an Apple Virtualization disk machine offers to delete its files, says how much that frees and that it
+/// cannot be undone, starts on the button that changes nothing, and deletes the folder only on the second button.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn removing_an_apple_disk_machine_offers_to_delete_its_files_and_frees_the_space() {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    let folder = tempfile::tempdir().expect("scratch folder");
+    let library = folder.path().join("library.json");
+    let (id, disk) = (boxcraft_engine::MachineId::new_v4(), boxcraft_engine::MachineId::new_v4());
+    let profile = r#""gib": 1, "architecture": "aarch64", "firmware": "uefi""#;
+    std::fs::write(
+        &library,
+        format!(
+            r#"{{"version": 2, "library": {{"machines": [{{"id": "{id}", "config": {{"name": "macOS 27", "guest": "macOS", "cpus": 2, "memory_mib": 4096, "disk_gib": 1, "network": "disconnected", "architecture": "aarch64", "firmware": "uefi"}}, "disk": {{"id": "{disk}", {profile}}}}}]}}}}"#
+        ),
+    )
+    .expect("library");
+    let dir = folder.path().join("library.json.machines").join(id.to_string());
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).expect("machine folder");
+    let private = |name: &str, bytes: &[u8]| {
+        let mut file =
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join(name)).expect(name);
+        std::io::Write::write_all(&mut file, bytes).expect(name);
+        file
+    };
+    private(
+        "apple-disk.json",
+        format!(r#"{{"version":1,"machine":"{id}","disk":{{"id":"{disk}",{profile}}}}}"#).as_bytes(),
+    );
+    private("disk.raw", &[9; 1 << 20]).set_len(1 << 30).expect("sparse image");
+    private("apple-efi", &[1; 4096]);
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 700.));
+    fixture.settle();
+    let click = |fixture: &mut craft_ui::testing::Fixture, label: &str| {
+        let target = find(fixture, label, false).unwrap_or_else(|| panic!("{label} on the page"));
+        fixture.click(&target);
+        fixture.settle();
+    };
+    {
+        // As the Remove… button and its key do.
+        let mut app = app.borrow_mut();
+        let desktop = app.0.as_mut().expect("desktop");
+        desktop.confirm_remove = true;
+        desktop.focus_question = true;
+    }
+    fixture.settle();
+    let focused = |fixture: &craft_ui::testing::Fixture| {
+        let tree = fixture.tree();
+        tree.name_of(craft_ui::testing::access::focused_key(tree)).map(str::to_owned)
+    };
+    assert_eq!(focused(&fixture).as_deref(), Some("Cancel"), "the keyboard starts on what removes nothing");
+    click(&mut fixture, "Delete its files…");
+    let tree = fixture.tree();
+    let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
+    assert!(names.iter().any(|name| name.contains("cannot be undone") && name.contains("MiB")), "{names:?}");
+    assert_eq!(focused(&fixture).as_deref(), Some("Back"));
+    assert!(dir.join("disk.raw").is_file(), "nothing is deleted before the second button");
+    click(&mut fixture, "Delete files");
+    assert!(!dir.exists(), "the folder is gone");
+    let desktop = app.borrow();
+    let desktop = desktop.0.as_ref().expect("desktop");
+    assert!(desktop.manager.machines().is_empty());
+    assert!(desktop.message.contains("freed"), "{}", desktop.message);
 }
 
 /// The machine list is one Tab stop whose arrow keys move the selection and the keyboard focus together, and

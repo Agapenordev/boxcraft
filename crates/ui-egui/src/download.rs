@@ -81,6 +81,19 @@ impl Drop for CacheScan {
     }
 }
 
+impl Desktop {
+    /// Closing the window during a transfer would end it without removing its partial file, so the window
+    /// stays open until the download finishes or Cancel download removes it.
+    pub(super) fn poll_download(&mut self, ctx: &Context) {
+        if self.catalog.as_ref().is_some_and(|catalog| catalog.job.is_some())
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.message = "Wait for the download to finish or choose Cancel download before closing.".into();
+        }
+    }
+}
+
 pub(super) enum Event {
     Close,
     Use { path: PathBuf, pinned: bool },
@@ -439,22 +452,29 @@ impl Catalog {
                         image.arch.label(),
                         image.download_size as f64 / 1048576.
                     );
+                    let item = format!(
+                        "{} ({}, {:.0} MiB)",
+                        image.name,
+                        image.arch.label(),
+                        image.download_size as f64 / 1048576.
+                    );
                     if installer_row(ui, image.name, image.name, &details, |ui| {
-                        iso_action(ui, cached.is_some(), checking)
+                        iso_action(ui, &item, cached.is_some(), checking)
                     }) {
                         picked = Some(Transfer::Pinned { image, cached: cached.cloned() });
                     }
                 }
                 Installer::Rolling { name, arch, url } => {
                     let details = format!("{}   ·   Rolling nightly", arch.label());
-                    if installer_row(ui, name, name, &details, |ui| iso_action(ui, false, false)) {
+                    let item = format!("{name} ({})", arch.label());
+                    if installer_row(ui, name, name, &details, |ui| iso_action(ui, &item, false, false)) {
                         picked = Some(Transfer::Direct { name: name.to_owned(), url: url.to_owned() });
                     }
                 }
                 Installer::Windows { name, url } => {
                     // This one leaves the app for Microsoft's site, and its button says so.
                     installer_row(ui, "Windows", name, "Microsoft download page", |ui| {
-                        if iso_button("Open page", "globe").show(ui).clicked() {
+                        if iso_button("Open page", format!("Open page for {name}"), "globe").show(ui).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                         }
                     });
@@ -503,7 +523,10 @@ impl Catalog {
                 installer_rows(ui, &matching[start..(start + PAGE).min(matching.len())], columns, |ui, entry| {
                     let domain = entry.url.split('/').nth(2).unwrap_or_default();
                     let details = format!("{}   ·   {domain}", entry.arch.label());
-                    if installer_row(ui, entry.distro(), &entry.name, &details, |ui| iso_action(ui, false, false)) {
+                    let item = format!("{} ({})", entry.name, entry.arch.label());
+                    if installer_row(ui, entry.distro(), &entry.name, &details, |ui| {
+                        iso_action(ui, &item, false, false)
+                    }) {
                         picked = Some(Transfer::Direct { name: entry.name.clone(), url: entry.url.clone() });
                     }
                 });
@@ -569,7 +592,9 @@ enum Transfer {
     Direct { name: String, url: String },
 }
 
-fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
+/// The action button of the installer row for `item`. Its face shows only the action; its accessible name adds the
+/// item, so a screen reader moving between rows can tell which installer each button acts on.
+fn iso_action(ui: &mut Ui, item: &str, cached: bool, checking: bool) -> bool {
     let (label, icon) = if cached {
         ("Launch", "play_filled")
     } else if checking {
@@ -577,10 +602,11 @@ fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
     } else {
         ("Download", "arrow_line_down")
     };
-    let mut button = iso_button(label, icon).enabled(!checking);
+    let name = format!("{label} {item}");
+    let mut button = iso_button(label, name.clone(), icon).enabled(!checking);
     if button.measure_in(ui, Proposal::Ideal).x > ui.available_width() {
         craft_ui::buttons::IconButton::new(IconId::new(icon))
-            .label(label)
+            .label(name)
             .tooltip(label)
             .variant(Variant::SECONDARY)
             .enabled(!checking)
@@ -591,8 +617,9 @@ fn iso_action(ui: &mut Ui, cached: bool, checking: bool) -> bool {
     }
 }
 
-fn iso_button(label: &'static str, icon: &'static str) -> Button<'static> {
-    Button::new(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).room_for("Download")
+/// A row's action button painting `label`, with the longer accessible `name` that starts with it.
+fn iso_button(label: &'static str, name: String, icon: &'static str) -> Button<'static> {
+    Button::new(name).painted(label).icon(IconId::new(icon)).variant(Variant::SECONDARY).room_for("Download")
 }
 
 fn catalog_layout(available: f32) -> (f32, usize) {
@@ -654,8 +681,10 @@ mod layout_tests {
     fn launch_reserves_the_download_button_width() {
         let ctx = Context::default();
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let download = iso_button("Download", "arrow_line_down").measure_in(ui, Proposal::Ideal);
-            let launch = iso_button("Launch", "play_filled").measure_in(ui, Proposal::Ideal);
+            let download = iso_button("Download", "Download FreeDOS 1.4".into(), "arrow_line_down")
+                .measure_in(ui, Proposal::Ideal);
+            let launch =
+                iso_button("Launch", "Launch FreeDOS 1.4".into(), "play_filled").measure_in(ui, Proposal::Ideal);
             assert_eq!(launch.x, download.x);
         });
         frame.textures_delta.clear();
@@ -697,6 +726,45 @@ mod layout_tests {
             cancel.rect.top() - bar.rect.bottom() < cancel.rect.height(),
             "a gap of {} between the bar and Cancel download",
             cancel.rect.top() - bar.rect.bottom()
+        );
+    }
+
+    /// Each row's button is named by the installer it acts on, not only by its action, so the buttons a screen
+    /// reader lists can be told apart.
+    #[test]
+    fn row_buttons_name_the_installer_they_act_on() {
+        let folder = tempfile::tempdir().expect("scratch folder");
+        let dir = folder.path().to_path_buf();
+        let mut catalog = Catalog {
+            osinfo_started: true,
+            destination: Some(dir.clone()),
+            filters: Filters { arch: Architectures::All, ..Filters::default() },
+            ..Catalog::default()
+        };
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            catalog.show(ui, dir.clone());
+        });
+        fixture.window(egui::vec2(1280., 900.));
+        fixture.settle();
+        let tree = fixture.tree();
+        let names: Vec<String> = tree
+            .keys()
+            .into_iter()
+            .filter(|key| tree.role_of(*key).is_some_and(|role| format!("{role:?}").ends_with("(Button)")))
+            .filter_map(|key| tree.name_of(key).map(str::to_owned))
+            .filter(|name| ["Download", "Launch", "Open page"].iter().any(|action| name.starts_with(action)))
+            .collect();
+        assert!(names.iter().filter(|name| name.starts_with("Download")).count() > 1, "{names:?}");
+        assert!(names.iter().any(|name| name.starts_with("Open page")), "{names:?}");
+        let mut distinct = names.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), names.len(), "row buttons share a name: {names:?}");
+        let image = IMAGES.iter().find(|image| image_section(image.id) == "Popular installers").expect("an image");
+        assert!(
+            names.iter().any(|name| name.starts_with("Download") && name.contains(image.name)),
+            "no button names {}: {names:?}",
+            image.name
         );
     }
 
@@ -772,6 +840,34 @@ mod progress_tests {
             rate: TransferRate::default(),
         });
         (progress, tx)
+    }
+
+    /// Closing the window would end the transfer and leave its partial file behind, so a close waits for it.
+    #[test]
+    fn the_window_stays_open_while_a_download_runs_and_says_why() {
+        let folder = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let manager = Manager::open(Some(folder.path().join("library.json"))).unwrap();
+        let mut desktop = Desktop::new(&ctx, manager, None);
+        let close = |desktop: &mut Desktop| {
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            let mut output = ctx.run_ui(input, |ui| desktop.poll_download(ui.ctx()));
+            // Nothing paints here, so the font atlas the frame made is not wanted.
+            output.textures_delta.clear();
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.commands.contains(&egui::ViewportCommand::CancelClose))
+        };
+        desktop.catalog = Some(Catalog::default());
+        assert!(!close(&mut desktop), "the download page held the window with nothing downloading");
+
+        let catalog = Rc::new(RefCell::new(Catalog::default()));
+        let (_progress, _result) = transfer(&catalog);
+        desktop.catalog = Some(catalog.take());
+        assert!(close(&mut desktop), "the window closed during a download");
+        assert!(desktop.message.contains("Cancel download"), "{}", desktop.message);
     }
 
     fn fixture(catalog: &Rc<RefCell<Catalog>>, folder: &Path) -> craft_ui::testing::Fixture {

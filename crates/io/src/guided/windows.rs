@@ -26,9 +26,9 @@ pub enum Target {
     Bios,
     /// x86-64 with UEFI, Secure Boot firmware and a TPM: a GPT layout and no check skipped.
     Uefi,
-    /// Arm64 with UEFI on QEMU's `virt` board, which has no Secure Boot firmware build: a GPT layout
-    /// and the Secure Boot check skipped. The TPM check is skipped only when the machine has no TPM.
-    Arm { tpm: bool },
+    /// Arm64 with UEFI on QEMU's `virt` board: a GPT layout. The Secure Boot check is skipped only when
+    /// the machine's firmware has no Secure Boot, and the TPM check only when the machine has no TPM.
+    Arm { tpm: bool, secure_boot: bool },
 }
 
 impl Target {
@@ -41,9 +41,10 @@ impl Target {
     /// The checks the answer file tells Setup to skip, by their LabConfig names.
     fn skipped(self) -> &'static [&'static str] {
         match self {
-            Self::Bios | Self::Arm { tpm: false } => &["TPM", "SecureBoot"],
-            Self::Arm { tpm: true } => &["SecureBoot"],
-            Self::Uefi => &[],
+            Self::Bios | Self::Arm { tpm: false, secure_boot: false } => &["TPM", "SecureBoot"],
+            Self::Arm { tpm: true, secure_boot: false } => &["SecureBoot"],
+            Self::Arm { tpm: false, secure_boot: true } => &["TPM"],
+            Self::Uefi | Self::Arm { tpm: true, secure_boot: true } => &[],
         }
     }
 }
@@ -159,11 +160,17 @@ pub fn notice(target: Target, drivers: Option<bool>) -> String {
             "This machine has UEFI with Secure Boot firmware and a TPM 2.0 device, so Windows Setup runs its own checks and the answer file skips none of them. {KEY}"
         ),
         Target::Bios => "This machine starts with BIOS, without Secure Boot, and guided setup runs without a TPM, so the answer file tells Windows Setup to skip its TPM 2.0 and Secure Boot checks.".into(),
-        Target::Arm { tpm: true } => format!(
-            "This Arm64 machine has UEFI and a TPM 2.0 device, and QEMU has no Secure Boot firmware for it, so the answer file tells Windows Setup to skip its Secure Boot check. Setup checks the TPM itself. {KEY}"
+        Target::Arm { tpm: true, secure_boot: true } => format!(
+            "This Arm64 machine has UEFI with Secure Boot firmware and a TPM 2.0 device, so Windows Setup runs its own checks and the answer file skips none of them. {KEY}"
         ),
-        Target::Arm { tpm: false } => format!(
-            "This Arm64 machine has UEFI without a TPM, and QEMU has no Secure Boot firmware for it, so the answer file tells Windows Setup to skip its TPM 2.0 and Secure Boot checks. {KEY}"
+        Target::Arm { tpm: false, secure_boot: true } => format!(
+            "This Arm64 machine has UEFI with Secure Boot firmware and no TPM, so the answer file tells Windows Setup to skip its TPM 2.0 check. Setup checks Secure Boot itself. {KEY}"
+        ),
+        Target::Arm { tpm: true, secure_boot: false } => format!(
+            "This Arm64 machine has UEFI and a TPM 2.0 device, and its firmware has no Secure Boot, so the answer file tells Windows Setup to skip its Secure Boot check. Setup checks the TPM itself. {KEY}"
+        ),
+        Target::Arm { tpm: false, secure_boot: false } => format!(
+            "This Arm64 machine has UEFI without a TPM, and its firmware has no Secure Boot, so the answer file tells Windows Setup to skip its TPM 2.0 and Secure Boot checks. {KEY}"
         ),
     };
     // A Mac has no memory-backed folder like /dev/shm.
@@ -509,26 +516,35 @@ mod tests {
 
     #[test]
     fn an_arm_guest_gets_arm64_components_and_only_the_checks_it_cannot_pass_are_skipped() {
-        let with_tpm = autounattend(&answers(), Target::Arm { tpm: true }, false).unwrap();
+        let with_tpm = autounattend(&answers(), Target::Arm { tpm: true, secure_boot: false }, false).unwrap();
         assert!(parsed(&with_tpm).is("u:unattend"));
         assert!(with_tpm.contains(r#"processorArchitecture="arm64""#) && !with_tpm.contains("amd64"));
         // UEFI layout, as the x86-64 UEFI case, and the same completion line.
         assert!(with_tpm.contains("<Order>1</Order><Type>EFI</Type><Size>260</Size>"));
         assert!(with_tpm.contains("echo BOXCRAFT_INSTALLED&gt;COM1 &amp; shutdown /s /t 0"));
-        // No Secure Boot firmware exists for the board. A TPM the machine has is left for Setup to check.
+        // Without Secure Boot firmware that check is skipped. A TPM the machine has is left for Setup to check.
         assert!(with_tpm.contains("BypassSecureBootCheck") && !with_tpm.contains("BypassTPMCheck"));
-        let without = autounattend(&answers(), Target::Arm { tpm: false }, false).unwrap();
+        let without = autounattend(&answers(), Target::Arm { tpm: false, secure_boot: false }, false).unwrap();
         assert!(without.contains("BypassSecureBootCheck") && without.contains("BypassTPMCheck"));
         assert!(!autounattend(&answers(), Target::Uefi, false).unwrap().contains("arm64"));
+        // With Secure Boot firmware, Setup checks it itself, and with the TPM too nothing is skipped.
+        let checked = autounattend(&answers(), Target::Arm { tpm: true, secure_boot: true }, false).unwrap();
+        // No message: the answer file holds the account and its password.
+        assert!(!checked.contains("LabConfig") && !checked.contains("Bypass"));
+        let no_tpm = autounattend(&answers(), Target::Arm { tpm: false, secure_boot: true }, false).unwrap();
+        assert!(no_tpm.contains("BypassTPMCheck") && !no_tpm.contains("BypassSecureBootCheck"));
         // The review names what is skipped, and nothing more.
-        let (told, told_without) = (notice(Target::Arm { tpm: true }, None), notice(Target::Arm { tpm: false }, None));
+        let told = notice(Target::Arm { tpm: true, secure_boot: false }, None);
+        let told_without = notice(Target::Arm { tpm: false, secure_boot: false }, None);
         assert!(told.contains("skip its Secure Boot check") && told.contains("checks the TPM itself"));
         assert!(told_without.contains("skip its TPM 2.0 and Secure Boot checks"));
+        let told_checked = notice(Target::Arm { tpm: true, secure_boot: true }, None);
+        assert!(told_checked.contains("skips none") && !told_checked.contains("to skip its"), "{told_checked}");
     }
 
     #[test]
     fn the_network_driver_is_added_from_whichever_drive_holds_the_disc_and_only_when_asked() {
-        let arm = autounattend(&answers(), Target::Arm { tpm: true }, true).unwrap();
+        let arm = autounattend(&answers(), Target::Arm { tpm: true, secure_boot: false }, true).unwrap();
         assert!(parsed(&arm).is("u:unattend"));
         // The folder is the disc's own for Windows 11 on this architecture, and no drive letter is assumed.
         // The disc is found by its network driver, and every driver's folder for this Windows is added.
@@ -558,16 +574,16 @@ mod tests {
             assert!(command.starts_with(r#"cmd /c ""#) && command.ends_with('"'), "{command}");
             assert_eq!(command.matches('"').count() % 2, 0, "{command}");
         }
-        let without = autounattend(&answers(), Target::Arm { tpm: true }, false).unwrap();
+        let without = autounattend(&answers(), Target::Arm { tpm: true, secure_boot: false }, false).unwrap();
         assert!(!without.contains("pnputil") && !without.contains("NetKVM") && !without.contains("QEMU-GA"));
         assert!(!without.contains("boxcraft.install"));
         // The review names the disc and where it comes from only when it is used.
-        let told = notice(Target::Arm { tpm: true }, Some(false));
+        let told = notice(Target::Arm { tpm: true, secure_boot: false }, Some(false));
         assert!(told.contains(crate::catalog::virtio_win().url) && told.contains("SHA-256 is checked"));
         // A package that carries the drivers says so and promises no download.
-        let bundled = notice(Target::Arm { tpm: true }, Some(true));
+        let bundled = notice(Target::Arm { tpm: true, secure_boot: false }, Some(true));
         assert!(bundled.contains("Nothing is downloaded") && !bundled.contains(crate::catalog::virtio_win().url));
-        assert!(!notice(Target::Arm { tpm: true }, None).contains("VirtIO"));
+        assert!(!notice(Target::Arm { tpm: true, secure_boot: false }, None).contains("VirtIO"));
         // The command for an installed guest finds the disc the same way and installs on the devices.
         let typed = add_drivers(Media::Arm64);
         assert!(typed.contains(r"%f\w11\ARM64\*.inf /install") && !typed.contains("%%"));
@@ -652,10 +668,12 @@ mod tests {
         assert!(
             matches!(prepare(&path, &confirmed, Target::Bios, false), Err(e) if e.contains("This is Arm64 Windows media"))
         );
-        assert!(matches!(prepare(&path, &answers(), Target::Arm { tpm: true }, false), Err(e) if e == UNVERIFIED));
+        assert!(
+            matches!(prepare(&path, &answers(), Target::Arm { tpm: true, secure_boot: false }, false), Err(e) if e == UNVERIFIED)
+        );
         image_for(b"CCCOMA_X64FRE_EN-US_DV9", true, 0);
         assert!(
-            matches!(prepare(&path, &confirmed, Target::Arm { tpm: true }, false), Err(e) if e.contains("This is x86-64 Windows media"))
+            matches!(prepare(&path, &confirmed, Target::Arm { tpm: true, secure_boot: false }, false), Err(e) if e.contains("This is x86-64 Windows media"))
         );
         std::fs::write(&path, b"abc").unwrap();
         assert_eq!(sha256(&path).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

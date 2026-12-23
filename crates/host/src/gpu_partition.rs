@@ -75,7 +75,7 @@ impl Object {
     pub(crate) fn number(&self, name: &str) -> Option<u64> {
         self.props.get(name).and_then(Value::number)
     }
-    fn texts(&self, name: &str) -> Vec<&str> {
+    pub(crate) fn texts(&self, name: &str) -> Vec<&str> {
         match self.props.get(name) {
             Some(Value::List(items)) => items.iter().filter_map(Value::text).collect(),
             Some(Value::Text(one)) => vec![one],

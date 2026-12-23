@@ -19,12 +19,79 @@ pub struct LiveSession {
     /// The exclusive lease on a managed Hyper-V disk, held for as long as this session.
     #[cfg(target_os = "windows")]
     pub(crate) _disk_lock: Option<std::fs::File>,
+    /// The VHDX of a Hyper-V disk guest in the desktop's console. Its VM outlives the console when the
+    /// session is let go (see [`LiveSession::release_console`]).
+    #[cfg(target_os = "windows")]
+    pub(crate) hyperv_disk: Option<String>,
 }
 
 pub(crate) enum Process {
     Local(Child),
     #[cfg(qemu_host)]
     Managed(super::managed::Instance),
+    /// A Hyper-V disk guest BoxCraft left running in the Hyper-V service, reached through WMI.
+    #[cfg(target_os = "windows")]
+    HyperV(Background),
+}
+
+/// A Hyper-V disk guest that runs without the management script.
+#[cfg(target_os = "windows")]
+pub(crate) struct Background {
+    disk: std::path::PathBuf,
+    /// Set by the console once the guest is off and its VM removed.
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    checked: Option<std::time::Instant>,
+}
+
+#[cfg(target_os = "windows")]
+impl Background {
+    fn status() -> ExitStatus {
+        std::os::windows::process::ExitStatusExt::from_raw(0)
+    }
+    /// The console notices the end itself. Without one, Hyper-V is asked every two seconds.
+    fn try_wait(&mut self, console: bool) -> Option<ExitStatus> {
+        use std::sync::atomic::Ordering;
+        if self.ended.load(Ordering::SeqCst) {
+            return Some(Self::status());
+        }
+        if console || self.checked.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+            return None;
+        }
+        self.checked = Some(std::time::Instant::now());
+        match crate::hyperv_vm::query(&self.disk) {
+            Ok(state) if !state.holds_disk() => {
+                let _ = crate::hyperv_vm::remove(&self.disk);
+                self.ended.store(true, Ordering::SeqCst);
+                Some(Self::status())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Leave the script's VM running in Hyper-V: mark the disk, wait until the VM runs, then end the script
+/// before its cleanup removes the VM. False, with the script left to clean up, when that cannot be done.
+#[cfg(target_os = "windows")]
+fn leave(child: &mut Child, disk: &Path) -> bool {
+    use crate::hyperv_vm::{State, marker, query};
+    if std::fs::write(marker(disk), b"").is_err() {
+        return false;
+    }
+    // The script may still be making the VM, or attaching media before it starts it.
+    for _ in 0..120 {
+        if matches!(query(disk), Ok(State::Running | State::Paused)) {
+            break;
+        }
+        if !matches!(child.try_wait(), Ok(None)) {
+            let _ = std::fs::remove_file(marker(disk));
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    // A VM still being made when this ends is found powered off, and removed, at the next look.
+    let _ = child.kill();
+    let _ = child.wait();
+    true
 }
 
 impl Drop for LiveSession {
@@ -34,10 +101,16 @@ impl Drop for LiveSession {
                 if !matches!(child.try_wait(), Ok(None)) {
                     return;
                 }
-                // Killing the Hyper-V script would strand its VM. Closing the console's
-                // input lets the script power off and remove the VM it created.
+                // A Hyper-V disk guest runs on in the Hyper-V service, as a QEMU disk guest runs on without
+                // its window. Any other Hyper-V guest ends with its console: closing the console's input
+                // lets the script power off and remove the VM it created.
                 #[cfg(target_os = "windows")]
                 {
+                    if let Some(disk) = self.hyperv_disk.take()
+                        && leave(child, Path::new(&disk))
+                    {
+                        return;
+                    }
                     self.console = None;
                 }
                 // The Apple helper does the same and removes its temporary files, within seconds.
@@ -73,6 +146,8 @@ impl LiveSession {
             notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
+            #[cfg(target_os = "windows")]
+            hyperv_disk: None,
         }
     }
     /// Something about this start that the user should act on while the guest runs.
@@ -87,13 +162,20 @@ impl LiveSession {
     pub fn online(&self) -> bool {
         self.has_network() || self.disk == Some(true)
     }
+    /// The guest outlives this session: a QEMU session, or a Hyper-V disk guest.
     pub fn persistent(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        if self.hyperv_disk.is_some() {
+            return true;
+        }
         !matches!(self.process, Process::Local(_))
     }
     /// A live ISO session with no disk, also when another client started it and this one reconnected.
     fn live(&self) -> bool {
         match &self.process {
             Process::Local(_) => false,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
             #[cfg(qemu_host)]
             Process::Managed(runtime) => runtime.live,
         }
@@ -102,6 +184,8 @@ impl LiveSession {
     pub fn emulated(&self) -> bool {
         match &self.process {
             Process::Local(_) => self.emulated,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
             #[cfg(qemu_host)]
             Process::Managed(runtime) => runtime.emulated,
         }
@@ -113,6 +197,8 @@ impl LiveSession {
     pub fn installing(&self) -> bool {
         match &self.process {
             Process::Local(_) => false,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
             #[cfg(qemu_host)]
             Process::Managed(runtime) => runtime.guided,
         }
@@ -121,6 +207,8 @@ impl LiveSession {
     pub fn has_floppy(&self) -> bool {
         match &self.process {
             Process::Local(_) => false,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
             #[cfg(qemu_host)]
             Process::Managed(r) => r.floppy && !r.guided,
         }
@@ -129,6 +217,8 @@ impl LiveSession {
         match &self.process {
             // The Hyper-V console can pull the cable of its NAT adapter. The Apple helper cannot.
             Process::Local(_) => cfg!(target_os = "windows") && self.disk == Some(true) && self.console.is_some(),
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => self.disk == Some(true) && self.console.is_some(),
             #[cfg(qemu_host)]
             Process::Managed(r) => r.network,
         }
@@ -137,6 +227,8 @@ impl LiveSession {
     pub fn has_balloon(&self) -> bool {
         match &self.process {
             Process::Local(_) => false,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
             #[cfg(qemu_host)]
             Process::Managed(r) => r.balloon,
         }
@@ -145,6 +237,8 @@ impl LiveSession {
     pub fn clipboard(&self) -> boxcraft_model::Clipboard {
         match &self.process {
             Process::Local(_) => Default::default(),
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => Default::default(),
             #[cfg(qemu_host)]
             Process::Managed(r) => r.clipboard,
         }
@@ -152,6 +246,8 @@ impl LiveSession {
     pub fn can_eject(&self) -> bool {
         match &self.process {
             Process::Local(_) => false,
+            #[cfg(target_os = "windows")]
+            Process::HyperV(_) => false,
             #[cfg(qemu_host)]
             Process::Managed(r) => r.optical && !r.guided,
         }
@@ -159,8 +255,22 @@ impl LiveSession {
     pub fn console(&self) -> Option<&super::Console> {
         self.console.as_ref()
     }
-    /// Give up the console of a QEMU guest, which runs on without it, so another client can take it.
+    /// Give up the console of a guest that runs on without it: a QEMU guest, so another client can take it,
+    /// or a Hyper-V disk guest, which then runs on in the Hyper-V service and is reached through WMI.
     pub fn release_console(&mut self) {
+        #[cfg(target_os = "windows")]
+        if let Some(disk) = self.hyperv_disk.take() {
+            if let Process::Local(child) = &mut self.process
+                && matches!(child.try_wait(), Ok(None))
+                && leave(child, Path::new(&disk))
+            {
+                self.process =
+                    Process::HyperV(Background { disk: disk.into(), ended: Default::default(), checked: None });
+                self._disk_lock = None;
+            }
+            self.console = None;
+            return;
+        }
         if self.persistent() {
             self.console = None;
         }
@@ -174,6 +284,13 @@ impl LiveSession {
                 }
                 child.kill()
             }
+            #[cfg(target_os = "windows")]
+            Process::HyperV(background) => {
+                if let Some(console) = &self.console {
+                    return console.send(super::Control::PowerOff).map_err(std::io::Error::other);
+                }
+                crate::hyperv_vm::control(&background.disk, super::Control::PowerOff).map_err(std::io::Error::other)
+            }
             #[cfg(qemu_host)]
             Process::Managed(runtime) => runtime.quit(),
         }
@@ -181,6 +298,8 @@ impl LiveSession {
     pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         match &mut self.process {
             Process::Local(child) => child.try_wait(),
+            #[cfg(target_os = "windows")]
+            Process::HyperV(background) => Ok(background.try_wait(self.console.is_some())),
             #[cfg(qemu_host)]
             Process::Managed(runtime) => runtime.try_wait(),
         }
@@ -406,6 +525,13 @@ pub fn boot_hyperv_disk(
     // The script announces the VM it defined and waits, so BoxCraft can change it through WMI while it is off.
     // It calls that step the GPU partition's, and BoxCraft also sets the TPM and Secure Boot there.
     let prepare = gpu || security.wanted();
+    let disk = local(image)?;
+    // After a guest was left running: a VM left powered off is removed first, and one that still runs keeps
+    // the disk. Without the marker nothing is asked, so a start that never used this is as before.
+    if crate::hyperv_vm::marker(Path::new(&disk)).exists() {
+        crate::hyperv_vm::prepare(Path::new(&disk))?;
+        let _ = std::fs::remove_file(crate::hyperv_vm::marker(Path::new(&disk)));
+    }
     let mut command = super::platform::command(if embedded { "console" } else { "live" })?;
     command
         .env("BOXCRAFT_GPU", if prepare { "1" } else { "0" })
@@ -414,7 +540,7 @@ pub fn boot_hyperv_disk(
         .env("BOXCRAFT_MAC", mac(id).replace(':', ""))
         // Systems old enough for the 32-bit profile rarely have a driver for Hyper-V's own adapter.
         .env("BOXCRAFT_NIC", if config.architecture.resolved() == Architecture::X86 { "legacy" } else { "synthetic" })
-        .env("BOXCRAFT_DISK", local(image)?)
+        .env("BOXCRAFT_DISK", &disk)
         .env("BOXCRAFT_GIB", config.disk_gib.to_string())
         .env("BOXCRAFT_CPUS", config.cpus.to_string())
         .env("BOXCRAFT_MIB", config.memory_mib.to_string())
@@ -444,6 +570,7 @@ pub fn boot_hyperv_disk(
             hypervisor: false,
             notice: None,
             _disk_lock: Some(lock),
+            hyperv_disk: Some(disk),
         });
     }
     let piped = || if prepare { Stdio::piped() } else { Stdio::null() };
@@ -465,6 +592,24 @@ pub fn boot_hyperv_disk(
         hypervisor: false,
         notice: None,
         _disk_lock: Some(lock),
+        hyperv_disk: None,
+    })
+}
+
+/// Open the console of a Hyper-V disk guest BoxCraft left running. Closing it again leaves the guest running.
+#[cfg(target_os = "windows")]
+pub fn reconnect_hyperv(image: &Path, nat: bool) -> Result<LiveSession, String> {
+    let ended = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    let console = crate::hyperv_vm::attach(image, std::sync::Arc::clone(&ended))?;
+    Ok(LiveSession {
+        process: Process::HyperV(Background { disk: image.to_owned(), ended, checked: None }),
+        console: Some(console),
+        disk: Some(nat),
+        emulated: false,
+        hypervisor: false,
+        notice: None,
+        _disk_lock: None,
+        hyperv_disk: None,
     })
 }
 

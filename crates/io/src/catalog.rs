@@ -4,7 +4,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -104,6 +104,39 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The suffix of a transfer that has not finished: a visible file beside its destination, so an interrupted
+/// download is recognisable and the next download of the same image replaces it instead of adding another.
+const PARTIAL_SUFFIX: &str = ".boxcraft-partial";
+
+/// Open the file a transfer to `dir/name` writes until it is checked, emptied if an earlier, interrupted
+/// transfer left one. It is removed when dropped unless persisted. A second transfer of the same image
+/// is refused while the first runs.
+pub(crate) fn partial(dir: &Path, name: &str) -> Result<tempfile::NamedTempFile> {
+    let path = dir.join(format!("{name}{PARTIAL_SUFFIX}"));
+    match path.symlink_metadata() {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!("{} is in the way of the download. Move it and try again.", path.display()).into());
+        }
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    // Allow the rename and removal of an open file, as the platform's own temporary files do.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0x7);
+    let file = options.open(&path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Err("This image is already downloading".into()),
+        // A filesystem without locks still gets the visible, replaced partial file.
+        Err(fs::TryLockError::Error(err)) if err.kind() == io::ErrorKind::Unsupported => {}
+        Err(fs::TryLockError::Error(err)) => return Err(err.into()),
+    }
+    file.set_len(0)?;
+    Ok(tempfile::NamedTempFile::from_parts(file, tempfile::TempPath::try_from_path(path)?))
+}
+
 /// The system Downloads folder, or the library's media directory on hosts with no such folder.
 pub fn download_directory(fallback: &Path) -> PathBuf {
     directories::UserDirs::new()
@@ -172,15 +205,20 @@ pub fn download(id: &str, dir: &Path, progress: &mut Progress<'_>) -> Result<Pat
     if response.status() != 200 {
         return Err("The server did not return a complete image".into());
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let zipped = image.url.ends_with(".zip");
+    let download_name = if zipped { format!("{}.zip", image.filename) } else { image.filename.to_owned() };
+    let mut tmp = partial(dir, &download_name)?;
     transfer(response.into_body().into_reader(), &mut tmp, image.download_size, image.sha256, "Downloading", progress)?;
-    if image.url.ends_with(".zip") {
+    if zipped {
+        // Read through the same handle: on Windows the lock keeps other handles out.
+        let mut archive = tmp.as_file().try_clone()?;
+        archive.seek(io::SeekFrom::Start(0))?;
         let mut zip = craft_zip::SeekableArchive::open(
-            tmp.reopen()?,
+            archive,
             craft_zip::SeekableLimits { max_entries: 8, max_metadata_bytes: 65536, max_total_bytes: image.iso_size },
         )?;
         let entry = zip.open_entry(image.filename, image.iso_size)?.ok_or("Missing installation ISO")?;
-        let mut iso = tempfile::NamedTempFile::new_in(dir)?;
+        let mut iso = partial(dir, image.filename)?;
         transfer(entry, &mut iso, image.iso_size, image.iso_sha256, "Extracting verified ISO", progress)?;
         tmp = iso;
     }
@@ -257,6 +295,41 @@ mod tests {
         fs::write(&target, b"elsewhere").unwrap();
         assert!(verify_cached(image.id, dir.path(), &mut |_, _, _| true).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"elsewhere");
+    }
+
+    #[test]
+    fn an_interrupted_transfer_leaves_one_visible_partial_that_the_next_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries = || fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        // What an interrupted transfer, one whose process ended, left behind.
+        // Through a clone of the locked handle, as the ZIP extraction reads: on Windows the lock refuses
+        // every other handle.
+        let first = partial(dir.path(), "image.iso").unwrap();
+        first.as_file().try_clone().unwrap().write_all(b"stale bytes").unwrap();
+        let (_, left) = first.keep().unwrap();
+        let name = left.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("image.iso") && !name.starts_with('.'), "{name} is hidden or unrecognisable");
+
+        let next = partial(dir.path(), "image.iso").unwrap();
+        assert_eq!(next.path(), left);
+        assert_eq!(entries().len(), 1, "partials pile up: {:?}", entries());
+        let mut kept = Vec::new();
+        next.as_file().try_clone().unwrap().read_to_end(&mut kept).unwrap();
+        assert!(kept.is_empty(), "the stale bytes were kept");
+        // A second transfer of the same image while one runs must not share its file.
+        assert!(partial(dir.path(), "image.iso").is_err());
+        drop(next);
+        assert!(entries().is_empty(), "a failed or cancelled transfer left {:?}", entries());
+    }
+
+    #[test]
+    fn a_folder_in_the_place_of_a_partial_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(format!("image.iso{PARTIAL_SUFFIX}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept"), b"mine").unwrap();
+        assert!(partial(dir.path(), "image.iso").is_err());
+        assert_eq!(fs::read(folder.join("kept")).unwrap(), b"mine");
     }
 
     #[test]
