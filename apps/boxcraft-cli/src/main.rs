@@ -624,13 +624,19 @@ enum Command {
         #[arg(long, conflicts_with_all = ["qemu", "set"])]
         explain: bool,
     },
-    /// Forget a definition by UUID, optionally moving its own managed disk to BoxCraft Trash. Without
-    /// --trash-disk the machine's folder and disk stay on this computer: the result says where and how large.
+    /// Forget a definition by UUID. Without --delete-files the machine's folder and disk stay on this computer:
+    /// the result says where and how large. --delete-files --confirm also deletes that folder for good, with
+    /// the disk of any engine, its snapshots, firmware variables, TPM state, saved state and logs, and reports
+    /// `bytes_freed`. It cannot be undone, and is refused while the machine runs or its folder holds a file
+    /// BoxCraft did not put there.
     Remove {
         id: MachineId,
-        #[arg(long, requires = "confirm")]
+        #[arg(long)]
+        delete_files: bool,
+        /// Deprecated: the same as --delete-files. Nothing moves to BoxCraft Trash any more.
+        #[arg(long, conflicts_with = "delete_files")]
         trash_disk: bool,
-        #[arg(long, requires = "trash_disk")]
+        #[arg(long)]
         confirm: bool,
     },
     /// List every disk and disc this library keeps or points at: its kind, path, capacity, host space, format,
@@ -642,14 +648,17 @@ enum Command {
     },
     /// List the machine folders of this library that no definition points to, as `remove` leaves them, with
     /// the space each takes on this computer and the name, guest, CPUs and memory of the definition `remove`
-    /// saved there. Reads only. --trash UUID --confirm moves one folder, whole, to BoxCraft Trash (QEMU disks):
-    /// nothing is deleted and no space is freed. --restore UUID makes one a powered-off machine again in place,
-    /// disconnected from the network; nothing is copied. --name renames it, and a folder kept before
-    /// definitions were saved needs one.
+    /// saved there. Reads only. --delete UUID --confirm deletes one folder for good, whole, with the disk of any
+    /// engine, and reports `bytes_freed`; it also finishes a deletion that stopped (`partly_deleted`). --restore
+    /// UUID makes one a powered-off machine again in place, disconnected from the network; nothing is copied.
+    /// --name renames it, and a folder kept before definitions were saved needs one.
     KeptDisks {
+        #[arg(long, conflicts_with_all = ["restore", "trash"])]
+        delete: Option<MachineId>,
+        /// Deprecated: the same as --delete. Nothing moves to BoxCraft Trash any more.
         #[arg(long, conflicts_with = "restore")]
         trash: Option<MachineId>,
-        #[arg(long, requires = "trash")]
+        #[arg(long)]
         confirm: bool,
         #[arg(long)]
         restore: Option<MachineId>,
@@ -710,7 +719,7 @@ enum MediaAction {
         confirm: bool,
     },
     /// Delete the disk of one removed machine from BoxCraft Trash for good, or every disk in Trash without an
-    /// ID. Nothing else deletes a system disk. Requires --confirm.
+    /// ID. Nothing moves to Trash any more: this empties what an earlier BoxCraft moved there. Requires --confirm.
     EmptyTrash {
         id: Option<MachineId>,
         #[arg(long)]
@@ -1702,18 +1711,27 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             emit(&format!("{}\n", manager.raw_config(id)?))?;
             return Ok(None);
         }
-        Command::Remove { id, trash_disk: true, confirm: true } => {
-            json!({"removed": id, "disk": open()?.remove_with_disk(id)?})
+        Command::Remove { id, delete_files, trash_disk, confirm } if delete_files || trash_disk => {
+            if trash_disk {
+                eprintln!(
+                    "--trash-disk is deprecated and now deletes the machine's files for good, as --delete-files does. \
+                     Nothing moves to BoxCraft Trash any more."
+                );
+            }
+            if !confirm {
+                return Err("This deletes the machine's files for good. Add --confirm to continue.".into());
+            }
+            let outcome = open()?.remove_deleting_files(id)?;
+            json!({"removed": id, "bytes_freed": outcome.bytes_freed(), "disk": outcome})
         }
-        Command::Remove { id, trash_disk: false, .. } => match open()?.remove(id)? {
+        Command::Remove { id, .. } => match open()?.remove(id)? {
             Some(kept) => json!({
                 "removed": id,
                 "kept": kept,
-                "note": "The definition is gone and the machine's folder was kept with its disk. `kept-disks` lists such folders, `kept-disks --restore UUID` makes one a machine again and `kept-disks --trash UUID --confirm` moves one to BoxCraft Trash.",
+                "note": "The definition is gone and the machine's folder was kept with its disk. `kept-disks` lists such folders, `kept-disks --restore UUID` makes one a machine again and `kept-disks --delete UUID --confirm` deletes one for good.",
             }),
             None => json!({"removed": id, "kept": null}),
         },
-        Command::Remove { .. } => return Err("--trash-disk requires --confirm".into()),
         Command::Media { action: None } => json!(open()?.media_inventory(&[])),
         Command::Media { action: Some(MediaAction::Remove { name, confirm }) } => {
             if !confirm {
@@ -1752,13 +1770,27 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({"freed_bytes": freed, "folders": outcomes})
         }
         Command::KeptDisks { restore: Some(id), name, .. } => json!({"restored": open()?.restore_kept_disk(id, name)?}),
-        Command::KeptDisks { trash: Some(id), confirm: true, .. } => {
-            json!({"trashed": id, "path": open()?.trash_kept_disk(id)?})
+        Command::KeptDisks { delete, trash, confirm, .. } if delete.is_some() || trash.is_some() => {
+            if trash.is_some() {
+                eprintln!(
+                    "--trash is deprecated and now deletes the folder for good, as --delete does. Nothing moves to \
+                     BoxCraft Trash any more."
+                );
+            }
+            let Some(id) = delete.or(trash) else { return Err("Name the folder to delete.".into()) };
+            let manager = open()?;
+            if !confirm {
+                let bytes = manager.kept_disks()?.into_iter().find(|kept| kept.id == id).map(|kept| kept.bytes_on_host);
+                let size = bytes.map_or_else(String::new, |bytes| format!(", {bytes} bytes on this computer,"));
+                return Err(format!(
+                    "This deletes the folder{size} and its disk for good. It cannot be undone. Add --confirm to continue."
+                )
+                .into());
+            }
+            let deleted = manager.delete_kept_disk(id)?;
+            json!({"deleted": id, "path": deleted.path, "bytes_freed": deleted.bytes_freed})
         }
-        Command::KeptDisks { trash: Some(_), .. } => {
-            return Err("This moves the folder and its disk to BoxCraft Trash. Add --confirm to continue.".into());
-        }
-        Command::KeptDisks { trash: None, .. } => json!({"kept_disks": open()?.kept_disks()?}),
+        Command::KeptDisks { .. } => json!({"kept_disks": open()?.kept_disks()?}),
         Command::Remote { destination, request, ssh_config, allow_power, diagnostics } => {
             if cli.library.is_some() {
                 return Err("For remote access, the library is selected on the server.".into());

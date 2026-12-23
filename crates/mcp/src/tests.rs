@@ -551,6 +551,14 @@ fn a_write_session_edits_and_removes_what_it_made_and_the_engine_refuses_the_res
     assert_eq!(data(&call(&mut server, "remove_machine", json!({"id":id,"confirm":true})))["removed"], id);
     assert_eq!(count(&mut server), 0);
     assert_eq!(call(&mut server, "edit_machine", json!({"id":id,"cpus":2}))["result"]["isError"], true);
+    // Deleting the files needs confirm too, and says what it freed.
+    let other = data(&call(&mut server, "create_machine", json!({"name":"Other"})))["id"].clone();
+    let unconfirmed = call(&mut server, "remove_machine", json!({"id":other,"delete_files":true,"confirm":false}));
+    assert!(unconfirmed.to_string().contains("for good"), "{unconfirmed}");
+    assert_eq!(count(&mut server), 1);
+    let removed = data(&call(&mut server, "remove_machine", json!({"id":other,"delete_files":true,"confirm":true})));
+    assert_eq!((&removed["disk"], &removed["bytes_freed"]), (&json!("no_folder"), &json!(0)));
+    assert_eq!(count(&mut server), 0);
 }
 
 #[test]
@@ -573,6 +581,7 @@ fn a_read_only_session_reads_the_log_and_settings_and_changes_nothing() {
         ("set_forwards", json!({"id":id,"rules":[]})),
         ("set_shares", json!({"id":id,"folders":[]})),
         ("remove_machine", json!({"id":id,"confirm":true})),
+        ("delete_kept_disk", json!({"id":id,"confirm":true})),
         ("sync_time", json!({"id":id})),
         ("set_optical", json!({"id":id,"clear":true})),
         ("set_floppy", json!({"id":id,"clear":true})),

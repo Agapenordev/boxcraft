@@ -74,7 +74,7 @@ Secure Boot firmware is found only through [QEMU firmware descriptors](https://g
 | Snapshots, automatic snapshots | Refused as for every UEFI disk: the variables file cannot be rolled back with the disk. |
 | Disk and appliance export | Work, and say what they leave out. They write disk sectors and, for an appliance, basic settings, never the variables or the Secure Boot setting: [the copy starts with Secure Boot off and new variables](STORAGE.md#export-a-powered-off-appliance). |
 | Import | An imported machine always starts with Secure Boot off. Turn it on afterwards. |
-| Trash | Moves the variables file and a kept old one with the disk. |
+| Remove and delete its files | Deletes the variables file and a kept old one with the disk. |
 | Disk encryption | Works, and the setting can be changed on an encrypted disk. Encryption does not cover the variables file. |
 | TPM | Independent. Windows 11 needs both. |
 
@@ -148,7 +148,7 @@ On 2026-12-21 the from-source manifest was built with flatpak-builder 1.4 and th
 | Remote display, REST service | Works | Both listen on 127.0.0.1 inside the sandbox and were reached from the host. |
 | Autostart, troubleshooting log, support bundle, console screenshot | Works | Files are written inside the app's data folder. |
 | Help → Check for Updates | Works | The check reaches GitHub. Installing an update from inside the Flatpak was not tried. |
-| Trash | Works | BoxCraft's own `.trash` folder beside the library, not the desktop's Trash. |
+| Remove and delete its files | Works | Deletes the machine folder beside the library for good. Nothing goes to the desktop's Trash. |
 | Guided setup | Unavailable | No xorriso in the Flatpak. The error says so. |
 | TPM | Unavailable | No swtpm in the Flatpak. The error says so. |
 | Secure Boot | Unavailable | No Secure Boot firmware is kept in the bundle. The error says so. |
@@ -189,14 +189,15 @@ What differs between the two engines on a Mac:
 | Guests | Arm64 on Apple's hypervisor, x86 and x86-64 under software emulation (slow) | Arm64 only |
 | When the console closes | The guest keeps running in the background and **Reconnect** opens it again | The guest powers off |
 | Snapshots | Offline, for a BIOS or UEFI disk, Arm64 guests included | None |
-| Clone, resize, export, Trash, suspend | Yes | No |
+| Clone, resize, export, suspend | Yes | No |
+| Remove and delete its files | Yes | Yes |
 | Shared folders | Yes, 9p | Yes, virtiofs |
 | Shared clipboard | Text, one setting per direction, from the console's Devices menu, with spice-vdagent in the guest | Yes, both directions kept in step, with spice-vdagent in the guest |
 | TPM | Arm64, with Homebrew's swtpm | No |
 | Windows on Arm | Yes, also through guided setup | No picture |
 | Guided Linux setup | Debian, Ubuntu Server and Fedora Server Arm64 images | No |
 
-The desktop offers each of these per machine, by the engine of the disk it has: a QEMU disk gets **Snapshots** (BIOS), **Clone…**, **Export…**, a larger capacity in Settings, **Remove and trash disk…**, **Shared folders…** over 9p and the two clipboard boxes in Settings → General, one per direction, as on Linux. An Apple disk gets **Shared folders…** over virtiofs and the one clipboard box, and none of the QEMU disk's disk actions. A clipboard setting carries over between engines: on a QEMU disk it applies from the console's Devices menu, direction by direction, instead of keeping the clipboards in step.
+The desktop offers each of these per machine, by the engine of the disk it has: a QEMU disk gets **Snapshots** (BIOS), **Clone…**, **Export…**, a larger capacity in Settings, **Shared folders…** over 9p and the two clipboard boxes in Settings → General, one per direction, as on Linux. An Apple disk gets **Shared folders…** over virtiofs and the one clipboard box, and none of the QEMU disk's disk actions. Both offer **Delete its files…** when the machine is removed. A clipboard setting carries over between engines: on a QEMU disk it applies from the console's Devices menu, direction by direction, instead of keeping the clipboards in step.
 
 An Arm64 machine whose guest label starts with "Windows" gets an NVMe disk, a USB disc drive and the plain framebuffer in place of the VirtIO devices, because Windows on Arm brings drivers for those and none for VirtIO. An Arm64 machine can also have a [TPM 2.0 device](STORAGE.md#add-a-tpm) from Homebrew's swtpm (`edit --tpm true`). QEMU has no Secure Boot build of the Arm firmware, so a manual Windows 11 Setup still stops at "This PC doesn't currently meet Windows 11 system requirements" for Secure Boot. [Guided setup](GUIDED-SETUP.md#windows-on-arm-on-a-mac) (`boxcraft-cli install`, which needs `brew install xorriso`) answers Setup with a file that skips that check, and installed Windows 11 on Arm to the desktop on 2026-12-21.
 
