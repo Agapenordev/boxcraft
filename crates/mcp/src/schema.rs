@@ -14,6 +14,7 @@ pub(super) const EDITABLE: &[&str] = &[
     "firmware",
     "architecture",
     "network",
+    "bridge",
     "notes",
     "group",
     "favorite",
@@ -30,6 +31,13 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             "host_capabilities",
             "Host capabilities",
             "Probe the native virtualization backend without starting a VM.",
+            empty(),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "list_bridges",
+            "List bridges",
+            "List what a bridged disk guest can join on this host, each with the reason it cannot be used, if any. Changes nothing on the host.",
             empty(),
             Effect::ReadOnly,
         ),
@@ -71,7 +79,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
         tool(
             "list_kept_disks",
             "List kept disks",
-            "List the machine folders a removal kept, which no definition points to: the folder UUID, the space it takes, its engine, and the name, guest label, CPUs and memory of the definition saved with it, absent for a folder kept before definitions were saved.",
+            "List the machine folders a removal kept, which no definition points to: the folder UUID, the space it takes, its engine, and the name, guest label, CPUs and memory of the definition saved with it, absent for a folder kept before definitions were saved. partly_deleted marks a folder whose deletion stopped, which deleting it again finishes.",
             empty(),
             Effect::ReadOnly,
         ),
@@ -277,7 +285,8 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
                 "disk_gib":{"type":"integer","minimum":1,"description":"Size of the disk allocate_disk will make. Use resize_disk for a disk that exists"},
                 "firmware":{"type":"string","enum":["auto","bios","uefi"]},
                 "architecture":{"type":"string","enum":["native","x86","x86_64","aarch64"]},
-                "network":{"type":"string","enum":boxcraft_engine::Network::ALL,"description":"Defaults to nat for a new machine. host-only reaches forwarded ports only, internal joins the library's other internal guests, bridged is saved and cannot start"},
+                "network":{"type":"string","enum":boxcraft_engine::Network::ALL,"description":"Defaults to nat for a new machine. host-only reaches forwarded ports only, internal joins the library's other internal guests, bridged joins the LAN through bridge"},
+                "bridge":string("What a bridged guest joins, by name from list_bridges: a host bridge or tap device on Linux, an External Hyper-V switch on Windows. Empty clears it"),
                 "notes":string("Free-text description of up to 2000 characters. Empty clears it"),
                 "group":string("Group heading the machine is listed under. Empty for none"),
                 "favorite":{"type":"boolean","description":"Favorites are listed first in their group"},
@@ -323,7 +332,8 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
         let remove = object(
             json!({
                 "id":id(),
-                "trash_disk":{"type":"boolean","description":"Also move the machine's managed disk to BoxCraft Trash. Without it the disk files stay in the library folder"},
+                "delete_files":{"type":"boolean","description":"Also delete the machine's folder for good: its disk of any engine, snapshots, firmware variables, TPM state and logs. The result gives bytes_freed. Without it the folder stays and list_kept_disks lists it"},
+                "trash_disk":{"type":"boolean","description":"Deprecated: the same as delete_files"},
                 "confirm":{"type":"boolean", "description":"Set true only after user approval"},
             }),
             &["id", "confirm"],
@@ -479,7 +489,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             tool(
                 "remove_machine",
                 "Remove machine",
-                "Forget a powered-off machine's definition. This cannot be undone and requires confirm. With trash_disk its managed disk moves to BoxCraft Trash, otherwise its disk files stay in the library folder, unlisted.",
+                "Forget a powered-off machine's definition. This cannot be undone and requires confirm. With delete_files its folder and disk are deleted for good and the space is free at once; refused, with nothing changed, while the machine runs or its folder holds a file BoxCraft did not put there. Otherwise its folder stays, listed by list_kept_disks.",
                 remove,
                 Effect::Files,
             ),
@@ -490,6 +500,16 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
                 object(
                     json!({"id":string("Folder UUID from list_kept_disks"),"name":string("Unique VM name")}),
                     &["id"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "delete_kept_disk",
+                "Delete kept disk",
+                "Delete a kept machine folder from list_kept_disks for good, whole, with the disk of any engine in it, and give bytes_freed. This cannot be undone and requires confirm. Refused, with nothing deleted, while its disk is in use or the folder holds a file BoxCraft did not put there. Also finishes a deletion that stopped (partly_deleted).",
+                object(
+                    json!({"id":string("Folder UUID from list_kept_disks"),"confirm":{"type":"boolean","description":"Set true only after user approval"}}),
+                    &["id", "confirm"],
                 ),
                 Effect::Files,
             ),

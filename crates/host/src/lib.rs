@@ -1,12 +1,17 @@
 //! Native host discovery, independent of the desktop and VM library.
 use serde::Serialize;
+pub mod bridge;
 mod console;
 mod devices;
 mod emulation;
 mod gl;
 pub mod gpu_partition;
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 mod hyperv;
+#[cfg(any(test, target_os = "windows"))]
+pub mod hyperv_security;
+#[cfg(any(test, target_os = "windows"))]
+pub mod hyperv_vm;
 mod keys;
 mod live;
 mod macos;
@@ -25,7 +30,7 @@ pub use live::boot_desktop;
 #[cfg(qemu_host)]
 pub use live::boot_headless;
 #[cfg(target_os = "windows")]
-pub use live::boot_hyperv_disk;
+pub use live::{boot_hyperv_disk, reconnect_hyperv};
 pub use live::{boot_with_devices, compatibility};
 pub use macos::{AppleGuest, MacAccount, RestoreImage};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -210,6 +215,13 @@ pub fn cpu_count() -> Option<usize> {
 /// accepts such a definition and this check runs where one is created, edited or started.
 pub fn cpus_fit(config: &boxcraft_model::Definition) -> Result<(), String> {
     cpus_within(config.cpus, cpu_count())
+        .map_err(|why| format!("{why} Lower Virtual CPUs in Settings → Hardware (edit --cpus)."))
+}
+
+/// Why `cpus` is more than this computer has, without saying where to change it, for a value that is not a
+/// machine's own such as the new-machine preference. The bound [`cpus_fit`] applies.
+pub fn cpus_here(cpus: u16) -> Result<(), String> {
+    cpus_within(cpus, cpu_count())
 }
 
 /// An unknown host count refuses nothing.
@@ -221,9 +233,7 @@ fn cpus_within(cpus: u16, host: Option<usize>) -> Result<(), String> {
             } else {
                 (format!("{host} CPUs"), format!("1–{host} virtual CPUs"))
             };
-            Err(format!(
-                "This computer has {has}, so a machine here can have {range}, not {cpus}. Lower Virtual CPUs in Settings → Hardware (edit --cpus)."
-            ))
+            Err(format!("This computer has {has}, so a machine here can have {range}, not {cpus}."))
         }
         _ => Ok(()),
     }
@@ -263,14 +273,21 @@ fn meminfo(text: &str) -> Memory {
 /// Refuse more memory than this computer has. A library can come from a bigger computer, so the model
 /// accepts such a definition and this check runs where one is created, edited or started.
 pub fn memory_exists(config: &boxcraft_model::Definition) -> Result<(), String> {
-    memory_within(config.memory_mib, memory().total_mib)
+    memory_here(config.memory_mib)
+        .map_err(|why| format!("{why} Lower Memory in Settings → System (edit --memory-mib)."))
+}
+
+/// Why `memory_mib` is more than this computer has, without saying where to change it, for a value that is
+/// not a machine's own such as the new-machine preference. The bound [`memory_exists`] applies.
+pub fn memory_here(memory_mib: u32) -> Result<(), String> {
+    memory_within(memory_mib, memory().total_mib)
 }
 
 /// An unknown total refuses nothing.
 fn memory_within(memory_mib: u32, total: Option<u64>) -> Result<(), String> {
     match total {
         Some(total) if u64::from(memory_mib) > total => Err(format!(
-            "This computer has {total} MiB of memory, so a machine here can have at most {total} MiB, not {memory_mib}. Lower Memory in Settings → System (edit --memory-mib)."
+            "This computer has {total} MiB of memory, so a machine here can have at most {total} MiB, not {memory_mib}."
         )),
         _ => Ok(()),
     }
@@ -546,18 +563,36 @@ pub fn tpm_for(config: &boxcraft_model::Definition) -> Result<(), String> {
     swtpm()
 }
 
-/// Whether this host can start a disk guest with this Secure Boot setting, with the reason when it cannot.
-pub fn secure_boot_available(mode: boxcraft_model::SecureBoot) -> Result<(), String> {
+/// Whether this host can start a disk guest of this architecture with this Secure Boot setting, with the
+/// reason when it cannot. Linux x86-64 does it for x86-64 guests, an Apple silicon Mac for Arm64 guests.
+pub fn secure_boot_available(
+    mode: boxcraft_model::SecureBoot,
+    architecture: boxcraft_model::Architecture,
+) -> Result<(), String> {
     if mode.is_off() {
         return Ok(());
     }
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    let arm = architecture.resolved() == boxcraft_model::Architecture::Aarch64;
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let here = (arm && mac) || (!arm && linux);
+    if !here {
         return Err(NO_SECURE_BOOT.into());
     }
-    boxcraft_model::firmware::pick(mode).map(drop)
+    boxcraft_model::firmware::pick_for(architecture, mode).map(drop)
 }
 
-const NO_SECURE_BOOT: &str = "BoxCraft provides Secure Boot for a start from disk on a Linux x86-64 host only. Turn Secure Boot off in Settings to start this machine this way.";
+/// Whether the variables template this machine's Secure Boot setting starts from holds Microsoft's keys:
+/// `None` when Secure Boot is not enforcing or no such template is found here.
+pub fn secure_boot_microsoft(config: &boxcraft_model::Definition) -> Option<bool> {
+    if config.secure_boot != boxcraft_model::SecureBoot::Enforcing {
+        return None;
+    }
+    let pair = boxcraft_model::firmware::pick_for(config.architecture, config.secure_boot).ok()?;
+    Some(boxcraft_model::firmware::microsoft_keys(&pair.vars))
+}
+
+const NO_SECURE_BOOT: &str = "BoxCraft provides Secure Boot for a start from disk of an x86-64 guest on a Linux x86-64 host, and of an Arm64 guest on an Apple silicon Mac, only. Turn Secure Boot off in Settings to start this machine this way.";
 
 /// Only a QEMU disk boot on Linux configures Secure Boot. Every other start refuses a machine that asks for it.
 fn no_secure_boot(config: &boxcraft_model::Definition) -> Result<(), String> {

@@ -284,6 +284,10 @@ pub struct Definition {
     pub memory_mib: u32,
     pub disk_gib: u32,
     pub network: Network,
+    /// What a Bridged guest joins: a host bridge or a tap device the user owns on Linux, an External virtual
+    /// switch on Windows. Kept while another mode is chosen, and left out while empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bridge: String,
     #[serde(default)]
     pub architecture: Architecture,
     #[serde(default)]
@@ -396,6 +400,7 @@ impl Default for Definition {
             memory_mib: 2048,
             disk_gib: 30,
             network: Network::default(),
+            bridge: String::new(),
             architecture: Architecture::default(),
             firmware: Firmware::default(),
             display: DisplayAdapter::default(),
@@ -461,6 +466,8 @@ pub enum Invalid {
     AutoSnapshots,
     #[error("Choose a network delay of 0–1000 ms")]
     NetworkDelay,
+    #[error("Name a bridge of at most 100 characters, without line breaks or control characters")]
+    Bridge,
     #[error(
         "Secure Boot needs UEFI firmware and a 64-bit machine on the SATA disk controller. Choose UEFI, or turn Secure Boot off."
     )]
@@ -503,6 +510,8 @@ impl Definition {
     pub const MAX_AUTO_SNAPSHOTS: u8 = 32;
     /// The range measured against a guest. Longer holds mostly time connections out.
     pub const MAX_NETWORK_DELAY_MS: u16 = 1000;
+    /// Hyper-V switch names are free text. Linux interface names are at most 15 bytes.
+    pub const MAX_BRIDGE_CHARS: usize = 100;
 
     pub fn validate(&self) -> Result<(), Invalid> {
         for (label, value) in [("Name", &self.name), ("Guest OS", &self.guest), ("Group", &self.group)] {
@@ -534,6 +543,9 @@ impl Definition {
         }
         if self.network_delay_ms > Self::MAX_NETWORK_DELAY_MS {
             return Err(Invalid::NetworkDelay);
+        }
+        if self.bridge.chars().count() > Self::MAX_BRIDGE_CHARS || self.bridge.chars().any(char::is_control) {
+            return Err(Invalid::Bridge);
         }
         if let Some(remote) = &self.remote_display {
             remote.validate()?;

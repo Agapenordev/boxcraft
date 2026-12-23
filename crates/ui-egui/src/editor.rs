@@ -246,6 +246,10 @@ impl Problem {
 const CATEGORY_LIST_WIDTH: f32 = 148.;
 
 /// Ends the line about a setting this computer does not read.
+/// What a Hyper-V disk does with the saved TPM and Secure Boot.
+const HYPERV_SECURITY: &str = "On this computer a Hyper-V disk on a UEFI machine starts with the saved TPM and Secure Boot. Enforcing uses Microsoft's Windows template for a Windows guest and the Microsoft UEFI Certificate Authority template for others, and Supported, not enforcing is refused. The TPM is new at every start, so turn off BitLocker device encryption in the guest or keep its recovery key. Disk encryption is offered for QEMU disk guests on Linux x86-64. The Configuration page and boxcraft-cli edit can change these settings.";
+/// Said at the top of Settings while the machine's guest runs.
+const RUNNING: &str = "This machine is running. Group, notes, favorite and the starting and closing choices can be changed now. The rest shows what is saved: power off the machine first to change it.";
 const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. The Configuration page and boxcraft-cli edit can change it.";
 
 pub struct Editor {
@@ -258,6 +262,9 @@ pub struct Editor {
     pub floppy: Option<(PathBuf, bool)>,
     iso_boot_modes: Option<(bool, bool)>,
     pub fixed_disk: bool,
+    /// The machine's guest runs. Only what the engine lets a running guest change is editable; the rest shows
+    /// its saved value.
+    pub running: bool,
     /// The disk that exists belongs to QEMU: it can grow, and on a Mac shares no clipboard.
     pub qemu_disk: bool,
     /// QEMU runs this machine's disk on this computer, or would run the disk it gets, read when Settings
@@ -312,8 +319,11 @@ pub struct Editor {
     secure_boot_saved: SecureBoot,
     /// The user agreed to that new variables file.
     pub replace_variables: bool,
-    /// Why this host has no firmware for Supported and for Enforcing, read once when the settings open.
-    secure_boot_missing: [Option<String>; 2],
+    /// Why this host has no firmware for Supported and for Enforcing, for x86-64 and then for Arm64,
+    /// read once when the settings open.
+    secure_boot_missing: [[Option<String>; 2]; 2],
+    /// Whether the enforcing variables template holds Microsoft's keys, for x86-64 and then for Arm64.
+    secure_boot_microsoft: [bool; 2],
     sockets: String,
     processor: Processor,
     serial: Serial,
@@ -321,6 +331,10 @@ pub struct Editor {
     balloon: bool,
     overcommit: bool,
     network_delay: String,
+    /// What a Bridged guest joins, by name.
+    bridge: String,
+    /// What this host offers a Bridged guest, read when the Network page first needs it and on Check again.
+    bridging: Option<boxcraft_engine::Bridging>,
     /// Carried through unchanged. It is edited on the Remote display page.
     remote_display: Option<boxcraft_engine::RemoteDisplay>,
     notes: String,
@@ -376,6 +390,7 @@ impl Editor {
             floppy: None,
             iso_boot_modes: None,
             fixed_disk: false,
+            running: false,
             qemu_disk: false,
             runs_on_qemu: false,
             // A new machine's disk is made by the host's own engine off Linux, which has no serial port.
@@ -424,8 +439,15 @@ impl Editor {
             secure_boot: config.secure_boot,
             secure_boot_saved: config.secure_boot,
             replace_variables: false,
-            secure_boot_missing: [SecureBoot::Capable, SecureBoot::Enforcing]
-                .map(|mode| boxcraft_engine::secure_boot_available(mode).err()),
+            secure_boot_missing: [Architecture::X86_64, Architecture::Aarch64].map(|architecture| {
+                [SecureBoot::Capable, SecureBoot::Enforcing]
+                    .map(|mode| boxcraft_engine::secure_boot_available(mode, architecture).err())
+            }),
+            secure_boot_microsoft: [Architecture::X86_64, Architecture::Aarch64].map(|architecture| {
+                let enforcing =
+                    Definition { architecture, secure_boot: SecureBoot::Enforcing, ..Definition::default() };
+                boxcraft_engine::secure_boot_microsoft(&enforcing) == Some(true)
+            }),
             sockets: config.processor.sockets.to_string(),
             processor: config.processor,
             serial: config.serial,
@@ -433,6 +455,8 @@ impl Editor {
             balloon: config.balloon,
             overcommit: config.overcommit,
             network_delay: config.network_delay_ms.to_string(),
+            bridge: config.bridge,
+            bridging: None,
             remote_display: config.remote_display,
             notes: config.notes,
             group: config.group,
@@ -601,6 +625,7 @@ impl Editor {
                 .map_err(|_| Refused::at(Field::Memory, "Enter memory in whole MiB"))?,
             disk_gib: self.disk.trim().parse().map_err(|_| Refused::at(Field::Disk, "Enter disk size in whole GiB"))?,
             network: self.network,
+            bridge: self.bridge.trim().to_owned(),
             architecture: self.architecture,
             firmware: self.firmware,
             display: self.display,
@@ -882,6 +907,10 @@ impl Editor {
     fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
         heading(ui, "Machine settings");
         caption(ui, &self.suggested.name);
+        if self.running {
+            ui.add_space(super::gaps(ui).inline);
+            caption(ui, RUNNING);
+        }
         ui.add_space(12.);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -921,6 +950,12 @@ impl Editor {
     }
 
     fn category_page(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
+        // General holds what a running guest lets change and turns off the rest itself.
+        let editable = !self.running || self.category == Category::General;
+        ui.add_enabled_ui(editable, |ui| self.category_fields(ui, event));
+    }
+
+    fn category_fields(&mut self, ui: &mut Ui, event: &mut Option<Event>) {
         match self.category {
             Category::General => self.general_page(ui),
             Category::System => self.system_page(ui),
@@ -1000,7 +1035,8 @@ impl Editor {
     }
 
     fn general_page(&mut self, ui: &mut Ui) {
-        self.general(ui, false);
+        let editable = !self.running;
+        ui.add_enabled_ui(editable, |ui| self.general(ui, false));
         checked_field(ui, "Group", &mut self.group, "No group", &mut self.problem, Field::Group);
         let notes = self.notes.clone();
         ui.horizontal(|ui| {
@@ -1024,6 +1060,47 @@ impl Editor {
             "Machines with the same group name are listed under one heading. Type a new name to start a group. Group, notes and favorite only organize the list and never touch the disk.",
         );
         ui.add_space(14.);
+        ui.add_enabled_ui(editable, |ui| self.clipboard_section(ui));
+        ui.add_space(14.);
+        super::section(ui, "Starting and closing");
+        // A QEMU disk guest on Linux and on a Mac, and a Hyper-V disk guest on Windows, keeps running without its
+        // window. Only Linux starts with BoxCraft.
+        let keeps = super::PERSISTENT_HOST
+            || (super::APPLE_MANAGED_HOST && self.qemu_disk)
+            || (super::HYPERV_MANAGED_HOST && !self.qemu_disk);
+        if super::PERSISTENT_HOST {
+            Checkbox::new(Bind::bound(&mut self.autostart)).label("Start when BoxCraft opens").show(ui);
+            caption(
+                ui,
+                "Off by default. When the BoxCraft desktop opens, powered-off machines with this setting start from disk in the background, one after another, and the status line names them. Nothing starts before you log in or while BoxCraft is closed: there is no system service. To start them without the desktop, run boxcraft-cli autostart from your own login script.",
+            );
+        } else if keeps {
+            caption(
+                ui,
+                &format!(
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this computer, choose Start in background on the machine page. {ELSEWHERE}"
+                ),
+            );
+        }
+        if keeps {
+            Checkbox::new(Bind::bound(&mut self.keep_running_on_close))
+                .label("Keep running when the BoxCraft window closes")
+                .show(ui);
+            caption(
+                ui,
+                "Off by default: closing the window while this machine's console is open asks whether to keep it running or cut power. With this on, the guest keeps running in the background without the question.",
+            );
+        } else {
+            caption(
+                ui,
+                &format!(
+                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon and for Hyper-V disk guests on Windows. {ELSEWHERE}"
+                ),
+            );
+        }
+    }
+
+    fn clipboard_section(&mut self, ui: &mut Ui) {
         super::section(ui, "Clipboard");
         // QEMU's console asks for each direction itself, on Linux and on a Mac alike.
         if super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk) {
@@ -1054,40 +1131,6 @@ impl Editor {
                 ui,
                 &format!(
                     "Clipboard sharing is offered for disk guests on Linux x86-64 and on a Mac with Apple silicon. {ELSEWHERE}"
-                ),
-            );
-        }
-        ui.add_space(14.);
-        super::section(ui, "Starting and closing");
-        // A QEMU disk guest on Linux and on a Mac keeps running without its window. Only Linux starts with BoxCraft.
-        let keeps = super::PERSISTENT_HOST || (super::APPLE_MANAGED_HOST && self.qemu_disk);
-        if super::PERSISTENT_HOST {
-            Checkbox::new(Bind::bound(&mut self.autostart)).label("Start when BoxCraft opens").show(ui);
-            caption(
-                ui,
-                "Off by default. When the BoxCraft desktop opens, powered-off machines with this setting start from disk in the background, one after another, and the status line names them. Nothing starts before you log in or while BoxCraft is closed: there is no system service. To start them without the desktop, run boxcraft-cli autostart from your own login script.",
-            );
-        } else if keeps {
-            caption(
-                ui,
-                &format!(
-                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64. On this Mac, choose Start in background on the machine page. {ELSEWHERE}"
-                ),
-            );
-        }
-        if keeps {
-            Checkbox::new(Bind::bound(&mut self.keep_running_on_close))
-                .label("Keep running when the BoxCraft window closes")
-                .show(ui);
-            caption(
-                ui,
-                "Off by default: closing the window while this machine's console is open asks whether to keep it running or cut power. With this on, the guest keeps running in the background without the question.",
-            );
-        } else {
-            caption(
-                ui,
-                &format!(
-                    "Starting with BoxCraft is offered for QEMU disk guests on Linux x86-64, and running without its window also on a Mac with Apple silicon. {ELSEWHERE}"
                 ),
             );
         }
@@ -1384,18 +1427,35 @@ impl Editor {
             } else {
                 readout(ui, "Saved TPM", if self.tpm { "On" } else { "Off" });
             }
-            readout(ui, "Saved Secure Boot", self.secure_boot.label());
-            beside(ui, &self.problem, Field::SecureBoot);
-            let limits = if tpm {
-                "Secure Boot and disk encryption are offered for QEMU disk guests on Linux x86-64."
+            // And Secure Boot, from an Arm Secure Boot build when one is installed, as `create --secure-boot` does.
+            let secure_boot = self.runs_on_qemu
+                && cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && self.architecture.resolved() == Architecture::Aarch64;
+            if secure_boot {
+                super::section(ui, "Secure Boot");
+                self.secure_boot(ui);
+                ui.add_space(super::gaps(ui).section);
             } else {
-                "The TPM is offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Secure Boot and disk encryption are offered for QEMU disk guests on Linux x86-64."
+                readout(ui, "Saved Secure Boot", self.secure_boot.label());
+                beside(ui, &self.problem, Field::SecureBoot);
+            }
+            if super::HYPERV_MANAGED_HOST && !self.runs_on_qemu {
+                // Not run on hardware yet: see docs/HOSTS.md, TPM and Secure Boot on Hyper-V.
+                caption(ui, HYPERV_SECURITY);
+                return;
+            }
+            let limits = if secure_boot {
+                "Disk encryption is offered for QEMU disk guests on Linux x86-64, and Secure Boot for x86-64 guests there."
+            } else if tpm {
+                "Secure Boot is offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64."
+            } else {
+                "The TPM and Secure Boot are offered for QEMU disk guests on Linux x86-64 and for Arm64 QEMU disk guests on an Apple silicon Mac. Disk encryption is offered for QEMU disk guests on Linux x86-64."
             };
             caption(ui, &format!("{limits} {ELSEWHERE}"));
             return;
         }
         self.tpm_section(ui);
-        // Only a QEMU disk boot on Linux configures it. Other hosts refuse to start a machine that has it on.
+        // A QEMU disk boot configures it. Other starts refuse a machine that has it on.
         ui.add_space(14.);
         super::section(ui, "Secure Boot");
         self.secure_boot(ui);
@@ -1607,18 +1667,29 @@ impl Editor {
             return;
         }
         choices(ui, "Secure Boot", &mut self.secure_boot, SecureBoot::ALL, SecureBoot::label);
+        let arm = usize::from(self.architecture.resolved() == Architecture::Aarch64);
         let (about, missing) = match self.secure_boot {
             SecureBoot::Off => ("Off by default. The firmware has no Secure Boot.", None),
             SecureBoot::Capable => (
                 "The firmware can do Secure Boot, but no keys are enrolled, so it checks no signatures and the guest reports Secure Boot as off. This protects nothing. Windows 11 Setup accepts it together with a TPM.",
-                self.secure_boot_missing[0].as_ref(),
+                self.secure_boot_missing[arm][0].as_ref(),
             ),
             SecureBoot::Enforcing => (
                 "The machine starts from this computer's variables file with keys enrolled, usually Microsoft's, and its firmware refuses boot loaders those keys did not sign. The guest's firmware setup can still remove the keys.",
-                self.secure_boot_missing[1].as_ref(),
+                self.secure_boot_missing[arm][1].as_ref(),
             ),
         };
         caption(ui, about);
+        if self.secure_boot == SecureBoot::Enforcing && missing.is_none() {
+            caption(
+                ui,
+                if self.secure_boot_microsoft[arm] {
+                    "This computer's variables file has Microsoft's keys enrolled, which Windows starts with."
+                } else {
+                    "This computer's variables file does not have Microsoft's keys enrolled, so it refuses Windows' own boot manager."
+                },
+            );
+        }
         if let Some(reason) = missing {
             caption(ui, reason);
         }
@@ -1721,10 +1792,11 @@ impl Editor {
                 }
             }
         });
+        self.bridge_choices(ui);
         if super::PERSISTENT_HOST {
             caption(ui, network_note(self.network));
-            // Only where QEMU builds the adapter. Hidden while Disconnected or Bridged, which have none.
-            if matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal) {
+            // Only where QEMU builds the adapter. Hidden while Disconnected, which has none.
+            if matches!(self.network, Network::Nat | Network::HostOnly | Network::Internal | Network::Bridged) {
                 choices(ui, "Network card", &mut self.network_card, NetworkCard::ALL, NetworkCard::label);
                 caption(
                     ui,
@@ -1747,14 +1819,63 @@ impl Editor {
             }
         }
     }
+    /// The bridges, tap devices or switches a Bridged guest can join, each that cannot be used with its reason.
+    /// On a host that cannot bridge, only the reason.
+    fn bridge_choices(&mut self, ui: &mut Ui) {
+        let found = self.bridging.get_or_insert_with(boxcraft_engine::bridging).clone();
+        if !found.supported {
+            if let Some(why) = &found.refused {
+                caption(ui, why);
+            }
+            return;
+        }
+        if self.network != Network::Bridged {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            field_label(ui, "Bridge");
+            for uplink in &found.uplinks {
+                let chosen = self.bridge == uplink.name;
+                if Button::new(format!("{} ({})", uplink.name, uplink.kind.label()))
+                    .variant(if chosen { Variant::PRIMARY } else { Variant::SECONDARY })
+                    .selected(chosen)
+                    .enabled(uplink.refused.is_none())
+                    .show(ui)
+                    .clicked()
+                {
+                    self.bridge = uplink.name.clone();
+                }
+            }
+        });
+        for uplink in &found.uplinks {
+            match (&uplink.refused, &uplink.note) {
+                (Some(why), _) => caption(ui, &format!("{} cannot be used: {why}", uplink.name)),
+                (None, Some(note)) if self.bridge == uplink.name => caption(ui, note),
+                _ => {}
+            }
+        }
+        if let Some(why) = &found.refused {
+            caption(ui, why);
+        }
+        let saved = self.bridge.trim();
+        if saved.is_empty() {
+            caption(ui, "Choose what the guest joins. A Bridged guest without one does not start.");
+        } else if !found.uplinks.iter().any(|uplink| uplink.name == saved) {
+            caption(ui, &format!("{saved} is not on this computer now, so the guest would not start."));
+        }
+        if action(ui, "Check again", "refresh", Variant::GHOST) {
+            self.bridging = Some(boxcraft_engine::bridging());
+        }
+    }
 }
 
-/// Whether a disk guest on this host can start with the mode. Only QEMU on Linux goes beyond NAT.
+/// Whether a disk guest on this host can start with the mode. Only QEMU on Linux goes beyond NAT, and
+/// Hyper-V also bridges. A Mac cannot bridge, and says why below the choices.
 pub(super) fn network_offered(mode: Network) -> bool {
     match mode {
         Network::Disconnected | Network::Nat => true,
         Network::HostOnly | Network::Internal => super::PERSISTENT_HOST || !super::DISK_NETWORK_HOST,
-        Network::Bridged => !super::DISK_NETWORK_HOST,
+        Network::Bridged => super::PERSISTENT_HOST || super::HYPERV_MANAGED_HOST || !super::DISK_NETWORK_HOST,
     }
 }
 
@@ -1772,7 +1893,7 @@ fn network_note(mode: Network) -> &'static str {
             "Internal: a private segment shared with the other running Internal guests of this library, with no route to this computer, the LAN or the internet. There is no DHCP, so set addresses in the guests."
         }
         Network::Bridged => {
-            "Bridged cannot start: it needs a host bridge and a privileged helper, and BoxCraft runs without administrator rights."
+            "Bridged: the guest joins the LAN as a computer of its own and gets its address from the LAN's DHCP server. Port forwarding does not apply."
         }
     }
 }
@@ -1928,15 +2049,15 @@ mod tests {
 
     #[test]
     fn only_network_modes_that_can_start_are_offered() {
-        use super::{network_note, network_offered};
+        use super::network_offered;
         assert!(network_offered(Network::Disconnected) && network_offered(Network::Nat));
         let (linux, managed) = (crate::PERSISTENT_HOST, crate::DISK_NETWORK_HOST);
         for mode in [Network::HostOnly, Network::Internal] {
             // Hyper-V and Apple disks refuse these modes, so their hosts keep the buttons disabled.
             assert_eq!(network_offered(mode), linux || !managed);
         }
-        assert_eq!(network_offered(Network::Bridged), !managed);
-        assert!(network_note(Network::Bridged).contains("cannot start"));
+        // A Mac has disks of its own and cannot bridge them.
+        assert_eq!(network_offered(Network::Bridged), linux || crate::HYPERV_MANAGED_HOST || !managed);
     }
 
     #[test]

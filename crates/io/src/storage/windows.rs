@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 
 /// The machine folder's VHDX, which the temporary Hyper-V VM attaches.
 pub const IMAGE: &str = "disk.vhdx";
-const SPEC: &str = "hyperv-disk.json";
+pub(super) const SPEC: &str = "hyperv-disk.json";
 const STAGE: &str = "staging.tmp";
 const SIGNATURE: &[u8; 8] = b"vhdxfile";
 const GIB: u64 = 1024 * 1024 * 1024;

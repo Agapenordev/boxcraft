@@ -930,6 +930,8 @@ impl Instance {
             notice: None,
             #[cfg(target_os = "windows")]
             _disk_lock: None,
+            #[cfg(target_os = "windows")]
+            hyperv_disk: None,
         })
     }
 }
@@ -1279,11 +1281,26 @@ fn guest_information_a_guest_file_and_a_command_come_back_through_the_agent() {
     assert_eq!(exec(&mut host, &["/bin/true".into()], Duration::ZERO).unwrap_err(), NO_AGENT);
 }
 
-const BRIDGED: &str = "Bridged networking needs a host bridge and a privileged helper, which BoxCraft does not set up. Choose another network mode before starting a disk guest";
+/// The `-netdev` value for a Bridged QEMU disk guest: the saved bridge or tap device, or why it cannot start.
+#[cfg(target_os = "linux")]
+fn bridged(cfg: &Definition) -> Result<String, String> {
+    crate::bridge::linux::start(&cfg.bridge)
+}
+
+/// QEMU bridges a disk guest on Linux only. On a Mac the reason is Apple's, see [`crate::bridge::MAC`].
+#[cfg(not(target_os = "linux"))]
+fn bridged(_: &Definition) -> Result<String, String> {
+    Err(if cfg!(target_os = "macos") {
+        crate::bridge::MAC
+    } else {
+        "Bridged networking for a disk QEMU runs is available on Linux only."
+    }
+    .into())
+}
 
 pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     if !guided && cfg.network == Network::Bridged {
-        return Err(BRIDGED.into());
+        bridged(cfg)?;
     }
     cfg.validate().map_err(text)?;
     crate::cpus_fit(cfg)?;
@@ -1292,7 +1309,7 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
     if cfg.tpm && !guided {
         crate::tpm_for(cfg)?;
     }
-    crate::secure_boot_available(cfg.secure_boot)?;
+    crate::secure_boot_available(cfg.secure_boot, cfg.architecture)?;
     super::live::nested_allowed(cfg)?;
     // Off Linux, `qemu_disk` has checked the accelerator. What the saved settings ask for that this host
     // cannot give is refused here as `create` and `edit` refuse it. A manual installer start is told apart
@@ -1764,12 +1781,16 @@ impl LinuxOnly {
 
     /// Whether this host could give a QEMU disk guest of this definition the feature at all: a start that
     /// asks for it is not refused by `unsupported`, the list `create`, `edit` and `start` share. An Arm64
-    /// guest on a Mac gets a TPM from swtpm, and a Mac's QEMU shares the clipboard as Linux does.
+    /// guest on a Mac gets a TPM from swtpm and Secure Boot from an Arm Secure Boot build when one is
+    /// installed, and a Mac's QEMU shares the clipboard as Linux does.
     pub fn offered(self, cfg: &Definition) -> bool {
         match self {
             _ if cfg!(target_os = "linux") => true,
             Self::Tpm => crate::tpm_for(cfg).is_ok(),
-            Self::SecureBoot => false,
+            // An Arm64 guest on an Apple silicon Mac, with an Arm Secure Boot build installed.
+            Self::SecureBoot => [boxcraft_model::SecureBoot::Capable, boxcraft_model::SecureBoot::Enforcing]
+                .into_iter()
+                .any(|mode| crate::secure_boot_available(mode, cfg.architecture).is_ok()),
             _ => {
                 let member = self.key().trim_start_matches("config.");
                 !unsupported(&self.asking(cfg)).iter().any(|(setting, _)| *setting == member)
@@ -1943,9 +1964,10 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
         cmd.args(crate::tablet(legacy));
     }
     if let Some((code, vars)) = plan.efi {
-        if !cfg.secure_boot.is_off() {
+        if !arm && !cfg.secure_boot.is_off() {
             // With this the guest can write the variables flash only from system management mode,
             // which is the firmware. QEMU's firmware descriptor format asks for it with requires-smm.
+            // Arm has no such mode: its Secure Boot builds keep the variables in ordinary flash.
             cmd.args(["-global", "driver=cfi.pflash01,property=secure,value=on"]);
         }
         cmd.arg("-drive").arg(crate::pflash(0, code, "readonly=on")?);
@@ -1992,7 +2014,8 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
             (false, Network::Internal) => internal(plan.dir.parent().unwrap_or(plan.dir)),
             (false, Network::Nat) => nat(plan.forwards, false)?,
             (false, Network::HostOnly) => nat(plan.forwards, true)?,
-            (false, _) => return Err(BRIDGED.into()),
+            (false, Network::Bridged) => bridged(cfg)?,
+            (false, Network::Disconnected) => return Err("A disconnected guest has no network adapter".into()),
         };
         let (model, _) = network_card(cfg);
         cmd.args(["-netdev", &netdev, "-device"])
@@ -2516,6 +2539,10 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
     assert!(on.contains("-global driver=cfi.pflash01,property=secure,value=on -drive if=pflash,unit=0"), "{on}");
     let off = args(&Boot { efi: Some(&efi), ..boot(&uefi, None) });
     assert!(off.contains("-machine q35 ") && !off.contains("smm") && !off.contains("secure"), "{off}");
+    // Arm has no SMM: a protected flash there would be one its firmware could never write.
+    let arm = Definition { architecture: Architecture::Aarch64, ..secure.clone() };
+    let arm = args(&Boot { efi: Some(&efi), ..boot(&arm, None) });
+    assert!(arm.contains("-machine virt") && !arm.contains("smm") && !arm.contains("property=secure"), "{arm}");
     // An encrypted disk names a secret read from standard input. The passphrase is never an argument.
     let keyed = args(&Boot { key: Some("synthetic-passphrase"), ..boot(&plain, None) });
     assert!(keyed.contains("-object secret,id=disk-key,file=/dev/stdin"), "{keyed}");
@@ -2757,7 +2784,7 @@ fn forwarding_only_listens_on_loopback() {
     assert_ne!(segment, internal(Path::new("/b/lab.json.machines")));
     let port: u32 = segment.split([':', ',']).nth(3).unwrap().parse().unwrap();
     assert!((49152..65536).contains(&port));
-    // Bridged stays saved intent: nothing here may reach a privileged helper.
+    // Bridged without a usable bridge is refused before QEMU starts, with the reason.
     let bridged = Definition { network: Network::Bridged, ..Default::default() };
     assert!(preflight(&bridged, false).unwrap_err().contains("Bridged"));
     // A definition saved on a computer with more CPUs is refused before anything is looked up or started.

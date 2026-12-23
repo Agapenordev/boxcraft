@@ -429,7 +429,12 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
         row(
             "config.secure_boot",
             "Secure Boot",
-            c.secure_boot.label().into(),
+            // Whose keys are enrolled is read from the variables template the setting starts from.
+            match boxcraft_host::secure_boot_microsoft(c) {
+                Some(true) => format!("{}, with Microsoft's keys enrolled", c.secure_boot.label()),
+                Some(false) => format!("{}, with keys enrolled that are not Microsoft's", c.secure_boot.label()),
+                None => c.secure_boot.label().into(),
+            },
             "Whether the firmware refuses boot loaders that are not signed. It needs UEFI.",
             Security,
             true,
@@ -504,8 +509,18 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
                     "No internet or local network. This computer reaches the guest through port forwarding."
                 }
                 Mode::Internal => "A private network shared only with other running Internal guests of this library.",
-                Mode::Bridged => "The guest would join the local network directly. BoxCraft cannot start this mode.",
+                Mode::Bridged => {
+                    "The guest joins the local network directly, through the host bridge, tap device or External virtual switch named in Bridge."
+                }
             },
+            Network,
+            false,
+        ),
+        row(
+            "config.bridge",
+            "Bridge",
+            if c.bridge.is_empty() { "None chosen".into() } else { c.bridge.clone() },
+            "What a Bridged guest joins: a host bridge or tap device on Linux, an External virtual switch on Windows.",
             Network,
             false,
         ),
