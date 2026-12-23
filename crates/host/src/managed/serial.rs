@@ -309,7 +309,8 @@ fn a_terminal_passes_typing_and_output_and_notices_the_guest_leaving() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let (seen, closed) = terminal.take();
-    assert!(closed && seen.len() <= HELD && seen.ends_with(b"xkest> "), "{}", seen.len());
+    // Exactly the newest bytes are kept, up to the cap.
+    assert!(closed && seen[..] == flood[flood.len() - HELD..], "{}", seen.len());
     assert!(terminal.take().1 && terminal.send(b"x").is_err());
     assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
 }
