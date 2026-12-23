@@ -302,8 +302,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let entries = || fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
         // What an interrupted transfer, one whose process ended, left behind.
+        // Through a clone of the locked handle, as the ZIP extraction reads: on Windows the lock refuses
+        // every other handle.
         let first = partial(dir.path(), "image.iso").unwrap();
-        fs::write(first.path(), b"stale bytes").unwrap();
+        first.as_file().try_clone().unwrap().write_all(b"stale bytes").unwrap();
         let (_, left) = first.keep().unwrap();
         let name = left.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with("image.iso") && !name.starts_with('.'), "{name} is hidden or unrecognisable");
@@ -311,7 +313,9 @@ mod tests {
         let next = partial(dir.path(), "image.iso").unwrap();
         assert_eq!(next.path(), left);
         assert_eq!(entries().len(), 1, "partials pile up: {:?}", entries());
-        assert!(fs::read(&left).unwrap().is_empty(), "the stale bytes were kept");
+        let mut kept = Vec::new();
+        next.as_file().try_clone().unwrap().read_to_end(&mut kept).unwrap();
+        assert!(kept.is_empty(), "the stale bytes were kept");
         // A second transfer of the same image while one runs must not share its file.
         assert!(partial(dir.path(), "image.iso").is_err());
         drop(next);
