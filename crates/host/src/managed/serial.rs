@@ -232,16 +232,25 @@ impl Instance {
     /// Connect to this guest's serial socket, refused while QEMU reports another client on it.
     /// `wake` runs each time output arrives, for example to redraw a window.
     pub fn serial_terminal(&self, wake: impl Fn() + Send + 'static) -> Result<Terminal, String> {
-        {
-            let _guard = lock(&self.dir, "command.lock")?;
-            let mut stream = self.monitor("commands").map_err(|e| self.unanswered(e))?;
-            match holder(&request(&mut stream, "query-chardev").map_err(channel)?) {
-                None => return Err(NO_SOCKET.into()),
-                Some(true) => return Err(BUSY.into()),
-                Some(false) => {}
-            }
+        // The lock is held until QEMU reports this connection, so two BoxCraft clients cannot both find
+        // the socket free and the second wait unseen behind the first.
+        let _guard = lock(&self.dir, "command.lock")?;
+        let mut monitor = self.monitor("commands").map_err(|e| self.unanswered(e))?;
+        let mut held = || request(&mut monitor, "query-chardev").map(|devices| holder(&devices)).map_err(channel);
+        match held()? {
+            None => return Err(NO_SOCKET.into()),
+            Some(true) => return Err(BUSY.into()),
+            Some(false) => {}
         }
-        Terminal::over(connect(&self.dir, SOCKET).map_err(port_error)?, wake)
+        let terminal = Terminal::over(connect(&self.dir, SOCKET).map_err(port_error)?, wake)?;
+        // QEMU takes the connection in its own loop, within a moment.
+        for _ in 0..50 {
+            if held()? == Some(true) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(terminal)
     }
     /// Write `bytes` to the guest's serial port, then collect what it writes back for `wait`, at most
     /// `WAIT_LIMIT`. Refused while another client holds the socket.
