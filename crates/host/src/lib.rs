@@ -9,6 +9,7 @@ pub mod gpu_partition;
 mod hyperv;
 #[cfg(any(test, target_os = "windows"))]
 pub mod hyperv_security;
+#[cfg(any(test, target_os = "windows"))]
 pub mod hyperv_vm;
 mod keys;
 mod live;
