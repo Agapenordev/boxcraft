@@ -193,6 +193,8 @@ In the desktop, the review page of a new disk (**Create diskâ€¦**, **Install OSâ
 
 From the CLI, `boxcraft-cli disk MACHINE_ID --engine auto|qemu|native` does the same. `auto` is the default and what the command did before: QEMU where it can run the machine, else the host's own engine. `qemu` and `native` name one engine, and a named engine that cannot run the machine is refused with the reason and nothing is created. `native` is Apple Virtualization on a Mac and Hyper-V on Windows, and Linux, which has QEMU alone, refuses it. The answer names the disk's `engine`. The MCP `allocate_disk` tool takes the same `engine` argument. `install` has no such option, because guided setup runs on QEMU only.
 
+For a QEMU disk guest with its serial port set to Socket, `serial-socket UUID` returns a [directory and relative name](CONSOLE.md#connect-to-a-guest-serial-socket) when the absolute path is too long for a macOS Unix socket client.
+
 What differs between the two engines on a Mac:
 
 | | QEMU disk | Apple Virtualization disk |
