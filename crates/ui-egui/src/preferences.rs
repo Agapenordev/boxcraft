@@ -12,7 +12,7 @@ use craft_ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowCo
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::notices::Notice;
-use craft_ui::runtime::access::Politeness;
+use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::text::TextField;
 use egui::Ui;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,8 @@ pub(super) struct Panel {
     typed: [String; 3],
     /// Why what the page holds now is not saved: a number out of range, until it is typed again.
     problem: String,
+    /// The hardware field `problem` is about, shown under that field rather than at the top of the page.
+    field: Option<usize>,
     /// Why the last library choice was not taken. It stays until another change is made.
     refused: String,
     confirm_restore: bool,
@@ -61,6 +63,7 @@ impl Panel {
             category: Category::default(),
             typed: Default::default(),
             problem: String::new(),
+            field: None,
             refused: String::new(),
             confirm_restore: false,
         };
@@ -82,6 +85,7 @@ impl Panel {
         self.open = true;
         self.confirm_restore = false;
         self.problem.clear();
+        self.field = None;
         self.refused.clear();
         self.retype();
     }
@@ -242,9 +246,14 @@ impl Desktop {
         }
     }
 
-    /// What a new machine starts with.
-    pub(super) fn new_machine(&self) -> Definition {
-        self.preferences.get().new_machine()
+    /// What a new machine starts with: the preferences, with a disk this library's volume cannot hold put
+    /// back to one it can, which the status line says.
+    pub(super) fn new_machine(&mut self) -> Definition {
+        let (new, note) = self.preferences.get().new_machine_in(&self.manager);
+        if let Some(note) = note {
+            self.message = note;
+        }
+        new
     }
 
     pub(super) fn open_preferences(&mut self) {
@@ -300,7 +309,9 @@ impl Desktop {
         for note in self.preferences.store.notes() {
             Notice::new(Tone::Warn, note.clone()).show(ui);
         }
-        for problem in [&self.preferences.problem, &self.preferences.refused] {
+        // A refused hardware number is shown under its own field.
+        let general = if self.preferences.field.is_none() { self.preferences.problem.as_str() } else { "" };
+        for problem in [general, self.preferences.refused.as_str()] {
             if !problem.is_empty() {
                 Notice::new(Tone::Bad, format!("Not changed. {problem}")).announce(Politeness::Assertive).show(ui);
             }
@@ -427,13 +438,29 @@ impl Desktop {
                     });
                 ui.add_space(gaps(ui).section);
                 section(ui, "Hardware for an installer BoxCraft does not recognise");
+                // What is wrong with each number, under its field: a refusal, or a disk the library's volume
+                // cannot hold, which is saved and only warned about as Settings does at create.
+                let mut below: [Option<Help>; 3] = Default::default();
+                if let Some(slot) = below.get_mut(2)
+                    && let Some(why) = self.manager.disk_space_shortfall(current.new_machines.disk_gib)
+                {
+                    *slot = Some(Help::Status(Tone::Warn, why.into()));
+                }
+                if let Some(slot) = self.preferences.field.and_then(|index| below.get_mut(index)) {
+                    *slot = Some(Help::Status(Tone::Bad, format!("Not changed. {}", self.preferences.problem).into()));
+                }
                 let typed = &mut self.preferences.typed;
                 // One label column, so the three fields start at the same place.
                 FieldGroup::new("Hardware").show(ui, |ui, _| {
-                    for (label, text) in
-                        ["Virtual CPUs", "Memory (MiB)", "Disk (GiB)"].into_iter().zip(typed.iter_mut())
+                    for ((label, text), help) in
+                        ["Virtual CPUs", "Memory (MiB)", "Disk (GiB)"].into_iter().zip(typed.iter_mut()).zip(&below)
                     {
-                        Field::new(label).show(ui, |ui, _| {
+                        let field = Field::new(label);
+                        let field = match help {
+                            Some(help) => field.help(help.clone()),
+                            None => field,
+                        };
+                        field.show(ui, |ui, _| {
                             TextField::new(label, Bind::bound(text)).id_salt(label).sizing(Sizing::Fill).show(ui)
                         });
                     }
@@ -499,18 +526,29 @@ impl Desktop {
             current.new_machines.disk_gib.to_string(),
         ];
         let mut next = Ok(draft);
+        let mut field = None;
         if typed != saved && typed.iter().all(|text| !text.trim().is_empty()) {
-            for (key, text) in
-                ["new_machines.cpus", "new_machines.memory_mib", "new_machines.disk_gib"].iter().zip(&typed)
+            for (index, (key, text)) in
+                ["new_machines.cpus", "new_machines.memory_mib", "new_machines.disk_gib"].iter().zip(&typed).enumerate()
             {
-                next = next.and_then(|draft| draft.with_text(key, text.trim()));
+                let Ok(draft) = next else { break };
+                next = draft.with_text(key, text.trim()).map_err(|why| {
+                    field = Some(index);
+                    hardware_refusal(key, text.trim(), &why)
+                });
             }
         }
         if restore {
-            next = Ok(Preferences::default());
+            (next, field) = (Ok(Preferences::default()), None);
         }
+        let before = self.preferences.problem.clone();
         if self.preferences.apply(next) && restore {
             self.message = "Every preference is back at its default.".into();
+        }
+        self.preferences.field = if self.preferences.problem.is_empty() { None } else { field };
+        // The general notice at the top announces itself. One under a field is read out here, once.
+        if self.preferences.field.is_some() && self.preferences.problem != before {
+            announce(ui.ctx(), format!("Not changed. {}", self.preferences.problem), Politeness::Assertive);
         }
         if restore {
             self.preferences.confirm_restore = false;
@@ -526,6 +564,19 @@ impl Desktop {
             self.preferences.open = false;
         }
     }
+}
+
+/// A refused hardware number in words, without the preference's key: the page names the field already.
+fn hardware_refusal(key: &str, text: &str, why: &str) -> String {
+    if text.parse::<u64>().is_err() {
+        return "Type a whole number.".into();
+    }
+    let words = why.strip_prefix(key).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(why);
+    // The reader's own wording for a number wider than the field holds.
+    if words.starts_with("invalid value") {
+        return "That number is too large.".into();
+    }
+    words.to_owned()
 }
 
 #[cfg(test)]
@@ -632,19 +683,31 @@ mod tests {
             desktop.confirm_power = None;
         });
 
-        // A number out of range is named on the page and not saved. One in range is.
+        // A number out of range is refused under its own field, in words, and not saved. One in range is.
         click(&mut fixture, "New machines");
         with(&app, &|desktop| desktop.preferences.typed[0] = "0".into());
         fixture.settle();
         with(&app, &|desktop| {
-            assert!(desktop.preferences.problem.contains("new_machines.cpus"), "{}", desktop.preferences.problem);
+            let problem = &desktop.preferences.problem;
+            assert!(!problem.is_empty() && !problem.contains("new_machines"), "{problem}");
+            assert_eq!(desktop.preferences.field, Some(0));
             assert_eq!(desktop.preferences.get().new_machines, Preferences::default().new_machines);
         });
-        with(&app, &|desktop| desktop.preferences.typed[0] = "6".into());
+        // More CPUs than this computer has is refused the same way, with what this computer has.
+        if let Some(host) = boxcraft_engine::host_cpu_count() {
+            with(&app, &|desktop| desktop.preferences.typed[0] = (host + 1).to_string());
+            fixture.settle();
+            with(&app, &|desktop| {
+                assert!(desktop.preferences.problem.contains("This computer has"), "{}", desktop.preferences.problem);
+                assert_eq!(desktop.preferences.field, Some(0));
+            });
+        }
+        with(&app, &|desktop| desktop.preferences.typed[1] = "1024".into());
+        with(&app, &|desktop| desktop.preferences.typed[0] = "1".into());
         fixture.settle();
         with(&app, &|desktop| {
-            assert!(desktop.preferences.problem.is_empty());
-            assert_eq!(desktop.new_machine().cpus, 6);
+            assert!(desktop.preferences.problem.is_empty() && desktop.preferences.field.is_none());
+            assert_ne!(desktop.new_machine().memory_mib, Preferences::default().new_machines.memory_mib);
         });
 
         click(&mut fixture, "Restore defaults…");

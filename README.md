@@ -196,7 +196,7 @@ host; the [Status](#status) table says what Windows and macOS can do.
   available over read-only JSON-RPC, and a lab can be automated over [MCP](docs/MCP.md).
 - **Preferences of your own.** **BoxCraft → Settings…** on a Mac, or **File → Preferences…**
   elsewhere, holds what applies to every machine: the network and hardware a new machine starts
-  with, whether closing the window asks about a guest that could keep running, whether a click on
+  with (no more CPUs or memory than this computer has), whether closing the window asks about a guest that could keep running, whether a click on
   the guest display captures input, whether a reset or a power cut asks first, which library
   opens, and whether BoxCraft checks for updates when it starts. That check is off unless you turn
   it on. `boxcraft-cli preferences` prints and changes the same values.
