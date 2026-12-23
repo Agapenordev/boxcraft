@@ -138,13 +138,13 @@ enum Command {
         #[arg(long)]
         guest: Option<String>,
     },
-    /// Copy a trusted cold VirtualBox machine with one nearby disk into a new QEMU disk machine.
+    /// Copy a trusted cold VirtualBox machine with nearby disks into a new QEMU disk machine.
     ImportVirtualbox {
         path: PathBuf,
         /// Override the VM name stored in the source settings.
         #[arg(long)]
         name: Option<String>,
-        /// Guest bitness, since VirtualBox's x86 platform covers both: x86 or x86_64.
+        /// Guest architecture: use aarch64 for an Arm platform, or choose x86 or x86_64 for x86.
         #[arg(long)]
         architecture: Architecture,
         /// Confirm the source VM is shut down and its settings and disk are trusted.

@@ -44,6 +44,9 @@ pub struct Existing {
     pub name: String,
     /// The size of the disk as the guest sees it.
     pub disk_bytes: u64,
+    pub data_disk_bytes: Vec<u64>,
+    pub architecture: Option<Architecture>,
+    pub guest: Option<String>,
     pub firmware: Option<Firmware>,
     pub cpus: Option<u16>,
     pub memory_mib: Option<u32>,
@@ -54,23 +57,39 @@ const CHOOSE: &str = "Choose a .vbox or .vmx machine file, or a standalone .vdi,
 /// Validate the file as an import would and say what it holds. Nothing is copied, started or changed.
 pub fn inspect_existing(path: &Path) -> Result<Existing, String> {
     let kind = ExistingKind::of(path).ok_or(CHOOSE)?;
-    let (raw, settings) = match kind {
-        ExistingKind::VirtualBox => storage::open_virtualbox(path).map(|(raw, settings)| (raw, Some(settings))),
-        ExistingKind::Vmware => storage::open_vmware(path).map(|(raw, settings)| (raw, Some(settings))),
-        ExistingKind::Disk => storage::open_standalone_disk(path).map(|raw| (raw, None)),
+    let (disks, settings) = match kind {
+        ExistingKind::VirtualBox => storage::open_virtualbox(path).map(|(disks, settings)| (disks, Some(settings))),
+        ExistingKind::Vmware => storage::open_vmware(path).map(|(raw, settings)| (vec![raw], Some(settings))),
+        ExistingKind::Disk => storage::open_standalone_disk(path).map(|raw| (vec![raw], None)),
     }
     .map_err(|error| error.to_string())?;
+    let mut disks = disks.into_iter();
+    let raw = disks.next().ok_or("The source has no system disk")?;
     let disk_bytes = raw.bytes;
+    let data_disk_bytes = disks.map(|raw| raw.bytes).collect();
     Ok(match settings {
         Some(settings) => Existing {
             kind,
             name: settings.name,
             disk_bytes,
+            data_disk_bytes,
+            architecture: settings.architecture,
+            guest: settings.guest,
             firmware: Some(settings.firmware),
             cpus: Some(settings.cpus),
             memory_mib: Some(settings.memory_mib),
         },
-        None => Existing { kind, name: raw.name, disk_bytes, firmware: None, cpus: None, memory_mib: None },
+        None => Existing {
+            kind,
+            name: raw.name,
+            disk_bytes,
+            data_disk_bytes,
+            architecture: None,
+            guest: None,
+            firmware: None,
+            cpus: None,
+            memory_mib: None,
+        },
     })
 }
 

@@ -1,17 +1,17 @@
-//! Read the metadata for a single cold VirtualBox machine without opening media.
+//! Read metadata for one cold VirtualBox machine without opening media.
 use super::{Error, MAX_DESCRIPTOR, raw::basename};
 use crate::storage::VirtualBoxMetadata;
-use boxcraft_model::{Firmware, MachineId};
+use boxcraft_model::{Architecture, Firmware, MachineId};
 use craft_xml::{Canonical, Doctype, El, Limits, Options};
-use std::io::Read;
+use std::{collections::HashMap, io::Read};
 
 // VirtualBox 7 writes the virtualbox.org namespace. Older settings files used innotek.de.
 const NS: Canonical<'static> =
     Canonical::new(&[("vbox", "http://www.virtualbox.org/"), ("vbox", "http://www.innotek.de/VirtualBox-settings")]);
-const INVALID: Error = Error::Appliance("Expected one standalone VirtualBox machine and one locally registered disk");
+const INVALID: Error = Error::Appliance("Expected one standalone VirtualBox machine with locally registered disks");
 
 pub(crate) struct Machine {
-    pub file: String,
+    pub files: Vec<String>,
     pub settings: VirtualBoxMetadata,
 }
 
@@ -67,11 +67,18 @@ pub(crate) fn read(input: impl Read) -> Result<Machine, Error> {
     let name = machine.attr("name").filter(|v| !v.trim().is_empty()).ok_or(INVALID)?;
     let hardware = one(machine, "vbox:Hardware")?;
     let platform = optional(machine, "vbox:Platform")?;
-    if minor >= 20 && platform.is_none()
-        || platform.is_some_and(|p| !p.attr("architecture").is_some_and(|a| a.eq_ignore_ascii_case("x86")))
-    {
-        return Err(Error::Appliance("Only x86-family VirtualBox machines can be imported"));
-    }
+    let architecture = match platform.and_then(|p| p.attr("architecture")) {
+        Some(value) if value.eq_ignore_ascii_case("ARM") => Some(Architecture::Aarch64),
+        Some(value) if value.eq_ignore_ascii_case("x86") => None,
+        None if minor < 20 && platform.is_none() => None,
+        _ => return Err(Error::Appliance("Unsupported VirtualBox platform architecture")),
+    };
+    // OSType is a hint, not proof of the installed OS. Keep the source label so the
+    // Arm Windows profile can choose its NVMe devices instead of the Linux defaults.
+    let guest = machine
+        .attr("OSType")
+        .filter(|s| !s.is_empty() && s.trim() == *s && s.chars().count() <= 80 && !s.chars().any(char::is_control))
+        .map(str::to_owned);
     let cpus = optional(platform.unwrap_or(hardware), "vbox:CPU")?
         .and_then(|cpu| cpu.attr("count"))
         .unwrap_or("1")
@@ -89,46 +96,79 @@ pub(crate) fn read(input: impl Read) -> Result<Machine, Error> {
         Some("EFI" | "EFI64") => Firmware::Uefi,
         _ => return Err(Error::Appliance("Unsupported VirtualBox firmware type")),
     };
-    let registry = one(one(machine, "vbox:MediaRegistry")?, "vbox:HardDisks")?;
-    let disk = one(registry, "vbox:HardDisk")?;
-    if disk.children("vbox:HardDisk").next().is_some()
-        || disk.children("vbox:Property").next().is_some()
-        || disk.attr("type").is_some_and(|kind| kind != "Normal")
-        || disk.attr("autoReset").is_some_and(|value| value != "false")
-    {
-        return Err(Error::Appliance("Linked, encrypted or special VirtualBox media are not supported"));
+    if architecture == Some(Architecture::Aarch64) && firmware != Firmware::Uefi {
+        return Err(Error::Appliance("An Arm64 machine needs UEFI firmware"));
     }
-    let file = disk.attr("location").ok_or(INVALID)?;
-    basename(file)
-        .map_err(|_| Error::Appliance("VirtualBox disk location must be a nearby filename without paths or URLs"))?;
-    let ext = file.rsplit_once('.').map(|(_, ext)| ext).unwrap_or_default();
-    if !["VDI", "VHD", "VMDK"].iter().any(|kind| {
-        ext.eq_ignore_ascii_case(kind) && disk.attr("format").is_some_and(|fmt| fmt.eq_ignore_ascii_case(kind))
-    }) {
-        return Err(Error::Appliance("Choose a VirtualBox machine with a nearby supported VDI, VHD or sparse VMDK"));
+    let registry = one(one(machine, "vbox:MediaRegistry")?, "vbox:HardDisks")?;
+    let mut registered: HashMap<MachineId, &str> = HashMap::new();
+    for disk in registry.children("vbox:HardDisk") {
+        if disk.children("vbox:HardDisk").next().is_some()
+            || disk.children("vbox:Property").next().is_some()
+            || disk.attr("type").is_some_and(|kind| kind != "Normal")
+            || disk.attr("autoReset").is_some_and(|value| value != "false")
+        {
+            return Err(Error::Appliance("Linked, encrypted or special VirtualBox media are not supported"));
+        }
+        let file = disk.attr("location").ok_or(INVALID)?;
+        basename(file).map_err(|_| {
+            Error::Appliance("VirtualBox disk location must be a nearby filename without paths or URLs")
+        })?;
+        let ext = file.rsplit_once('.').map(|(_, ext)| ext).unwrap_or_default();
+        if !["VDI", "VHD", "VMDK"].iter().any(|kind| {
+            ext.eq_ignore_ascii_case(kind) && disk.attr("format").is_some_and(|fmt| fmt.eq_ignore_ascii_case(kind))
+        }) {
+            return Err(Error::Appliance(
+                "Choose a VirtualBox machine with nearby supported VDI, VHD or sparse VMDK disks",
+            ));
+        }
+        // Duplicate IDs and names must not allow two virtual disks to alias one source.
+        if registered.values().any(|name| name.eq_ignore_ascii_case(file))
+            || registered.insert(uuid(disk)?, file).is_some()
+        {
+            return Err(INVALID);
+        }
+        if registered.len() > 4 {
+            return Err(Error::Appliance("BoxCraft currently supports at most four disks per imported machine"));
+        }
     }
     let storage = match (optional(machine, "vbox:StorageControllers")?, optional(hardware, "vbox:StorageControllers")?)
     {
         (Some(storage), None) | (None, Some(storage)) => storage,
         _ => return Err(INVALID),
     };
-    let mut attached = None;
-    for device in storage.children("vbox:StorageController").flat_map(|sc| sc.children("vbox:AttachedDevice")) {
-        if device.children("vbox:HostDrive").next().is_some() {
-            return Err(INVALID);
-        }
-        match device.attr("type") {
-            Some("HardDisk") if attached.is_none() => attached = Some(uuid(one(device, "vbox:Image")?)?),
-            Some("DVD" | "Floppy") if device.children("vbox:Image").next().is_none() => {}
-            _ => return Err(INVALID),
+    let mut attached = Vec::new();
+    for (controller, sc) in storage.children("vbox:StorageController").enumerate() {
+        for device in sc.children("vbox:AttachedDevice") {
+            if device.children("vbox:HostDrive").next().is_some() {
+                return Err(INVALID);
+            }
+            match device.attr("type") {
+                Some("HardDisk") => {
+                    let id = uuid(one(device, "vbox:Image")?)?;
+                    let port = device.attr("port").unwrap_or("0").parse::<u16>().map_err(|_| INVALID)?;
+                    let unit = device.attr("device").unwrap_or("0").parse::<u16>().map_err(|_| INVALID)?;
+                    let file = registered.remove(&id).ok_or(INVALID)?;
+                    if attached.iter().any(|&(c, p, u, _)| (c, p, u) == (controller, port, unit)) {
+                        return Err(INVALID);
+                    }
+                    attached.push((controller, port, unit, file));
+                }
+                Some("DVD" | "Floppy") if device.children("vbox:Image").next().is_none() => {}
+                _ => return Err(INVALID),
+            }
         }
     }
-    if attached != Some(uuid(disk)?) {
+    if attached.is_empty() || !registered.is_empty() {
         return Err(INVALID);
     }
+    // There is no cross-controller boot-disk order in the target model yet.
+    if attached.iter().any(|(controller, _, _, _)| *controller != attached[0].0) {
+        return Err(Error::Appliance("Multiple disk controllers need an explicit boot-disk mapping before import"));
+    }
+    attached.sort_unstable_by_key(|&(controller, port, unit, _)| (controller, port, unit));
     Ok(Machine {
-        file: file.to_owned(),
-        settings: VirtualBoxMetadata { name: name.to_owned(), cpus, memory_mib, firmware },
+        files: attached.into_iter().map(|(_, _, _, file)| file.to_owned()).collect(),
+        settings: VirtualBoxMetadata { name: name.to_owned(), architecture, guest, cpus, memory_mib, firmware },
     })
 }
 
@@ -143,7 +183,7 @@ mod tests {
         let vm = read(SAMPLE.as_bytes()).unwrap();
         let m = vm.settings;
         assert_eq!(
-            (m.name.as_str(), vm.file.as_str(), m.cpus, m.memory_mib, m.firmware),
+            (m.name.as_str(), vm.files[0].as_str(), m.cpus, m.memory_mib, m.firmware),
             ("Legacy VM", "Old Disk.vdi", 3, 3072, Firmware::Uefi)
         );
         let legacy = SAMPLE
@@ -159,13 +199,46 @@ mod tests {
     }
 
     #[test]
+    fn reads_arm64_platform_and_guest_hint_without_guessing_x86_bitness() {
+        let arm = SAMPLE
+            .replace(r#"architecture="x86""#, r#"architecture="ARM""#)
+            .replace("<x86>", "<arm>")
+            .replace("</x86>", "</arm>")
+            .replace("<Machine name=", "<Machine OSType=\"Windows11_arm64\" name=");
+        let settings = read(arm.as_bytes()).unwrap().settings;
+        assert_eq!(settings.architecture, Some(Architecture::Aarch64));
+        assert_eq!(settings.guest.as_deref(), Some("Windows11_arm64"));
+        assert_eq!(settings.firmware, Firmware::Uefi);
+        assert!(read(arm.replace(r#"type="EFI""#, r#"type="BIOS""#).as_bytes()).is_err());
+        assert_eq!(read(SAMPLE.as_bytes()).unwrap().settings.architecture, None);
+    }
+
+    #[test]
+    fn follows_attached_disk_slots_not_media_registry_order() {
+        let second_uuid = "{64b16922-aa4a-4e9e-a659-0f9429511c1a}";
+        let xml = SAMPLE.replace(
+            "</HardDisks>",
+            &format!(r#"<HardDisk uuid="{second_uuid}" location="Data.vhd" format="VHD" type="Normal"/></HardDisks>"#),
+        ).replace(
+            r#"<AttachedDevice type="HardDisk">"#,
+            r#"<AttachedDevice type="HardDisk" port="2" device="0">"#,
+        ).replace(
+            "</StorageController>",
+            &format!(r#"<AttachedDevice type="HardDisk" port="0" device="0"><Image uuid="{second_uuid}"/></AttachedDevice></StorageController>"#),
+        );
+        let vm = read(xml.as_bytes()).unwrap();
+        assert_eq!(vm.files, ["Data.vhd", "Old Disk.vdi"]);
+        assert!(read(xml.replace("port=\"2\"", "port=\"0\"").as_bytes()).is_err());
+    }
+
+    #[test]
     fn rejects_nonlocal_unmatched_and_non_cold_inputs() {
         for (before, after) in [
             ("Old Disk.vdi", "../disk.vdi"),
             ("Old Disk.vdi", "/tmp/disk.vdi"),
             ("Old Disk.vdi", "https://example.invalid/disk.vdi"),
             ("Old Disk.vdi", "C:\\disk.vdi"),
-            ("architecture=\"x86\"", "architecture=\"ARM\""),
+            ("architecture=\"x86\"", "architecture=\"unknown\""),
             ("<Machine", "<Machine stateFile=\"saved.sav\""),
             ("</Hardware>", "<Snapshot/></Hardware>"),
             ("format=\"VDI\"", "format=\"RAW\""),
