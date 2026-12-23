@@ -80,8 +80,8 @@ lab between hosts.
   with Ctrl, or Command on a Mac: N new machine, S settings, I inspect an appliance to import,
   O clone, L troubleshooting log, R remove, B start in the background, and for a guest in the
   background P pause or resume and T reset. **File → Disks and media…** lists every disk and disc the library keeps or points
-  at, with its size, the machine that uses it and what can be deleted. It is where Trash is
-  emptied, and where a disk kept by a removal can become a machine again ([storage guide](docs/STORAGE.md#see-every-disk-and-disc)). A control that is off says
+  at, with its size, the machine that uses it and what can be deleted. **Remove…** keeps a machine's files or
+  deletes them for good and says how much it freed, and a disk kept by a removal can become a machine again or be deleted there ([storage guide](docs/STORAGE.md#see-every-disk-and-disc)). A control that is off says
   why when you point at it. BoxCraft is an independent
   clean-room project that works from public behavior and published formats; the rules are in
   [AGENTS.md](AGENTS.md).
@@ -109,7 +109,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
 
 - **From an ISO to a working machine.** Choose **Download ISO** to browse
   [verified installers and vendor links](docs/CATALOG.md), including the operating systems
-  recommended by GNOME Boxes. BoxCraft checks the download against a pinned SHA-256 digest. Already
+  recommended by GNOME Boxes. BoxCraft checks the download against a pinned SHA-256 digest. An
+  interrupted download leaves a visible `.boxcraft-partial` file that the next try replaces. Already
   have an installer? Choose **New → Choose ISO**. Review the suggested OS, architecture and
   resources, or open **Customize hardware**. Then choose how you want to start:
   - **Install OS → Guided setup** creates a new disk and installs the verified Ubuntu Server
@@ -123,7 +124,8 @@ host; the [Status](#status) table says what Windows and macOS can do.
     [Arm64 images](docs/GUIDED-SETUP.md#install-linux-on-an-apple-silicon-mac) of Debian 13.8,
     Ubuntu Server and Ubuntu Desktop 24.04.5 and 26.04.1 and Fedora Server 45; Ubuntu Desktop
     24.04.5 asks first and then downloads its kernel during setup. There `boxcraft-cli install`,
-    and Guided setup in the desktop, also installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM and with Setup's Secure Boot check skipped. Windows
+    and Guided setup in the desktop, also installs Windows 11 on Arm from Microsoft's Arm64 image, with a TPM. Setup runs its own Secure Boot check when an
+    [Arm Secure Boot build](docs/HOSTS.md#secure-boot-for-arm64-guests-on-a-mac) is installed, and skips it otherwise. Windows
     on Arm has no drivers for the machine's VirtIO devices, so that install adds the network,
     graphics and other VirtIO drivers and the QEMU guest agent during setup. A BoxCraft package
     carries the drivers; a build without them first tells you, then downloads the Fedora
@@ -341,15 +343,18 @@ BoxCraft is an experiment. Milestone M1, a first installed guest on Linux x86-64
 | Host | Provider and display | Works today | Not there |
 | --- | --- | --- | --- |
 | **Linux x86-64** | KVM through QEMU, drawn in BoxCraft's console | Everything under [What works today](#what-works-today). We installed Ubuntu Server unattended and 32-bit Alpine manually, then signed in again after a cold boot. We also booted Debian 13.8 with BIOS and UEFI and reached the FreeDOS 1.4 shell. | USB and spare VFIO GPU assignment and 3D displays need physical hardware tests. Secure Boot, suspend to disk and snapshots with memory of a running UEFI guest are pending. |
-| **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. | Guided setup, port forwarding, appliance and disk import and export, device passthrough and background running. The guest runs only while its console is open. No Secure Boot or TPM. |
+| **Windows x64** | QEMU with the Windows Hypervisor Platform for live ISOs when both are present, otherwise and for every disk Hyper-V. The desktop draws the guest in BoxCraft's own console. The CLI runs a QEMU guest with no window and shows a Hyper-V guest in VMConnect. | Experimental. Live ISO boot, managed VHDX disks with BIOS or UEFI, snapshots and clones of a powered-off disk, and NAT through the Default Switch. | Guided setup, port forwarding, appliance and disk import and export, and device passthrough. A Hyper-V disk guest can keep running in the background and be reconnected, which has not been run on hardware yet ([Hyper-V guests in the background](docs/HOSTS.md#hyper-v-guests-in-the-background)). A live ISO runs only while its console is open. A UEFI disk gets the saved TPM and Secure Boot through Hyper-V, not yet run on hardware, and its TPM is new at every start ([TPM and Secure Boot on Hyper-V](docs/HOSTS.md#tpm-and-secure-boot-on-hyper-v)). |
 | **macOS, Apple silicon** | Apple's Virtualization framework, drawn in BoxCraft's own console in the desktop. With QEMU installed, live ISOs of x86 machines run under software emulation and Arm64 live ISOs on Apple's hypervisor, in the same console. The CLI starts a disk guest in the background with no window. With QEMU installed a new disk belongs to QEMU, from the desktop and the CLI, and the desktop's review page or `disk --engine` picks Apple's engine instead. | Arm64 EFI guests from an ISO or a persistent disk, with optional NAT. x86 live ISOs and disks under slow software emulation. A QEMU disk has clone, resize, export, Trash, suspend, a serial port to a log or a socket, data disks, a kept disc, a floppy drive for x86 machines, automatic snapshots, a remote display, shared folders over 9p, clipboard text in the directions you allow, port forwarding, a guest that keeps running in the background, offline snapshots, and imports of other products' machines and disks. An Apple disk has shared folders and a shared clipboard. Windows 11 on Arm through guided setup on a QEMU disk. [macOS guests](docs/HOSTS.md#macos-guests-on-a-mac-with-apple-silicon) from Apple's restore image, with Apple's paravirtualized GPU and Metal, installed from the CLI or the desktop. | Other guided setup and snapshots with memory. Everything in the QEMU list for an Apple disk. A disk never changes its engine. |
 | **Linux Arm64** | KVM | Host probe only. | Booting a guest. |
 | **FreeBSD (x86-64, Arm64)** | None (`bhyve` planned); QEMU probed when installed | Library management, CLI, server and desktop compile and package (`.tar.gz` and `pkg(8)`); `host` reports `planned` and probes QEMU without inferring hypervisor support. | Booting a guest, managed disks and interactive desktop runtime verification (runtime unqualified). |
 
 **What's missing everywhere:**
 
-- a Windows 11 installation that passes Setup's own TPM and Secure Boot checks, on any host
-  (guided setup on Linux skips them, and on a Mac it skips the Secure Boot check);
+- Secure Boot firmware with Microsoft's keys that BoxCraft finds by itself on a Mac: Homebrew's QEMU has no Arm build
+  with Secure Boot, so Windows 11 on Arm passes Setup's own Secure Boot check only with
+  [one you install](docs/HOSTS.md#secure-boot-for-arm64-guests-on-a-mac), and guided setup skips that check otherwise.
+  On Linux a guided install on firmware with Microsoft's keys enrolled has not been run, and a
+  Hyper-V disk on Windows gets the TPM and Secure Boot but has not been run on hardware;
 - releases, installers, signed updates and guest tools of BoxCraft's own;
 - suspend to disk and linked clones;
 - bridged networking on a Mac and checked on Linux and Windows hardware, multiple network adapters

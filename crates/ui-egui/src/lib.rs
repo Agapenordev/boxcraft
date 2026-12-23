@@ -62,10 +62,10 @@ const PERSISTENT_HOST: bool = cfg!(all(target_os = "linux", target_arch = "x86_6
 // Read once: the kernel module parameter changes only when the module is reloaded.
 static NESTED: std::sync::LazyLock<Result<&'static str, String>> =
     std::sync::LazyLock::new(boxcraft_engine::nested_virtualization);
-// A guest can run without this window and be shown, controlled and, when QEMU runs it, opened from
-// here: QEMU disk guests on Linux and on Apple silicon, and detached Apple guests. The window also
-// holds several consoles at once on these hosts. A Hyper-V guest lives inside its one console.
-const BACKGROUND_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST;
+// A guest can run without this window and be shown, controlled and, when QEMU or Hyper-V runs it, opened
+// from here: QEMU disk guests on Linux and on Apple silicon, detached Apple guests, and Hyper-V disk guests,
+// whose VM runs on in the Hyper-V service. The window also holds several consoles at once on these hosts.
+const BACKGROUND_HOST: bool = PERSISTENT_HOST || APPLE_MANAGED_HOST || HYPERV_MANAGED_HOST;
 // Linux has the existing QEMU-only device, snapshot and forwarding features.
 // Apple silicon runs a managed disk in QEMU or in Apple's framework, whichever created that disk:
 // what a page offers there follows the machine's own engine (`Manager::disk_engine`), not the host.
@@ -164,9 +164,12 @@ pub struct Desktop {
     /// Last start per machine, read from beside the library. Refreshed on reload and after a start.
     starts: HashMap<MachineId, u64>,
     confirm_remove: bool,
-    confirm_disk_trash: Option<MachineId>,
+    /// The remove question has moved on to deleting this machine's files.
+    confirm_delete_files: Option<MachineId>,
+    /// A question just appeared: the keyboard goes to its button that changes nothing, once.
+    focus_question: bool,
     confirm_power: Option<Control>,
-    /// Remove this machine once its guest has stopped, and move its disk to Trash then if asked.
+    /// Remove this machine once its guest has stopped, and delete its files then if asked.
     remove_when_off: Option<RemoveWhenOff>,
     /// Samples the selected background guest. Reset it whenever the selection changes.
     meter: activity::Meter,
@@ -308,7 +311,8 @@ impl Desktop {
             sort: Sort::default(),
             closed_groups: Default::default(),
             confirm_remove: false,
-            confirm_disk_trash: None,
+            confirm_delete_files: None,
+            focus_question: false,
             confirm_power: None,
             remove_when_off: None,
             meter: Default::default(),
@@ -373,22 +377,22 @@ impl Desktop {
     fn remove_stopped(&mut self) {
         let Some(pending) = self.remove_when_off.take() else { return };
         let id = pending.id;
-        let message = if pending.trash {
-            match self.manager.remove_with_disk(id) {
-                Ok(outcome) => Ok(format!("Machine powered off and removed. {}", manager::trash_note(outcome))),
-                // QEMU can hold the disk for a moment after its guest has stopped. The engine refuses before it removes
-                // anything, so try again at the next probe, and give up with its reason once the wait is over.
+        let message = if pending.delete {
+            match self.manager.remove_deleting_files(id) {
+                Ok(outcome) => Ok(format!("Machine powered off. {}", manager::removed_note(outcome))),
+                // An engine can hold the disk for a moment after its guest has stopped. The engine refuses before it
+                // removes anything, so try again at the next probe, and give up with its reason once the wait is over.
                 Err(_) if pending.waited.is_none_or(|since| since.elapsed() < RELEASE_WAIT) => {
                     self.remove_when_off =
                         Some(RemoveWhenOff { waited: pending.waited.or(Some(Instant::now())), ..pending });
                     self.message =
-                        "Machine powered off. Waiting for QEMU to release the disk before moving it to BoxCraft Trash."
+                        "Machine powered off. Waiting for the guest to release its disk before deleting its files."
                             .into();
                     return;
                 }
-                Err(error) => Err(format!(
-                    "Machine powered off, but it was not removed and its disk was not moved to BoxCraft Trash. {error}"
-                )),
+                Err(error) => {
+                    Err(format!("Machine powered off, but it was not removed and its files were not deleted. {error}"))
+                }
             }
         } else {
             self.manager
@@ -429,7 +433,7 @@ impl Desktop {
         self.shortcuts = false;
         self.notices = None;
         self.confirm_remove = false;
-        self.confirm_disk_trash = None;
+        self.confirm_delete_files = None;
         self.confirm_power = None;
         self.meter = Default::default();
         self.message.clear();
@@ -1178,6 +1182,7 @@ impl ShellApp for Desktop {
         self.poll_native_menu(ctx);
         self.poll_storage(ctx);
         self.poll_appliance_import(ctx);
+        self.poll_download(ctx);
         self.poll_existing_import(ctx);
         self.apply_console_rules();
         self.poll_parked(ctx);
@@ -1473,7 +1478,8 @@ fn opened(ui: &Ui, id: egui::Id) -> bool {
 #[derive(Clone, Copy)]
 struct RemoveWhenOff {
     id: MachineId,
-    trash: bool,
+    /// Delete the machine's files too.
+    delete: bool,
     waited: Option<Instant>,
 }
 

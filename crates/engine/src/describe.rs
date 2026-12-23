@@ -429,7 +429,12 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
         row(
             "config.secure_boot",
             "Secure Boot",
-            c.secure_boot.label().into(),
+            // Whose keys are enrolled is read from the variables template the setting starts from.
+            match boxcraft_host::secure_boot_microsoft(c) {
+                Some(true) => format!("{}, with Microsoft's keys enrolled", c.secure_boot.label()),
+                Some(false) => format!("{}, with keys enrolled that are not Microsoft's", c.secure_boot.label()),
+                None => c.secure_boot.label().into(),
+            },
             "Whether the firmware refuses boot loaders that are not signed. It needs UEFI.",
             Security,
             true,

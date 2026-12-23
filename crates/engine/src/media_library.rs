@@ -1,5 +1,6 @@
-//! Every disk and disc this library keeps or points at, and the two places where one is deleted for
-//! good: an unused file in the library's Media folder and a folder in BoxCraft Trash.
+//! Every disk and disc this library keeps or points at, and what is deleted for good from here: an unused
+//! file in the library's Media folder, the folder of a disk a removed machine kept, and a folder that an
+//! earlier BoxCraft moved to its Trash.
 //!
 //! Listing reads names, sizes and the small identity files. It never opens a disk image or a disc,
 //! follows no link and stops at fixed limits. Deleting is refused for anything a machine uses, for a
@@ -31,7 +32,9 @@ pub enum MediaKind {
     DataDisk,
     /// A machine folder left by a definition that was removed without its disk.
     LeftoverDisk,
-    /// A machine folder in BoxCraft Trash.
+    /// A machine folder whose deletion began and stopped. Deleting it again finishes.
+    PartlyDeletedDisk,
+    /// A machine folder in BoxCraft Trash, where a removal before this version moved its disk.
     TrashedDisk,
     /// An optical disc image.
     Disc,
@@ -48,6 +51,7 @@ impl MediaKind {
             Self::SystemDisk => "System disk",
             Self::DataDisk => "Data disk",
             Self::LeftoverDisk => "Kept disk",
+            Self::PartlyDeletedDisk => "Partly deleted disk",
             Self::TrashedDisk => "Disk in Trash",
             Self::Disc => "Disc image",
             Self::DriverDisc => "Driver disc",
@@ -57,7 +61,7 @@ impl MediaKind {
     }
 
     pub fn is_disk(self) -> bool {
-        matches!(self, Self::SystemDisk | Self::DataDisk | Self::LeftoverDisk)
+        matches!(self, Self::SystemDisk | Self::DataDisk | Self::LeftoverDisk | Self::PartlyDeletedDisk)
     }
 }
 
@@ -355,8 +359,9 @@ fn deleted_last(path: &Path) -> bool {
     name.starts_with("disk.") || name.starts_with("data-") || name.starts_with("vars.fd") || name.ends_with(".json")
 }
 
-/// Record whose disk a folder holds, and when, as it reaches Trash. A disk whose definition was removed
-/// earlier has no name left to record. Best effort: Trash works without it.
+/// Record whose disk a folder holds, and when, as a removal before this version did when it moved the
+/// folder to Trash. Nothing moves to Trash now: the tests make such folders with it.
+#[cfg(test)]
 pub(crate) fn note_trashed(trash: &Path, owner: Option<(&str, &str)>) {
     let path = trash.join(TRASHED);
     // A folder that was in Trash before may carry an older record. Only a regular file is replaced.
@@ -485,7 +490,7 @@ impl Manager {
                 catalog: None,
                 trashed: None,
                 kept_because: Some(format!(
-                    "The system disk of {}. Remove the machine to move its disk to Trash.",
+                    "The system disk of {}. Remove the machine and delete its files to free it.",
                     machine.config.name
                 )),
             });
@@ -583,8 +588,9 @@ impl Manager {
         MediaInventory { media_folder, machines_folder, items, totals, notes }
     }
 
-    /// The machine folders no definition points at, as `kept_disks` finds them. They are not in Trash:
-    /// `trash_kept_disk` moves one there, and only Trash is emptied.
+    /// The machine folders no definition points at, as `kept_disks` finds them, and those whose deletion
+    /// stopped. Each can be deleted from here unless its check says why not: a disk in use, a file
+    /// BoxCraft did not put there or a link.
     fn kept_folders(&self, items: &mut Vec<MediaItem>, notes: &mut Vec<String>) {
         let kept = match self.kept_disks() {
             Ok(kept) => kept,
@@ -592,21 +598,10 @@ impl Manager {
         };
         for folder in kept.into_iter().take(FOLDER_LIMIT) {
             let (disk, logical) = disk_in(&folder.path);
-            let movable = disk.is_none_or(|(_, engine)| engine == storage::Engine::Qemu);
-            let kept_because = if movable {
-                "Its definition was removed and its disk kept. It is not in Trash yet: restore it as a machine, \
-                 or move it to Trash, and emptying Trash then deletes it."
-                    .to_owned()
-            } else {
-                format!(
-                    "Its definition was removed and its disk kept. A disk of {} does not move to BoxCraft Trash, \
-                     so BoxCraft does not delete it. Restore it as a machine, or show it in the file manager to deal \
-                     with it yourself.",
-                    disk.map_or("this engine", |(_, engine)| engine.label())
-                )
-            };
+            // A folder whose deletion stopped was checked before it began, and is finished as it is.
+            let kept_because = if folder.partly_deleted { None } else { self.kept_disk_refusal(folder.id) };
             items.push(MediaItem {
-                kind: MediaKind::LeftoverDisk,
+                kind: if folder.partly_deleted { MediaKind::PartlyDeletedDisk } else { MediaKind::LeftoverDisk },
                 place: MediaPlace::Library,
                 // The name `remove` saved with the folder, or its ID for a folder kept before that.
                 name: folder.name.clone().unwrap_or_else(|| folder.id.to_string()),
@@ -620,7 +615,7 @@ impl Manager {
                 used_by: Vec::new(),
                 catalog: None,
                 trashed: None,
-                kept_because: Some(kept_because),
+                kept_because,
             });
         }
     }
@@ -793,7 +788,7 @@ impl Manager {
     }
 
     /// Delete folders from BoxCraft Trash for good: the one that held `only`'s disk, or all of them.
-    /// This is the one place a machine's disk is deleted.
+    /// Nothing moves to Trash any more. This empties what a removal before this version moved there.
     ///
     /// A folder is checked completely before its first file goes: it must be a real folder directly
     /// inside the library's machine folder, hold no link and nothing of another account or filesystem,
@@ -1060,11 +1055,11 @@ mod tests {
         assert_eq!(item(&inventory, &other).catalog, None);
     }
 
-    /// A disk that was started once keeps `launch.json`, and one that was in Trash before keeps its
-    /// record. Neither may stop the move to Trash, which is the only way such a disk is ever deleted.
+    /// A disk that was started once keeps `launch.json`, and one that was in Trash before keeps its record.
+    /// Neither stops its deletion, and emptying Trash leaves a kept disk alone.
     #[cfg(qemu_host)]
     #[test]
-    fn a_disk_without_a_machine_moves_to_trash_with_its_launch_record_and_is_then_emptied() {
+    fn a_disk_without_a_machine_is_deleted_with_its_launch_record_and_frees_its_space() {
         let (_tmp, manager) = library();
         let (id, disk) = (MachineId::new_v4(), MachineId::new_v4());
         let folder = manager.machines_folder().join(id.to_string());
@@ -1079,18 +1074,86 @@ mod tests {
         let listed = manager.media_inventory(&[]);
         let kept = item(&listed, &folder);
         assert_eq!((kept.kind, kept.machine, kept.logical_bytes), (MediaKind::LeftoverDisk, Some(id), Some(2 << 30)));
-        assert!(!kept.deletable() && kept.kept_because.as_ref().unwrap().contains("move it to Trash"));
+        assert!(kept.deletable(), "{:?}", kept.kept_because);
+        assert!(listed.totals.reclaimable_bytes >= kept.disk_bytes.unwrap(), "its space counts as freeable");
         // Not in Trash, so emptying Trash leaves it alone.
         assert!(manager.empty_trash(None).unwrap().is_empty() && folder.join("disk.qcow2").is_file());
 
-        let trash = manager.trash_kept_disk(id).unwrap();
-        let moved = manager.media_inventory(&[]);
-        let now = item(&moved, &trash);
-        assert_eq!((now.kind, now.deletable()), (MediaKind::TrashedDisk, true));
-        // The definition was gone before the move, so no name is recorded, only the time.
-        let from = now.trashed.clone().unwrap();
-        assert!(from.name.is_none() && from.removed.is_some());
-        assert!(manager.empty_trash(Some(id)).unwrap()[0].deleted && !trash.exists());
+        // A file BoxCraft did not put there is named, beside the row and in the refusal, and nothing goes.
+        fs::write(folder.join("notes.txt"), b"mine").unwrap();
+        let refused = item(&manager.media_inventory(&[]), &folder).kept_because.clone().unwrap();
+        assert!(refused.contains("notes.txt"), "{refused}");
+        assert!(manager.delete_kept_disk(id).unwrap_err().contains("notes.txt") && folder.join("disk.qcow2").is_file());
+        fs::remove_file(folder.join("notes.txt")).unwrap();
+
+        let deleted = manager.delete_kept_disk(id).unwrap();
+        assert!(deleted.bytes_freed >= 8192 && !folder.exists(), "{deleted:?}");
+        let after = manager.media_inventory(&[]);
+        assert!(after.items.iter().all(|item| item.machine != Some(id)));
+        assert!(after.totals.disks_bytes < listed.totals.disks_bytes);
+    }
+
+    /// An Apple Virtualization disk a removal kept, with the definition it saved and from before definitions
+    /// were saved, is deleted like a QEMU disk, and not while its guest holds the disk.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn a_kept_apple_disk_is_deleted_with_or_without_its_saved_definition_and_not_while_in_use() {
+        let (_tmp, manager) = library();
+        let apple = |definition: bool| {
+            let (id, disk) = (MachineId::new_v4(), MachineId::new_v4());
+            let folder = manager.machines_folder().join(id.to_string());
+            private_dir(&folder);
+            let spec = serde_json::json!({"version": 1, "machine": id,
+                "disk": {"id": disk, "gib": 1, "architecture": "aarch64", "firmware": "uefi"}});
+            for (name, bytes) in [
+                ("apple-disk.json", spec.to_string().into_bytes()),
+                ("disk.raw", vec![3; 1 << 16]),
+                ("apple-efi", vec![4; 4096]),
+                ("mac-hardware-model", vec![5; 64]),
+            ] {
+                fs::write(folder.join(name), bytes).unwrap();
+                fs::set_permissions(folder.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+            }
+            if definition {
+                let machine = crate::Machine {
+                    id,
+                    config: Definition { name: "macOS 27".into(), ..Default::default() },
+                    disk: None,
+                    forwards: Vec::new(),
+                    shares: Vec::new(),
+                    data_disks: Vec::new(),
+                    created: None,
+                };
+                crate::storage::keep_definition(&folder, &machine).unwrap();
+            }
+            (id, folder)
+        };
+        let (named, named_folder) = apple(true);
+        let (bare, bare_folder) = apple(false);
+        let listed = manager.media_inventory(&[]);
+        assert_eq!(item(&listed, &named_folder).name, "macOS 27");
+        assert_eq!(item(&listed, &bare_folder).name, bare.to_string(), "listed by its folder ID");
+        for folder in [&named_folder, &bare_folder] {
+            let row = item(&listed, folder);
+            assert_eq!(
+                (row.kind, row.engine, row.deletable()),
+                (MediaKind::LeftoverDisk, Some("Apple Virtualization"), true)
+            );
+        }
+
+        // A running guest holds the lock on the identity file.
+        let held = fs::File::open(named_folder.join("apple-disk.json")).unwrap();
+        held.lock().unwrap();
+        let refused = item(&manager.media_inventory(&[]), &named_folder).kept_because.clone().unwrap();
+        assert!(refused.contains("in use"), "{refused}");
+        assert!(manager.delete_kept_disk(named).is_err() && named_folder.join("disk.raw").is_file());
+        drop(held);
+
+        for (id, folder) in [(named, &named_folder), (bare, &bare_folder)] {
+            let deleted = manager.delete_kept_disk(id).unwrap();
+            assert!(deleted.bytes_freed >= 1 << 16 && !folder.exists(), "{deleted:?}");
+        }
+        assert!(manager.media_inventory(&[]).items.is_empty());
     }
 
     #[test]

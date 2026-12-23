@@ -191,13 +191,25 @@ pub(super) fn import_profile(architecture: super::Architecture, firmware: super:
     }
 }
 
-/// The definition was removed. Disk bytes are either in the library's Trash
-/// or still at their original path if the final filesystem move failed.
+/// What removing a machine with its files did with its folder. The definition is gone in each case.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DiskRemoval {
-    MovedToTrash { path: PathBuf },
+    /// The folder and every file in it are deleted, and their space is free.
+    Deleted { path: PathBuf, bytes_freed: u64 },
+    /// Deleting stopped. What is left is listed as a kept disk, and deleting it from there finishes.
     Kept { path: PathBuf, reason: String },
+    /// The machine had no folder, so nothing was deleted.
+    NoFolder,
+}
+
+impl DiskRemoval {
+    pub fn bytes_freed(&self) -> u64 {
+        match self {
+            Self::Deleted { bytes_freed, .. } => *bytes_freed,
+            _ => 0,
+        }
+    }
 }
 
 /// A machine folder beside the library that no definition points to, with everything in it:
@@ -216,14 +228,18 @@ pub struct KeptDisk {
     pub guest: Option<String>,
     pub cpus: Option<u16>,
     pub memory_mib: Option<u32>,
+    /// A deletion of this folder began and stopped. `path` is then its `.deleting` folder, and deleting it
+    /// again finishes. Such a folder cannot be restored.
+    pub partly_deleted: bool,
 }
 
 impl KeptDisk {
-    fn new(id: MachineId, path: PathBuf, engine: Option<storage::Engine>) -> Self {
+    fn new(id: MachineId, path: PathBuf, engine: Option<storage::Engine>, partly_deleted: bool) -> Self {
         let saved = kept_definition(&path, id);
         let config = saved.as_ref().map(|machine| &machine.config);
         Self {
             id,
+            partly_deleted,
             bytes_on_host: folder_bytes(&path, 4),
             engine: engine.map(storage::Engine::label),
             name: config.map(|config| config.name.clone()),
@@ -270,7 +286,7 @@ fn portable(mut machine: super::Machine) -> super::Machine {
 }
 
 /// Write the definition beside the disk, staged and renamed so a reader never sees half of it.
-fn keep_definition(dir: &Path, machine: &super::Machine) -> std::io::Result<()> {
+pub(crate) fn keep_definition(dir: &Path, machine: &super::Machine) -> std::io::Result<()> {
     use std::io::Write as _;
     let saved = SavedDefinition { version: 1, removed: super::now(), machine: portable(machine.clone()) };
     let stage = dir.join(KEPT_STAGE);
@@ -294,7 +310,7 @@ fn keep_definition(dir: &Path, machine: &super::Machine) -> std::io::Result<()> 
 const KEPT_STAGE: &str = "definition.json.partial";
 
 /// Delete a half-written definition left in a machine folder. Only a regular file is removed: a
-/// link or a folder of that name stays, and moving the folder to Trash then names it.
+/// link or a folder of that name stays, and deleting the folder then names it.
 fn drop_partial(dir: &Path) {
     let stage = dir.join(KEPT_STAGE);
     if std::fs::symlink_metadata(&stage).is_ok_and(|meta| meta.is_file()) {
@@ -340,7 +356,7 @@ impl Manager {
     pub(super) fn kept(&self, id: MachineId) -> Option<KeptDisk> {
         let path = storage::directory(&self.path, id).ok()?;
         std::fs::symlink_metadata(&path).ok().filter(std::fs::Metadata::is_dir)?;
-        Some(KeptDisk::new(id, path, storage::engine(&self.path, id).ok().flatten()))
+        Some(KeptDisk::new(id, path, storage::engine(&self.path, id).ok().flatten(), false))
     }
 
     /// Save this machine's definition in its folder before `remove` forgets it. Best effort: a folder
@@ -359,7 +375,7 @@ impl Manager {
         Ok(storage::unlisted(&self.path, &library)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .map(|folder| KeptDisk::new(folder.id, folder.path, folder.engine))
+            .map(|folder| KeptDisk::new(folder.id, folder.path, folder.engine, folder.deleting))
             .collect())
     }
 
@@ -376,7 +392,7 @@ impl Manager {
         let folder = storage::unlisted(&self.path, &self.library)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .find(|folder| folder.id == id)
+            .find(|folder| folder.id == id && !folder.deleting)
             .ok_or_else(|| format!("No kept machine folder with ID {id} is beside this library."))?;
         let (disk, secure_boot) = storage::folder_disk(&self.path, id).map_err(|e| e.to_string())?;
         let saved = kept_definition(&folder.path, id);
@@ -449,19 +465,20 @@ impl Manager {
         Ok(restored)
     }
 
-    /// Move one such folder to the library's Trash, whole, and return where it is now. Nothing is
-    /// deleted and no space is freed. A folder a definition points to is refused.
-    pub fn trash_kept_disk(&self, id: MachineId) -> Result<PathBuf, String> {
+    /// Delete one such folder for good, whole, with the disk of any engine in it, and say how much space that
+    /// freed. A folder a definition points to, whose disk is in use, or that holds a file BoxCraft did not put
+    /// there is refused with nothing deleted. A deletion that stopped partway is finished.
+    pub fn delete_kept_disk(&self, id: MachineId) -> Result<storage::DeletedFolder, String> {
         let library = boxcraft_io::load(&self.path).map_err(|e| e.to_string())?;
         let dir = storage::directory(&self.path, id).map_err(|e| e.to_string())?;
-        let saved = kept_definition(&dir, id);
-        // Not one of the files a folder moves with: a removal that stopped while saving left it.
+        // Not one of the files a folder keeps: a removal that stopped while saving left it.
         drop_partial(&dir);
-        let trash = storage::trash_unlisted(&self.path, &library, id).map_err(|e| e.to_string())?;
-        // When it went, for the list of Trash, and whose it was if `remove` saved the definition.
-        let owner = saved.as_ref().map(|machine| (machine.config.name.as_str(), machine.config.guest.as_str()));
-        crate::media_library::note_trashed(&trash, owner);
-        Ok(trash)
+        storage::delete_unlisted(&self.path, &library, id).map_err(|e| e.to_string())
+    }
+
+    /// Why `delete_kept_disk` would refuse this folder now, or None when it would delete it. Changes nothing.
+    pub fn kept_disk_refusal(&self, id: MachineId) -> Option<String> {
+        storage::deletable_unlisted(&self.path, id).err().map(|e| e.to_string())
     }
 
     /// Which engine this machine's disk belongs to: QEMU for a QCOW2 disk, or the host's own for an Apple
@@ -806,37 +823,33 @@ impl Manager {
         Ok(id)
     }
 
-    /// Remove a stopped definition and move its own managed disk directory to
-    /// the library's Trash. External media are not part of that directory.
-    #[cfg(qemu_host)]
-    pub fn remove_with_disk(&mut self, id: MachineId) -> Result<DiskRemoval, String> {
-        self.stopped(id, "Shut down the machine before moving its disk to Trash")?;
-        let lease = self.lease(id)?;
-        drop_partial(&lease.dir);
-        lease.trash_destination().map_err(|e| e.to_string())?;
+    /// Remove a powered-off machine and delete its folder for good, so its space is free at once: the disk of
+    /// any engine, data disks, snapshots, firmware variables, TPM state, saved state, logs and session files.
+    /// External media are not in that folder and stay. Refused, with nothing changed, while the machine or a
+    /// live session of it runs, while its disk is in use, and while its folder holds anything BoxCraft did
+    /// not put there, which the reason names.
+    pub fn remove_deleting_files(&mut self, id: MachineId) -> Result<DiskRemoval, String> {
+        let held = self.removal_guard(id).map_err(|e| e.to_string())?;
+        let dir = storage::directory(&self.path, id).map_err(|e| e.to_string())?;
+        if let Some(held) = &held {
+            drop_partial(&held.dir);
+            held.deletable().map_err(|e| e.to_string())?;
+        }
         self.end_live(id);
-        let owner = self.get(id).map(|machine| (machine.config.name.clone(), machine.config.guest.clone()));
+        // Saved first: a deletion that stops after the definition is gone leaves a kept disk with its name.
+        self.keep_definition(id);
         let mut next = self.library.clone();
         next.machines.retain(|m| m.id != id);
-        // Publish the removal first. A stale library or failed save cannot
-        // move a disk out from under a still-registered VM.
         self.commit(next).map_err(|e| e.to_string())?;
-        let path = lease.dir.clone();
-        match lease.move_to_trash() {
-            Ok(path) => {
-                // So the list of Trash can say whose disk this was.
-                if let Ok((name, guest)) = &owner {
-                    crate::media_library::note_trashed(&path, Some((name, guest)));
-                }
-                Ok(DiskRemoval::MovedToTrash { path })
-            }
-            Err(err) => Ok(DiskRemoval::Kept { path, reason: err.to_string() }),
+        // The library no longer names the folder. Its hold ends so the deletion can take the lock itself.
+        drop(held);
+        if std::fs::symlink_metadata(&dir).is_err() {
+            return Ok(DiskRemoval::NoFolder);
         }
-    }
-
-    #[cfg(not(qemu_host))]
-    pub fn remove_with_disk(&mut self, _: MachineId) -> Result<DiskRemoval, String> {
-        Err("Moving managed disks to BoxCraft Trash requires a QEMU disk".into())
+        Ok(match self.delete_kept_disk(id) {
+            Ok(deleted) => DiskRemoval::Deleted { path: deleted.path, bytes_freed: deleted.bytes_freed },
+            Err(reason) => DiskRemoval::Kept { path: dir, reason },
+        })
     }
 
     /// Grow a powered-off managed disk; it never shrinks. Snapshots must be
@@ -1041,11 +1054,31 @@ impl Manager {
         }
         #[cfg(all(windows, qemu_host))]
         self.release_stopped();
+        // A Hyper-V guest left running holds its disk without holding the lock.
+        #[cfg(all(windows, qemu_host))]
+        if self.hyperv_background(id).is_some() {
+            return Err(boxcraft_host::hyperv_vm::RUNNING.into());
+        }
         let lease = storage::lease(&self.path, machine).map_err(|e| e.to_string())?;
         if boxcraft_io::load(&self.path).map_err(|e| e.to_string())? != self.library {
             return Err(boxcraft_io::Error::Conflict.to_string());
         }
         Ok(lease)
+    }
+
+    /// What removing a machine needs: the machine and any live session of it powered off and not suspended,
+    /// and the lock on its disk's identity file. Unlike `edit_guard` it reads neither the firmware nor the image,
+    /// which only starting a machine uses, so a machine whose firmware is gone can still be removed.
+    pub(super) fn removal_guard(&self, id: MachineId) -> Result<Option<storage::RemovalHold>, Error> {
+        let running = self.is_running(id);
+        self.not_suspended(id).map_err(Error::ManagedDisk)?;
+        if running {
+            return Err(Error::ManagedDisk("This machine is running. Power it off first.".into()));
+        }
+        if self.get(id)?.disk.is_none() {
+            return Ok(None);
+        }
+        storage::hold_for_removal(&self.path, id).map(Some).map_err(|e| Error::ManagedDisk(e.to_string()))
     }
 
     pub(super) fn edit_guard(&self, id: MachineId) -> Result<Option<DiskLease>, Error> {
@@ -1236,7 +1269,7 @@ mod tests {
     /// The folder stands in for a QEMU disk: its identity file and some image bytes. Nothing opens the image.
     #[cfg(qemu_host)]
     #[test]
-    fn a_removed_definition_reports_the_folder_it_keeps_which_is_then_listed_and_can_go_to_trash() {
+    fn a_removed_definition_reports_the_folder_it_keeps_which_is_then_listed_and_can_be_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let mut manager = Manager::open(Some(dir.path().join("lab.json"))).unwrap();
         let named = |name: &str| Definition { name: name.into(), ..Default::default() };
@@ -1253,7 +1286,7 @@ mod tests {
         std::fs::write(folder.join("disk.qcow2"), vec![7; 1 << 16]).unwrap();
 
         assert!(manager.kept_disks().unwrap().is_empty(), "a definition points to the only folder");
-        assert!(manager.trash_kept_disk(id).is_err(), "and that folder is not moved");
+        assert!(manager.delete_kept_disk(id).is_err(), "and that folder is not deleted");
         assert_eq!(manager.remove(plain).unwrap(), None, "no folder, nothing kept");
         let kept = manager.remove(id).unwrap().expect("the kept folder is reported");
         assert_eq!((kept.id, &kept.path, kept.engine), (id, &folder, Some("QEMU")));
@@ -1262,7 +1295,7 @@ mod tests {
         assert_eq!(manager.kept_disks().unwrap(), std::slice::from_ref(&kept));
         assert_eq!(kept.name.as_deref(), Some("Lab"), "the saved definition names the folder");
 
-        // A removal that stopped while saving leaves a half-written definition. The folder still moves.
+        // A removal that stopped while saving leaves a half-written definition. The folder is still deleted.
         std::fs::write(folder.join(super::KEPT_STAGE), b"{\"vers").unwrap();
 
         // A name in use is refused before the disk is touched, and the folder stays kept.
@@ -1271,11 +1304,101 @@ mod tests {
         manager.remove(other).unwrap();
         assert!(manager.get(id).is_err() && manager.kept_disks().unwrap().len() == 1);
 
-        let trash = manager.trash_kept_disk(id).unwrap();
-        assert_eq!(std::fs::read(trash.join("disk.qcow2")).unwrap(), vec![7; 1 << 16]);
+        let deleted = manager.delete_kept_disk(id).unwrap();
+        assert!(deleted.bytes_freed >= 1 << 16, "{deleted:?}");
         assert!(!folder.exists() && manager.kept_disks().unwrap().is_empty());
-        let record = std::fs::read_to_string(trash.join("trashed.json")).unwrap();
-        assert!(record.contains("Lab"), "Trash says whose disk it was: {record}");
+    }
+
+    /// Removing an Apple Virtualization disk machine with its files deletes the whole folder, as for QEMU: refused
+    /// with nothing changed while the disk is in use or the folder holds a file BoxCraft did not put there.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn an_apple_disk_machine_is_removed_with_its_files_and_not_while_its_disk_is_in_use() {
+        use crate::{Architecture, DiskRemoval, EngineChoice};
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = Manager::open(Some(dir.path().join("lab.json"))).unwrap();
+        let config = Definition {
+            name: "Mac".into(),
+            disk_gib: 1,
+            architecture: Architecture::Aarch64,
+            firmware: Firmware::Uefi,
+            ..Default::default()
+        };
+        let id = manager.create(config).unwrap();
+        manager.allocate_disk_on(id, EngineChoice::Native).unwrap();
+        let folder = manager.disk_dir(id).unwrap();
+        for (name, bytes) in [("apple-efi", &[1; 4096][..]), ("boxcraft.log", b"started")] {
+            std::fs::write(folder.join(name), bytes).unwrap();
+            std::fs::set_permissions(folder.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
+
+        std::fs::write(folder.join("notes.txt"), b"mine").unwrap();
+        let refused = manager.remove_deleting_files(id).unwrap_err();
+        assert!(refused.contains("notes.txt"), "{refused}");
+        assert!(manager.get(id).is_ok() && folder.join("disk.raw").is_file(), "nothing changed");
+        std::fs::remove_file(folder.join("notes.txt")).unwrap();
+
+        let guest = Manager::open(Some(dir.path().join("lab.json"))).unwrap().lease(id).unwrap();
+        assert!(manager.remove_deleting_files(id).is_err());
+        assert!(manager.get(id).is_ok() && folder.join("disk.raw").is_file(), "nothing changed");
+        drop(guest);
+
+        let removed = manager.remove_deleting_files(id).unwrap();
+        assert!(matches!(&removed, DiskRemoval::Deleted { path, .. } if *path == folder), "{removed:?}");
+        assert!(removed.bytes_freed() > 0 && !folder.exists() && manager.get(id).is_err());
+        assert!(manager.kept_disks().unwrap().is_empty());
+    }
+
+    /// Removing a machine, keeping or deleting its files, needs neither its UEFI firmware nor its image: only
+    /// starting it does. The firmware here is a path that no longer exists, so a lease is refused.
+    #[cfg(qemu_host)]
+    #[test]
+    fn a_machine_whose_firmware_is_gone_is_still_removed_keeping_or_deleting_its_files() {
+        use crate::{DiskRemoval, MachineId};
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("lab.json");
+        let machine = |name: &str| {
+            let (id, disk) = (MachineId::new_v4(), MachineId::new_v4());
+            let entry = format!(
+                r#"{{"id": "{id}", "config": {{"name": "{name}", "guest": "Other", "cpus": 1, "memory_mib": 512, "disk_gib": 1, "network": "disconnected", "architecture": "x86_64", "firmware": "uefi"}}, "disk": {{"id": "{disk}", "gib": 1, "architecture": "x86_64", "firmware": "uefi"}}}}"#
+            );
+            (id, disk, entry)
+        };
+        let (kept, kept_disk, one) = machine("Kept");
+        let (gone, gone_disk, two) = machine("Gone");
+        std::fs::write(&library, format!(r#"{{"version": 2, "library": {{"machines": [{one}, {two}]}}}}"#)).unwrap();
+        let mut manager = Manager::open(Some(library)).unwrap();
+        for (id, disk) in [(kept, kept_disk), (gone, gone_disk)] {
+            let folder = manager.disk_dir(id).unwrap();
+            let mut private = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private.recursive(true).create(&folder).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(folder.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            let spec = format!(
+                r#"{{"version":1,"machine":"{id}","disk":{{"id":"{disk}","gib":1,"architecture":"x86_64","firmware":"uefi"}},"code":"/nonexistent/boxcraft-test/OVMF_CODE.fd"}}"#
+            );
+            for (name, bytes) in
+                [("spec.json", spec.as_bytes()), ("disk.qcow2", &[7; 1 << 16][..]), ("vars.fd", &[0; 4096][..])]
+            {
+                std::fs::write(folder.join(name), bytes).unwrap();
+                #[cfg(unix)]
+                std::fs::set_permissions(folder.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                    .unwrap();
+            }
+        }
+        assert!(manager.lease(kept).is_err(), "starting would need the firmware");
+
+        let folder = manager.remove(kept).unwrap().expect("the folder is kept").path;
+        assert!(folder.join("disk.qcow2").is_file() && manager.get(kept).is_err());
+        let folder = manager.disk_dir(gone).unwrap();
+        let removed = manager.remove_deleting_files(gone).unwrap();
+        assert!(matches!(removed, DiskRemoval::Deleted { .. }), "{removed:?}");
+        assert!(!folder.exists() && manager.get(gone).is_err());
+        // The kept one is deleted later the same way.
+        assert!(manager.delete_kept_disk(kept).unwrap().bytes_freed > 0);
     }
 
     /// A kept folder becomes its machine again in place, its disk untouched, and a folder kept before
@@ -1366,10 +1489,10 @@ mod tests {
         manager.remove_data_disk(id, first.id).unwrap();
         assert_eq!(manager.get(id).unwrap().data_disks, [second, third.clone()]);
         assert!(!boxcraft_io::storage::data_image(&folder, first.id).exists());
-        // The system disk still grows, and Trash takes the remaining data disks with it.
+        // The system disk still grows, and removing the machine with its files deletes the data disks too.
         manager.resize_disk(id, 2).unwrap();
-        let DiskRemoval::MovedToTrash { path } = manager.remove_with_disk(id).unwrap() else { panic!("kept") };
-        assert!(boxcraft_io::storage::data_image(&path, third.id).is_file());
+        let DiskRemoval::Deleted { path, .. } = manager.remove_deleting_files(id).unwrap() else { panic!("kept") };
+        assert!(!boxcraft_io::storage::data_image(&path, third.id).exists() && !path.exists());
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

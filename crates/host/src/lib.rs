@@ -6,8 +6,12 @@ mod devices;
 mod emulation;
 mod gl;
 pub mod gpu_partition;
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 mod hyperv;
+#[cfg(any(test, target_os = "windows"))]
+pub mod hyperv_security;
+#[cfg(any(test, target_os = "windows"))]
+pub mod hyperv_vm;
 mod keys;
 mod live;
 mod macos;
@@ -26,7 +30,7 @@ pub use live::boot_desktop;
 #[cfg(qemu_host)]
 pub use live::boot_headless;
 #[cfg(target_os = "windows")]
-pub use live::boot_hyperv_disk;
+pub use live::{boot_hyperv_disk, reconnect_hyperv};
 pub use live::{boot_with_devices, compatibility};
 pub use macos::{AppleGuest, MacAccount, RestoreImage};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -559,18 +563,36 @@ pub fn tpm_for(config: &boxcraft_model::Definition) -> Result<(), String> {
     swtpm()
 }
 
-/// Whether this host can start a disk guest with this Secure Boot setting, with the reason when it cannot.
-pub fn secure_boot_available(mode: boxcraft_model::SecureBoot) -> Result<(), String> {
+/// Whether this host can start a disk guest of this architecture with this Secure Boot setting, with the
+/// reason when it cannot. Linux x86-64 does it for x86-64 guests, an Apple silicon Mac for Arm64 guests.
+pub fn secure_boot_available(
+    mode: boxcraft_model::SecureBoot,
+    architecture: boxcraft_model::Architecture,
+) -> Result<(), String> {
     if mode.is_off() {
         return Ok(());
     }
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    let arm = architecture.resolved() == boxcraft_model::Architecture::Aarch64;
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let here = (arm && mac) || (!arm && linux);
+    if !here {
         return Err(NO_SECURE_BOOT.into());
     }
-    boxcraft_model::firmware::pick(mode).map(drop)
+    boxcraft_model::firmware::pick_for(architecture, mode).map(drop)
 }
 
-const NO_SECURE_BOOT: &str = "BoxCraft provides Secure Boot for a start from disk on a Linux x86-64 host only. Turn Secure Boot off in Settings to start this machine this way.";
+/// Whether the variables template this machine's Secure Boot setting starts from holds Microsoft's keys:
+/// `None` when Secure Boot is not enforcing or no such template is found here.
+pub fn secure_boot_microsoft(config: &boxcraft_model::Definition) -> Option<bool> {
+    if config.secure_boot != boxcraft_model::SecureBoot::Enforcing {
+        return None;
+    }
+    let pair = boxcraft_model::firmware::pick_for(config.architecture, config.secure_boot).ok()?;
+    Some(boxcraft_model::firmware::microsoft_keys(&pair.vars))
+}
+
+const NO_SECURE_BOOT: &str = "BoxCraft provides Secure Boot for a start from disk of an x86-64 guest on a Linux x86-64 host, and of an Arm64 guest on an Apple silicon Mac, only. Turn Secure Boot off in Settings to start this machine this way.";
 
 /// Only a QEMU disk boot on Linux configures Secure Boot. Every other start refuses a machine that asks for it.
 fn no_secure_boot(config: &boxcraft_model::Definition) -> Result<(), String> {

@@ -160,7 +160,7 @@ fn other_guests_block_a_start_only_where_the_window_holds_one() {
     let unseen = Reach { openable: true, ..busy };
     assert!(!unseen.controls() && !unseen.reconnect());
     let one = Reach { several: false, outside: true, openable: true, session: false };
-    assert!(!one.controls() && !one.reconnect(), "a Hyper-V guest lives in its own console");
+    assert!(!one.controls() && !one.reconnect(), "a guest on a one-console host lives in that console");
 }
 
 /// What can stand between a machine and its start button. `reason` puts it in the user's words.

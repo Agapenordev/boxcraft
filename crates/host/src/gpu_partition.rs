@@ -37,13 +37,16 @@ pub enum Value {
     Real(f64),
     Text(String),
     List(Vec<Value>),
+    /// An embedded object: an out parameter such as a new key protector, or, given with its path, an
+    /// in parameter the provider takes as an object rather than as CIM-XML text.
+    Object(Box<Object>),
 }
 
 impl Value {
     pub(crate) fn text(&self) -> Option<&str> {
         if let Self::Text(text) = self { Some(text) } else { None }
     }
-    fn number(&self) -> Option<u64> {
+    pub(crate) fn number(&self) -> Option<u64> {
         match *self {
             Self::U8(n) => Some(n.into()),
             Self::U16(n) => Some(n.into()),
@@ -69,7 +72,7 @@ impl Object {
     pub(crate) fn text(&self, name: &str) -> Option<&str> {
         self.props.get(name).and_then(Value::text)
     }
-    fn number(&self, name: &str) -> Option<u64> {
+    pub(crate) fn number(&self, name: &str) -> Option<u64> {
         self.props.get(name).and_then(Value::number)
     }
     pub(crate) fn texts(&self, name: &str) -> Vec<&str> {
@@ -543,7 +546,7 @@ pub fn embedded(object: &Object) -> String {
     let mut xml = format!(r#"<INSTANCE CLASSNAME="{}">"#, escape(&object.class));
     for (name, value) in &object.props {
         match value {
-            Value::Null => {}
+            Value::Null | Value::Object(_) => {}
             Value::List(items) => {
                 let Some(kind) = items.iter().find_map(cim_type) else { continue };
                 xml += &format!(r#"<PROPERTY.ARRAY NAME="{}" TYPE="{kind}"><VALUE.ARRAY>"#, escape(name));
@@ -564,7 +567,7 @@ pub fn embedded(object: &Object) -> String {
 
 fn cim_type(value: &Value) -> Option<&'static str> {
     Some(match value {
-        Value::Null | Value::List(_) => return None,
+        Value::Null | Value::List(_) | Value::Object(_) => return None,
         Value::Bool(_) => "boolean",
         Value::U8(_) => "uint8",
         Value::U16(_) => "uint16",
@@ -600,7 +603,7 @@ fn scalar(value: &Value) -> String {
         Value::I64(n) => n.to_string(),
         Value::Real(n) => n.to_string(),
         Value::Text(text) => text.clone(),
-        Value::Null | Value::List(_) => String::new(),
+        Value::Null | Value::List(_) | Value::Object(_) => String::new(),
     }
 }
 

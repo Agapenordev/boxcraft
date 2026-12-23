@@ -33,7 +33,7 @@ Each boot uses a temporary Hyper-V VM that attaches the disk and is removed afte
 - A second start is refused while the disk is in use, by BoxCraft's lock on `hyperv-disk.json` and again by Hyper-V before the VM is created. Before each boot Hyper-V must report a dynamic VHDX of the recorded capacity with no parent disk.
 - The machine folders inherit the permissions of the library's folder. Keep the library in a folder only you can use, on a local drive.
 
-Import, export, moving a disk to Trash, guided setup, port forwarding and device passthrough are not available on Windows. Removing a machine keeps its folder.
+Import, export, guided setup, port forwarding and device passthrough are not available on Windows. Removing a machine keeps its folder, or [deletes it](#remove-a-machine) when you choose to delete its files.
 
 ### Snapshots and clones on Windows
 
@@ -144,7 +144,7 @@ A QCOW2 image and a folder of VHDX copies only hold a flat list, so BoxCraft kee
 - A restore cannot be told from the names. It is marked in the record before the disk changes and cleared after. If BoxCraft is stopped in between, the list says that it is unknown which snapshot the current state comes from until you restore again or take a new snapshot.
 - A `snapshots.json` that cannot be read is treated as absent: every snapshot is listed with an unknown parent and a note, and the next snapshot edit writes a new record. Listing never writes the file.
 - Memory and automatic are read from the image and the name, not from the record. The time comes from the record, or from the image for a snapshot without one. On a running guest such a snapshot shows no time.
-- A clone starts without snapshots and without a record. Moving a machine to Trash takes the record along.
+- A clone starts without snapshots and without a record. Removing a machine with its files deletes the record with them.
 
 ### Snapshot a running guest
 
@@ -254,8 +254,8 @@ What the other disk operations do with data disks:
 | Resize | Grows the system disk as before. A data disk has a fixed size. Add a larger one and copy the data inside the guest. |
 | `export-disk` | Exports the system disk only, as its help says. |
 | `export-appliance` | Refused. The appliance holds one disk. |
-| Remove and trash disk | Moves the data disks to Trash together with the system disk. |
-| Remove definition only | Leaves all files in place. |
+| Remove and delete its files | Deletes the data disks together with the system disk. |
+| Remove and keep its files | Leaves all files in place. |
 
 Data disks are not available for UEFI boot order changes, hot-plug, existing or imported images, other bus types, or for a disk run by Apple's Virtualization framework or by Hyper-V. Those refuse to start or edit the disk of a machine whose library entry has data disks, and say which engine runs it.
 
@@ -391,7 +391,7 @@ On the Arm board the TPM is QEMU's `tpm-tis-device` without the physical presenc
 
 The TPM's keys and counters are kept in the `tpm` folder of the machine folder, unencrypted, and belong with the disk:
 
-- **Trash** moves them with the disk.
+- **Removing the machine with its files** deletes them with the disk. Keeping its files keeps them.
 - **A clone** starts with a new, empty TPM. Anything the original guest sealed to its TPM, such as a disk encryption key, cannot be unsealed in the clone.
 - **Snapshots** are refused while the TPM is on, because they cannot include its state. An automatic snapshot before a start is skipped with a line in the troubleshooting log. Turn the TPM off with `--tpm false` to use them. The guest then starts without the device.
 - **Exports never hold TPM state.** A disk or appliance export of a machine with the TPM on is refused, with nothing written, until you [agree to leave the TPM behind](#export-a-machine-that-has-a-tpm).
@@ -429,7 +429,7 @@ Other disk operations with an encrypted disk:
 | Import | Imported disks arrive unencrypted and can be encrypted afterwards. Encrypted VMware and VirtualBox inputs are refused as before. |
 | Guided setup | Creates an unencrypted disk. Encrypt it after the install. |
 | Boot installer, saved optical disc, NAT, shares, TPM | Work as usual after the passphrase is entered. |
-| Trash | Moves the folder. The disk stays encrypted. |
+| Remove and delete its files | Deletes the folder. Deleting frees the blocks without overwriting them. |
 | Recover an interrupted allocation | Works. The image is inspected but not checked, because a check needs the passphrase. |
 
 Remembering the passphrase in a system keyring, unattended unlock and key files are out of scope. Encryption was exercised with a BIOS test guest only, not with UEFI or an installed operating system. Windows and macOS hosts do not offer it.
@@ -459,13 +459,13 @@ For an inventory called `lab.json`, storage lives under `lab.json.machines/<mach
 | `serial` | Unix socket of the guest serial port when it is set to Socket |
 | `captures/` | Traffic captures as `.pcap` files named after their UTC start time, at most 256 MiB each and 16 per machine, and a `.pcap.fifo` pipe beside the one being recorded |
 
-Existing version 1 inventories remain readable. The next successful write upgrades the inventory to version 2. The disk records resolved architecture, firmware and logical capacity when allocated. Architecture and firmware become fixed while attached, and the capacity can only [grow](#grow-a-disk). Removing a machine from the library preserves its files. Keep backups of the inventory and corresponding powered-off machine directories together. Re-registering an arbitrarily removed disk is outside the current workflow.
+Existing version 1 inventories remain readable. The next successful write upgrades the inventory to version 2. The disk records resolved architecture, firmware and logical capacity when allocated. Architecture and firmware become fixed while attached, and the capacity can only [grow](#grow-a-disk). Removing a machine from the library preserves its files unless you choose to delete them. Keep backups of the inventory and corresponding powered-off machine directories together. Re-registering an arbitrarily removed disk is outside the current workflow.
 
 ### Which engine a disk belongs to
 
 A disk stays with the engine that created it, and BoxCraft never converts one. The engine is not saved in the library. It is read from the identity file in the machine folder: `spec.json` beside `disk.qcow2` is a QEMU disk, `apple-disk.json` beside `disk.raw` is a disk of Apple's Virtualization.framework, and `hyperv-disk.json` beside `disk.vhdx` is a Hyper-V disk. The host's own identity file wins when a folder holds both. On a Mac and on Windows the machine overview shows this as **Engine**. Linux has only QEMU disks and shows no such row.
 
-QEMU comes first for a new disk wherever it can run the machine. On an Apple silicon Mac with QEMU installed the desktop and the CLI create and run [QCOW2 disks](HOSTS.md#qemu-disk-machines-on-a-mac). There the desktop's review page of a new disk and `disk --engine auto|qemu|native` [choose the engine](HOSTS.md#choosing-the-engine-of-a-new-disk-on-a-mac): QEMU by default where it was found, Apple Virtualization by name, and an engine that cannot run the machine is refused with the reason. Nothing changes the engine of a disk that exists. On Windows x64 with QEMU and the Windows Hypervisor Platform the CLI creates and runs [QCOW2 disks](HOSTS.md#qemu-disk-machines-on-windows) for BIOS machines, and the desktop still creates Hyper-V VHDX disks. The QCOW2 file operations (create, snapshot, grow, data disk, clone, export and Trash) pass on both against the real `qemu-img`, and the CLI offers them for QEMU disks there, except data disks: wherever this page says Linux x86-64 for [growing a disk](#grow-a-disk), [exporting a VirtualBox disk](#export-a-virtualbox-disk), [importing an appliance](#import-a-local-appliance), a VirtualBox machine, a [VMware machine](#import-a-cold-vmware-machine) or a standalone VDI, VHD or VMDK, [exporting an appliance](#export-a-powered-off-appliance) and [moving a disk to Trash](#remove-a-machine), the same commands work on a QEMU disk on an Apple silicon Mac and on Windows x64. An import always makes a QEMU disk, so it needs QEMU able to run that machine there. The desktop on a Mac offers them for a QEMU disk, and the desktop on Windows does not yet. On a Mac the desktop also offers **Machine → Snapshots…** for a powered-off QEMU disk with BIOS, which there is an emulated x86 machine; a running guest must be powered off first, and there are no memory or automatic snapshots. An Apple raw disk or a Hyper-V VHDX is refused by name. On Windows a guest that ended with its starting command shows `interrupted`, and like a killed QEMU on Linux it must be started and shut down once before its disk can be exported, resized or moved to Trash. On Windows the machine folders have no owner or access check and the free-space check asks PowerShell, as the Hyper-V disks already do.
+QEMU comes first for a new disk wherever it can run the machine. On an Apple silicon Mac with QEMU installed the desktop and the CLI create and run [QCOW2 disks](HOSTS.md#qemu-disk-machines-on-a-mac). There the desktop's review page of a new disk and `disk --engine auto|qemu|native` [choose the engine](HOSTS.md#choosing-the-engine-of-a-new-disk-on-a-mac): QEMU by default where it was found, Apple Virtualization by name, and an engine that cannot run the machine is refused with the reason. Nothing changes the engine of a disk that exists. On Windows x64 with QEMU and the Windows Hypervisor Platform the CLI creates and runs [QCOW2 disks](HOSTS.md#qemu-disk-machines-on-windows) for BIOS machines, and the desktop still creates Hyper-V VHDX disks. The QCOW2 file operations (create, snapshot, grow, data disk, clone and export) pass on both against the real `qemu-img`, and the CLI offers them for QEMU disks there, except data disks: wherever this page says Linux x86-64 for [growing a disk](#grow-a-disk), [exporting a VirtualBox disk](#export-a-virtualbox-disk), [importing an appliance](#import-a-local-appliance), a VirtualBox machine, a [VMware machine](#import-a-cold-vmware-machine) or a standalone VDI, VHD or VMDK, [exporting an appliance](#export-a-powered-off-appliance), the same commands work on a QEMU disk on an Apple silicon Mac and on Windows x64. An import always makes a QEMU disk, so it needs QEMU able to run that machine there. The desktop on a Mac offers them for a QEMU disk, and the desktop on Windows does not yet. On a Mac the desktop also offers **Machine → Snapshots…** for a powered-off QEMU disk with BIOS, which there is an emulated x86 machine; a running guest must be powered off first, and there are no memory or automatic snapshots. An Apple raw disk or a Hyper-V VHDX is refused by name. On Windows a guest that ended with its starting command shows `interrupted`, and like a killed QEMU on Linux it must be started and shut down once before its disk can be exported, resized or deleted with its machine. On Windows the machine folders have no owner or access check and the free-space check asks PowerShell, as the Hyper-V disks already do.
 
 A sparse image grows as the guest writes. BoxCraft checks for 1 GiB of free space before allocation or a snapshot edit. Cloning requires the estimated image size plus that reserve. The logical capacity remains unreserved, but it must fit: creating a system disk or a data disk is refused when its capacity is larger than the free space of the library's volume, and growing a disk is refused when the new capacity minus the host space the disk's folder already holds is larger. The message names the free space. This is one reading when the disk is created or grown. It does not add up the disks of several machines, and it does not apply to an import or a clone. `create`, the MCP `create_machine` tool and the desktop still save a definition with a larger planned disk, because a definition allocates nothing, and say with the same message that its disk cannot be created yet. Where the free space cannot be read (a Linux host other than x86-64, or Windows when PowerShell does not answer), nothing is checked.
 
@@ -590,27 +590,26 @@ This importer was built from the public `.vmx` key names and checked against han
 
 **File → Disks and media…** is one page for everything the library keeps on this computer or points at, across all machines. While it is open, the top row's machine buttons (Settings, Choose ISO, Start) are switched off, as on the preferences and About pages, because the page is not about one machine. It has three sections, each a table you can sort by any heading:
 
-![The Discs and floppies section of Disks and media on a Mac: four files with their sizes and the machine that uses each, and below them the selected disc's path, the reason it is kept and Delete switched off](disks-and-media.png)
+![The Virtual disks section of Disks and media on a Mac: two machines' system disks and a kept Apple disk of 300 MiB selected, with its path, one sentence saying it was kept and how much deleting it frees, and Show in file manager, Restore as a machine and Delete](disks-and-media.png)
 
 | Section | Rows |
 | --- | --- |
 | **Virtual disks** | Each machine's system disk and data disks, and every kept disk: a machine folder whose definition was removed without its disk |
 | **Discs and floppies** | The files in the library's `Media` folder, and the disc or floppy image each machine points at elsewhere, such as an ISO in your Downloads folder |
-| **Trash** | Each folder a removed machine's disk was moved to |
+| **Trash** | Shown only while it holds a folder: each folder a removal before this version moved there. Nothing moves to Trash now |
 
-Every row shows what the guest sees (a disk's capacity, a disc's length), the space the file really takes on this computer, which for a sparse image is far less, its format and engine, and the machines that use it. A disc with the file name and length of a pinned [catalog](CATALOG.md) image is said to be named like it. The page does not read a disc, so it never calls one verified: `boxcraft-cli download ID FOLDER` checks the contents. The pinned driver disc for Windows guests is listed as a driver disc. The line above the table adds up the disks, the Media folder and Trash, and what deleting everything deletable would free.
+Every row shows what the guest sees (a disk's capacity, a disc's length), the space the file really takes on this computer, which for a sparse image is far less, its format and engine, and the machines that use it. A disc with the file name and length of a pinned [catalog](CATALOG.md) image is said to be named like it. The page does not read a disc, so it never calls one verified: `boxcraft-cli download ID FOLDER` checks the contents. The pinned driver disc for Windows guests is listed as a driver disc. The line above the table adds up the disks, the Media folder and Trash when it holds anything, and what deleting everything deletable would free.
 
 Select a row to see its full path and what can be done with it. **Show in file manager** opens its folder, **Go to** selects the machine that uses it, and **Choose for a machine** gives a disc to a machine as **Choose ISO…** does. A file outside the library is listed with whether it still exists and is never offered for deletion.
 
-What the page deletes, each after a question that names what goes and how much it frees:
+What the page deletes, each after a question that names what goes, how much it frees and that it cannot be undone:
 
-- **Delete…** removes one file from the `Media` folder for good. It is off, with the reason, while any machine has the file as its disc or floppy, and while a running or suspended guest was started with it.
-- **Move to Trash…** moves a kept disk's whole folder to Trash, as `kept-disks --trash` does. Nothing is deleted by this. Only a QEMU disk moves; an Apple or Hyper-V disk is listed and stays where it is.
+- **Delete…** on a file removes it from the `Media` folder for good. It is off while any machine has the file as its disc or floppy, and while a running or suspended guest was started with it, and the reason is written beside it.
+- **Delete…** on a kept disk deletes its whole folder for good, with the disk of any engine (QEMU, Apple Virtualization or Hyper-V), its snapshots, firmware variables, TPM state and logs, as `kept-disks --delete` does. The space is free at once: the row goes and the totals drop. It is off while the disk is in use or while the folder holds a file BoxCraft did not put there, and one short line beside it says which. The row under the table says in one sentence what the folder is and how much deleting it frees.
+- **Restore as a machine…** on a kept disk asks for the machine name, filled in with the saved one, and makes the folder a machine again as `kept-disks --restore` does: see [disks a removed machine left behind](#disks-a-removed-machine-left-behind). A kept disk is listed under the name of the machine it belonged to, or its folder ID when it was kept before BoxCraft saved definitions.
+- **Delete for good…** and **Empty Trash…** delete one Trash folder or all of them. These are the folders a removal before this version moved to BoxCraft Trash, so their space is not stranded.
 
-A kept disk is listed under the name of the machine it belonged to, or its folder ID when it was kept before BoxCraft saved definitions. **Restore as a machine…** asks for the machine name, filled in with the saved one, and makes the folder a machine again as `kept-disks --restore` does: see [disks a removed machine left behind](#disks-a-removed-machine-left-behind).
-- **Delete for good…** and **Empty Trash…** delete one Trash folder or all of them. **This is the only place BoxCraft deletes a system disk**, and it cannot be undone.
-
-A machine's own disks have no delete button here. Remove the machine to move its disk to Trash, or remove a data disk in its Settings.
+A machine's own disks have no delete button here. Remove the machine and choose to delete its files, or remove a data disk in its Settings.
 
 ```sh
 "$cli" media
@@ -627,17 +626,41 @@ A machine's own disks have no delete button here. Remove the machine to move its
 - A link in `Media` or in Trash is listed as a link and never followed or deleted, so a link that points outside the library cannot make BoxCraft delete something there.
 - A Trash folder is checked completely before its first file goes: it must be a real folder directly inside the library's machine folder, hold no link, nothing that belongs to another account or filesystem and no folder this account cannot change, hold at most 20,000 entries, belong to no machine that is in the library, and not be locked by another BoxCraft. One that fails is kept whole and named with the reason.
 - The disk image and its identity file are deleted last. If deleting stops partway, for example on an I/O error, the message names where it stopped and what is left stays in the Trash folder.
-- A machine removed since this version leaves a small `trashed.json` in its Trash folder with its name and the time, which is how the list says whose disk it was. A folder trashed earlier shows its machine ID instead.
+- A folder a removal moved to Trash with a small `trashed.json` is listed with the machine's name and the time. One trashed before that shows its machine ID.
+- A kept disk is checked as a removal checks it, below.
 
-Not there yet: restoring a disk from Trash as a machine, a checksum check from the page, moving, renaming or compacting a disk, snapshot copies on Windows as rows of their own, and an MCP tool. On macOS and Windows the desktop keeps a machine's chosen ISO only while the window is open, so the CLI there lists an outside disc only while a QEMU guest runs with it or is suspended. A disc given to an Apple-framework guest at start is not recorded and is not seen as in use.
+Not there yet: restoring a disk from Trash as a machine, a checksum check from the page, moving, renaming or compacting a disk, snapshot copies on Windows as rows of their own, and an MCP tool for the Media folder and Trash. On macOS and Windows the desktop keeps a machine's chosen ISO only while the window is open, so the CLI there lists an outside disc only while a QEMU guest runs with it or is suspended. A disc given to an Apple-framework guest at start is not recorded and is not seen as in use.
 
 ## Remove a machine
 
-**Remove definition only** leaves all disk files where they were. On Linux x86-64, a stopped machine with a BoxCraft-managed disk also offers **Remove and trash disk…**. Confirm the next step to move its disk, data disks, internal snapshots, EFI variables, TPM state and BoxCraft session files together. Attached or downloaded ISOs outside the managed disk directory are never moved. A machine that has run moves like one that never started: what its last session left in the folder (the control sockets, `runtime.json`, `launch.json`, the logs and lock files) goes along. A folder that holds anything else, or one of these names as a link or another kind of file, is not moved, and the message names the entry so you can move it elsewhere first.
+**Remove…** asks what to do with the machine's files, and names its folder and the space it takes on this computer:
 
-In the desktop, **Remove…** on a running guest asks to power it off first and then offers the same: it names the folder that stays and its size, and offers **Power off and remove definition only** and, for a QEMU disk, **Power off and trash disk…**. The disk moves once the guest's QEMU has exited and released it. If the disk is still held 30 seconds after the guest stopped, the machine is not removed and the status line gives the reason; remove it again once it is off. The CLI does not power a guest off for `remove`: it refuses a running machine and keeps nothing.
+- **Keep its files** removes the definition only. The folder stays, with the disk and everything else, and is listed as a [kept disk](#disks-a-removed-machine-left-behind) that can become the machine again or be deleted later.
+- **Delete its files…** asks once more, saying how much it frees and that it cannot be undone, and starts on **Back**. **Delete files** then removes the machine and deletes its whole folder, so the space is free at once: the disk of any engine BoxCraft manages on this computer (QEMU, Apple Virtualization or Hyper-V), data disks, snapshots, UEFI variables, TPM state, saved state, logs, session files and the saved definition. The status line says how much was freed, and a screen reader hears it. Attached or downloaded ISOs outside the folder are never deleted.
 
-BoxCraft keeps the complete disk directory as a private sibling ending in `.trash`. This is not the operating system's Trash: the files remain recoverable and the move does not immediately free space. [Disks and media](#see-every-disk-and-disc) lists what is in Trash and empties it. If moving the disk fails after the definition is removed, BoxCraft reports where the files were kept.
+A machine with no disk offers **Remove machine** only. While another task runs on the machine, **Delete its files…** waits, and a line beside the choices says so.
+
+On a running guest the same question offers **Power off and keep its files** and **Power off and delete its files…**. The files are deleted once the guest has stopped and released its disk. If the disk is still held 30 seconds after the guest stopped, the machine is not removed and the status line gives the reason; remove it again once it is off. The CLI does not power a guest off for `remove`: it refuses a running machine and changes nothing.
+
+```sh
+"$cli" remove "$id"                                # keep its files
+"$cli" remove "$id" --delete-files --confirm       # delete them for good
+```
+
+`--delete-files` prints `bytes_freed`, and `disk` with `state` `deleted`, `kept` with the reason when deleting stopped after the definition was removed, or `no_folder`. `--trash-disk` is an older name for `--delete-files`: it still works, deletes as `--delete-files` does and says so on standard error. The MCP tool `remove_machine` takes `delete_files` and requires `confirm`.
+
+What is checked before anything is deleted, with nothing changed when a check fails:
+
+- The machine and any live session of it are powered off, also when the session gives no status, and no other BoxCraft or guest holds its disk. A suspended guest must be resumed and shut down, or its saved state discarded, first.
+- The folder is the library's own private machine folder. Every entry in it is one BoxCraft puts there for that engine, and the refusal names any other file: move it elsewhere first. A link anywhere in the folder, a file with a second name elsewhere and a file of another account are refused, so nothing outside the folder is ever deleted. On Windows a `hyperv-background` record, which says a Hyper-V VM may still hold the disk, is refused until BoxCraft has removed that VM.
+- The definition is saved in the folder and removed from the library first, so a deletion that stops later leaves a named kept disk, never a definition without its disk.
+- The folder is then renamed to `<machine ID>.deleting` and emptied, the identity and definition files last. If deleting stops partway, for example on an I/O error, the message names where. What is left is listed as a **Partly deleted disk** in Disks and media and as `partly_deleted` in `kept-disks`, and deleting it again, from the page, with `kept-disks --delete` or with the MCP tool `delete_kept_disk`, finishes the job.
+
+The Hyper-V path is covered by unit tests and has not been run on a Windows host.
+
+### BoxCraft Trash
+
+Before this version, removing a QEMU disk machine with its disk moved the folder to a `.trash` sibling, which freed nothing until Trash was emptied, and an Apple or Hyper-V disk could not go there at all. Nothing moves to Trash now. Folders already there are still listed under **Trash** in Disks and media, with their size, until they are deleted, and `media empty-trash` still deletes them.
 
 ### Disks a removed machine left behind
 
@@ -648,16 +671,16 @@ Removing only the definition keeps the machine's folder, so its disk goes on tak
 "$cli" kept-disks
 "$cli" kept-disks --restore "$id"
 "$cli" kept-disks --restore "$id" --name "Lab again"
-"$cli" kept-disks --trash "$id" --confirm
+"$cli" kept-disks --delete "$id" --confirm
 ```
 
 Before the definition goes, `remove` saves it in the folder as `definition.json`, without what belongs to this computer rather than to the guest: shared folders, port forwarding rules, the remote display, the render node and starting at login. `remove` prints the folder under `kept`, with `bytes_on_host`, or `"kept": null` for a machine that had no folder. `kept-disks` lists every machine folder of this library that no definition points to, with its ID, path, engine and size, and the `name`, `guest`, `cpus` and `memory_mib` of the saved definition, which are `null` for a folder kept before BoxCraft saved one. It only reads folder names, file sizes and that small file.
 
-`--restore UUID` makes a kept folder a machine again, in place: it is registered with its own ID and nothing is copied, moved or changed on the disk, so the image and its firmware variables stay byte for byte as they were. The saved definition comes back, powered off and disconnected from the network as an import is; the capacity, architecture, firmware and Secure Boot setting come from the disk's own identity file. `--name NAME` renames it. A folder kept before BoxCraft saved definitions has no name, so `--name` is required there, and every setting other than the disk is a new machine's: check CPUs, memory and the guest label in Settings, and add its data disks again if it had any. A name already in the library, a folder a definition points to, a disk another program has open and a disk that no longer matches its identity file are refused, and nothing is registered. The result lists what was left off in `notes`. The desktop does the same from [Disks and media](#see-every-disk-and-disc), and an MCP session with `--allow-write` from `list_kept_disks` and `restore_kept_disk`. `--trash UUID --confirm` moves one folder with a QEMU disk, whole, to the same BoxCraft Trash described above: nothing is deleted and no space is freed until you [empty Trash](#see-every-disk-and-disc). A folder that a definition points to, whose disk is in use, that holds a file BoxCraft did not put there, or whose Trash path already exists is not moved. A folder with an Apple or Hyper-V disk is listed and stays where it is.
+`--restore UUID` makes a kept folder a machine again, in place: it is registered with its own ID and nothing is copied, moved or changed on the disk, so the image and its firmware variables stay byte for byte as they were. The saved definition comes back, powered off and disconnected from the network as an import is; the capacity, architecture, firmware and Secure Boot setting come from the disk's own identity file. `--name NAME` renames it. A folder kept before BoxCraft saved definitions has no name, so `--name` is required there, and every setting other than the disk is a new machine's: check CPUs, memory and the guest label in Settings, and add its data disks again if it had any. A name already in the library, a folder a definition points to, a disk another program has open and a disk that no longer matches its identity file are refused, and nothing is registered. The result lists what was left off in `notes`. The desktop does the same from [Disks and media](#see-every-disk-and-disc), and an MCP session with `--allow-write` from `list_kept_disks` and `restore_kept_disk`. `--delete UUID --confirm` deletes one folder for good, whole, with the disk of any engine, under the [same checks](#remove-a-machine) as `remove --delete-files`, and prints `bytes_freed`. Without `--confirm` it says how much it would delete and changes nothing. `--trash` is an older name for `--delete`, says so on standard error and deletes too. The MCP tool `delete_kept_disk` does the same and requires `confirm`.
 
-The desktop lists kept disks under **Virtual disks** in [Disks and media](#see-every-disk-and-disc), restores one as a machine and moves one to Trash from there. A kept disk cannot yet be attached to a definition that already exists, and a disk in Trash is not restored.
+The desktop lists kept disks under **Virtual disks** in [Disks and media](#see-every-disk-and-disc), and restores or deletes one from there. A kept disk cannot yet be attached to a definition that already exists, and a disk in Trash is not restored.
 
-The CLI uses the same checks: `boxcraft-cli remove ID` removes the definition only; `boxcraft-cli remove ID --trash-disk --confirm` requests both steps. Running or uncertain sessions, links, unknown files and pre-existing Trash paths are refused. A machine is also kept while a live ISO session of it runs, with or without a disk, and while that session gives no status: power it off first. A running disk guest is refused the same way before its disk is opened, and so are a change to its settings or shared folders, a clone and an export: settings are not saved for the next start, because a guest suspended later would resume with hardware its saved state does not match. On a Mac a live ISO that Apple's framework runs, which happens only when QEMU is not installed, leaves no session record, so removing its machine is not refused yet.
+The CLI uses the same checks: `boxcraft-cli remove ID` removes the definition only; `boxcraft-cli remove ID --delete-files --confirm` also deletes the folder. Running or uncertain sessions, links and unknown files are refused. A machine is also kept while a live ISO session of it runs, with or without a disk, and while that session gives no status: power it off first. A running disk guest is refused the same way before its disk is opened, and so are a change to its settings or shared folders, a clone and an export: settings are not saved for the next start, because a guest suspended later would resume with hardware its saved state does not match. On a Mac a live ISO that Apple's framework runs, which happens only when QEMU is not installed, leaves no session record, so removing its machine is not refused yet.
 
 
 ## Export a powered-off appliance

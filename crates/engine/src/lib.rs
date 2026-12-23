@@ -47,7 +47,7 @@ mod wait;
 pub use wait::{DisplayWait, DisplayWaited, MAX_DISPLAY_QUIET, MAX_DISPLAY_WAIT, default_display_threshold};
 pub mod third_party;
 pub use boxcraft_io::storage::{
-    DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
+    DeletedFolder, DiskLease, Engine as DiskEngine, SnapshotAction, is_automatic as is_automatic_snapshot,
 };
 pub use boxcraft_model::tools::bundled_drivers;
 pub use boxcraft_model::{DataDisk, Disk, Forward, Share, Transport};
@@ -87,7 +87,7 @@ pub use boxcraft_host::{
     NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Readiness3d, RenderNode, SetupStep, Status,
     boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, compatibility, devices, emulates, find_qemu,
     gpu_readiness, hypervisor_qemu, live_compatibility, nested_virtualization, open_hypervisor_setup, readiness_3d,
-    renderer, secure_boot_available, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
+    renderer, secure_boot_available, secure_boot_microsoft, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
 pub use boxcraft_host::{Memory as HostMemory, cpu_count as host_cpu_count, memory as host_memory};
@@ -244,7 +244,8 @@ impl Manager {
     /// stays beside the library, with its size, for the client to tell the user. None when the
     /// machine had no folder.
     pub fn remove(&mut self, id: MachineId) -> Result<Option<KeptDisk>, Error> {
-        let _lease = self.edit_guard(id)?;
+        // Not a lease: removing needs neither the firmware nor the image, only that nothing uses the disk.
+        let _held = self.removal_guard(id)?;
         // An interrupted CLI can leave the files of a stopped live session behind.
         self.end_live(id);
         // Before the definition goes, so the folder that stays says what it was and can become it again.

@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
 const IMAGE: &str = "disk.raw";
 const EFI: &str = "apple-efi";
-const SPEC: &str = "apple-disk.json";
+pub(super) const SPEC: &str = "apple-disk.json";
 /// The platform of a macOS guest: its hardware model, its machine identifier and its auxiliary
 /// storage. The helper (crates/host/native/main.swift) publishes all three once an install finishes.
 const MAC_PLATFORM: [&str; 3] = ["mac-hardware-model", "mac-machine-id", "mac-aux"];

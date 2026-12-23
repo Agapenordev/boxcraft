@@ -264,7 +264,8 @@ impl LibraryTools {
                     .filter(|kept| self.machine.is_none_or(|id| kept.id == id))
                     .map(|kept| {
                         json!({"id":kept.id, "name":kept.name, "guest":kept.guest, "cpus":kept.cpus,
-                               "memory_mib":kept.memory_mib, "bytes_on_host":kept.bytes_on_host, "engine":kept.engine})
+                               "memory_mib":kept.memory_mib, "bytes_on_host":kept.bytes_on_host, "engine":kept.engine,
+                               "partly_deleted":kept.partly_deleted})
                     })
                     .collect();
                 json!({"kept_disks":kept})
@@ -445,16 +446,41 @@ impl LibraryTools {
             }
             "remove_machine" => {
                 let id = id()?;
+                let delete = args["delete_files"] == true || args["trash_disk"] == true;
                 if args["confirm"] != true {
-                    return Err("This forgets the machine, and with trash_disk moves its disk to BoxCraft Trash. Obtain approval and set confirm to true.".into());
+                    return Err(if delete {
+                        "This forgets the machine and deletes its folder for good, with its disk, snapshots and firmware variables. It cannot be undone. Obtain approval and set confirm to true."
+                    } else {
+                        "This forgets the machine. Its folder and disk stay on this computer. Obtain approval and set confirm to true."
+                    }
+                    .into());
                 }
                 let mut manager = open()?;
-                if args["trash_disk"] == true {
-                    json!({"removed":id, "disk":manager.remove_with_disk(id)?})
+                if delete {
+                    let outcome = manager.remove_deleting_files(id)?;
+                    // Paths stay outside MCP.
+                    let (state, reason) = match &outcome {
+                        boxcraft_engine::DiskRemoval::Deleted { .. } => ("deleted", None),
+                        boxcraft_engine::DiskRemoval::Kept { reason, .. } => ("kept", Some(reason.clone())),
+                        boxcraft_engine::DiskRemoval::NoFolder => ("no_folder", None),
+                    };
+                    let mut result = json!({"removed":id, "disk":state, "bytes_freed":outcome.bytes_freed()});
+                    if let Some(reason) = reason {
+                        result["reason"] = json!(reason);
+                    }
+                    result
                 } else {
                     manager.remove(id)?;
                     json!({"removed":id})
                 }
+            }
+            "delete_kept_disk" => {
+                let id = id()?;
+                if args["confirm"] != true {
+                    return Err("This deletes the kept folder and its disk for good. It cannot be undone. Obtain approval and set confirm to true.".into());
+                }
+                let deleted = open()?.delete_kept_disk(id)?;
+                json!({"deleted":id, "bytes_freed":deleted.bytes_freed})
             }
             "set_forwards" => {
                 let id = id()?;

@@ -69,7 +69,8 @@ fn length(headers: &ureq::http::HeaderMap) -> Result<Option<u64>> {
 /// Download the restore image at `url` into `dir`. A finished file of the same name and size is kept and
 /// not fetched again, and any other file of that name is left alone and refused.
 pub fn download_restore(url: &str, dir: &Path, progress: &mut Progress<'_>) -> Result<PathBuf> {
-    let path = dir.join(restore_filename(url)?);
+    let name = restore_filename(url)?;
+    let path = dir.join(&name);
     if !progress("Connecting", 0, 0) {
         return Err("Cancelled".into());
     }
@@ -98,7 +99,7 @@ pub fn download_restore(url: &str, dir: &Path, progress: &mut Progress<'_>) -> R
         return Err("Apple's server returned an unsupported content encoding".into());
     }
     fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut tmp = super::partial(dir, &name)?;
     stream(response.into_body().into_reader(), &mut tmp, expected, progress)?;
     if !progress("Saving", expected, expected) {
         return Err("Cancelled".into());

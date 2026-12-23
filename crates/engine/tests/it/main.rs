@@ -155,10 +155,14 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
                 .iter()
                 .any(|offer| offer.engine == boxcraft_engine::DiskEngine::Qemu && offer.firmware.is_ok());
         let secure = !plan.config.secure_boot.is_off();
-        assert!(!secure || (guided && plan.config.tpm));
+        assert!(!secure || ((guided || mac_guided) && plan.config.tpm));
         if mac_guided {
             let swtpm = boxcraft_engine::swtpm().is_ok();
-            assert!(!secure);
+            // Secure Boot only with the TPM, and only where an Arm Secure Boot build is installed.
+            let arm_secure = [boxcraft_engine::SecureBoot::Enforcing, boxcraft_engine::SecureBoot::Capable]
+                .into_iter()
+                .any(|mode| boxcraft_engine::secure_boot_available(mode, Architecture::Aarch64).is_ok());
+            assert_eq!(secure, plan.config.tpm && arm_secure);
             assert_eq!(plan.config.tpm, qemu_arm && swtpm);
             assert_eq!(plan.guidance.contains("brew install swtpm"), !swtpm);
             assert_eq!(plan.guidance.contains("add a TPM, served by swtpm"), plan.config.tpm);
@@ -173,9 +177,10 @@ fn windows_arm_and_tiny11_keep_windows_installation_guidance() {
         assert_eq!(plan.guidance.contains("cannot install Windows 11"), !guided && !mac_guided && !other_media);
         assert_eq!(plan.guidance.contains("media only"), other_media);
         assert_eq!(plan.guidance.contains("or boxcraft-cli install) can install"), mac_guided);
-        assert_eq!(plan.guidance.contains("skip the Secure Boot check"), mac_guided);
+        assert_eq!(plan.guidance.contains("skip the Secure Boot check"), mac_guided && !secure);
         assert_eq!(plan.guidance.contains("guided setup can install"), guided && !secure);
         assert_eq!(plan.guidance.contains("Windows Setup runs its own checks"), secure);
+        assert_eq!(plan.guidance.contains("skips none of Setup's checks"), mac_guided && secure);
         plan.config.validate().unwrap();
     }
     let path = dir.path().join("Win11_English_x64.iso");
