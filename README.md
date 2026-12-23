@@ -192,7 +192,7 @@ host; the [Status](#status) table says what Windows and macOS can do.
   machines where they are until you have tested the copy. See the
   [migration coverage](docs/STORAGE.md#virtualbox-migration-coverage).
 - **Shared library** in the Craft desktop and CLI. Create, search, group and edit machines, mark
-  favorites, keep notes, or view and replace a machine's settings as JSON. Inventory is also
+  favorites, keep notes (also while a machine runs), or view and replace a machine's settings as JSON. Inventory is also
   available over read-only JSON-RPC, and a lab can be automated over [MCP](docs/MCP.md).
 - **Preferences of your own.** **BoxCraft → Settings…** on a Mac, or **File → Preferences…**
   elsewhere, holds what applies to every machine: the network and hardware a new machine starts

@@ -513,6 +513,39 @@ fn the_bios_choice_is_off_with_a_reason_while_the_architecture_is_arm64() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// Settings of a running machine opens with what the engine lets a running guest change editable, and the rest
+/// off under one sentence that says why.
+#[test]
+fn a_running_machines_settings_keep_only_notes_and_list_labels_editable() {
+    use boxcraft_engine::Definition;
+    let folder = std::env::temp_dir().join(format!("boxcraft-running-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    let library = folder.join("library.json");
+    let config = Definition { name: "Lab".into(), ..Default::default() };
+    let id = Manager::open(Some(library.clone())).expect("library").create(config.clone()).expect("machine");
+    let app = Rc::new(RefCell::new(Late(None, library, None)));
+    let mut fixture = craft_ui::shell::app::fixture(Rc::clone(&app));
+    fixture.window(egui::vec2(1000., 900.));
+    fixture.settle();
+    let mut page = |running| {
+        let mut editor = crate::editor::Editor::new(Some(id), config.clone());
+        editor.running = running;
+        app.borrow_mut().0.as_mut().expect("desktop").editor = Some(editor);
+        fixture.settle();
+        let tree = fixture.tree();
+        let off = |label: &str| {
+            let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(label)).expect(label);
+            tree.is_disabled_key(key)
+        };
+        let why = fixture.texts().iter().any(|run| run.text.contains("power off the machine first"));
+        (off("Name"), off("Notes"), why)
+    };
+    assert_eq!(page(false), (false, false, false));
+    assert_eq!(page(true), (true, false, true), "the name waits for a power-off, the notes do not");
+    drop(fixture);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Every action of a machine's page is in the row under its name: Shared folders follows Settings,
 /// Remove ends the row, nothing is left under the sections, and a narrow window wraps the row.
 #[test]

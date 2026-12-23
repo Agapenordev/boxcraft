@@ -792,6 +792,10 @@ impl Desktop {
         let id = if let Some(id) = editor.id {
             // An attached disk fixes the saved capacity. Save the rest, then grow it off the frame loop.
             let saved = &self.manager.get(id)?.config;
+            // A running guest keeps everything but what the engine lets it change, as its page showed it.
+            if editor.running {
+                config = boxcraft_engine::running_changes(saved, &config);
+            }
             let (current, secure) = (saved.disk_gib, saved.secure_boot);
             if editor.fixed_disk && config.disk_gib != current {
                 grow = Some(std::mem::replace(&mut config.disk_gib, current));

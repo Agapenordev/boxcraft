@@ -79,6 +79,21 @@ fn a_machine_is_not_forgotten_while_its_live_session_runs_with_or_without_a_disk
         let refused = manager.remove(id).unwrap_err().to_string();
         assert!(refused.contains("is running"), "{refused}");
         assert!(manager.set_shares(id, Vec::new()).is_err());
+        // What only organizes the list changes while it runs, from the JSON configuration as from an edit.
+        let mut json: serde_json::Value = serde_json::from_str(&manager.raw_config(id).unwrap()).unwrap();
+        json["config"]["notes"] = "lab".into();
+        manager.set_raw_config(id, &json.to_string()).unwrap();
+        let mut grouped = manager.get(id).unwrap().config.clone();
+        grouped.group = "lab".into();
+        manager.update(id, grouped.clone()).unwrap();
+        // Anything else waits for a power-off, by either way in.
+        json["config"]["name"] = "renamed".into();
+        let refused = manager.set_raw_config(id, &json.to_string()).unwrap_err();
+        assert!(refused.contains("running"), "{refused}");
+        grouped.cpus += 1;
+        assert!(manager.update(id, grouped).unwrap_err().to_string().contains("running"));
+        let kept = &manager.get(id).unwrap().config;
+        assert!(kept.notes == "lab" && kept.group == "lab" && kept.name != "renamed", "{kept:?}");
         session.kill().unwrap();
         session.wait().unwrap();
         assert!(!manager.is_running(id));
