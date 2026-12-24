@@ -599,13 +599,12 @@ mod tests {
                 data_disks: vec![],
                 forwards: vec![],
                 shares: vec![],
-                optical: None,
-                floppy: None,
+                created: None,
             };
             crate::save(&lib_path, &previous, &boxcraft_model::Library { machines: vec![machine] }).unwrap();
         };
-        let drifted = Definition { cpus: 4, memory_mib: 4096, ..Default::default() };
-        let matching = Definition { cpus: 2, memory_mib: 2048, ..Default::default() };
+        let drifted = Definition { name: "Test".into(), cpus: 4, memory_mib: 4096, ..Default::default() };
+        let matching = Definition { name: "Test".into(), cpus: 2, memory_mib: 2048, ..Default::default() };
         save_def(drifted.clone());
         assert!(
             check_restored_hardware(&lib_path, dir, machine_id, &drifted).unwrap_err().to_string().contains("Base")

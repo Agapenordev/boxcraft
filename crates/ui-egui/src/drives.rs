@@ -376,11 +376,30 @@ fn run(
         }),
         Request::List => manager.snapshot_tree(id).map(|tree| Outcome::Snapshots { tree, restored: false }),
         Request::Snapshot(operation, name) => {
-            manager.snapshot(id, &name, operation)?;
             let restored = operation == SnapshotAction::Restore;
+            let before = restored
+                .then(|| manager.get(id).ok().map(|m| boxcraft_engine::SnapshotHardware::from_definition(&m.config)))
+                .flatten();
+            if let Err(error) = manager.snapshot(id, &name, operation) {
+                if restored
+                    && let Some(before) = before
+                    && manager.reload().is_ok()
+                    && manager
+                        .get(id)
+                        .ok()
+                        .is_some_and(|m| boxcraft_engine::SnapshotHardware::from_definition(&m.config) != before)
+                {
+                    return Ok(Outcome::RestoreCommittedListFailed(format!(
+                        "Snapshot hardware was committed, but finishing restore failed: {error}"
+                    )));
+                }
+                return Err(error);
+            }
             match manager.snapshot_tree(id) {
                 Ok(tree) => Ok(Outcome::Snapshots { tree, restored }),
-                Err(error) if restored => Ok(Outcome::RestoreCommittedListFailed(error)),
+                Err(error) if restored => Ok(Outcome::RestoreCommittedListFailed(format!(
+                    "Snapshot restored, but reading the snapshot list failed: {error}"
+                ))),
                 Err(error) => Err(error),
             }
         }
@@ -748,9 +767,9 @@ impl Desktop {
                     self.page = Some(Page::Snapshots(Snapshots { tree, ..Default::default() }));
                     String::new()
                 }
-                Ok(Outcome::RestoreCommittedListFailed(error)) => {
+                Ok(Outcome::RestoreCommittedListFailed(message)) => {
                     restored_hardware = true;
-                    format!("Snapshot restored, but reading the snapshot list failed: {error}")
+                    message
                 }
                 Ok(Outcome::Suspended) => {
                     self.meter = Default::default();
@@ -1059,6 +1078,11 @@ impl Snapshots {
                 self.confirm = Some((SnapshotAction::Delete, name.clone()));
             }
         });
+        if let Some(node) = chosen.as_deref().and_then(|name| tree.node(name))
+            && !node.description.is_empty()
+        {
+            Text::new(format!("Description: {}", node.description)).show(ui);
+        }
         caption(
             ui,
             &match &chosen {

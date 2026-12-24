@@ -146,6 +146,8 @@ A QCOW2 image and a folder of VHDX copies only hold a flat list, so BoxCraft kee
 - Memory and automatic are read from the image and the name, not from the record. The time comes from the record, or from the image for a snapshot without one. On a running guest such a snapshot shows no time.
 - A clone starts without snapshots and without a record. Removing a machine with its files deletes the record with them.
 
+Use `boxcraft-cli snapshot UUID describe NAME --description "Before updating drivers"` while the guest is powered off. Descriptions are optional, with one line of up to 256 characters. Pass `--description ""` to clear one. The description stays with the snapshot when renamed. It appears on the selected snapshot in the desktop and as the optional `description` field of its `tree` node in the CLI and MCP listing. It is stored in `snapshots.json`, outside the disk image. There is no screenshot preview or desktop editing in this version.
+
 ### Snapshot a running guest
 
 On Linux x86-64, the same commands work while a BIOS disk guest is running or paused, from the CLI, the MCP `snapshot` tool or **Machine → Snapshots…** for a guest running in the background. QEMU pauses the guest briefly and saves the disk state together with memory and device state inside `disk.qcow2`. The saved memory adds roughly the guest's used RAM to the file. BoxCraft does not check free space first. A full filesystem makes the save fail and leaves the guest running.
@@ -491,6 +493,8 @@ Existing version 1 inventories remain readable. The next successful write upgrad
 
 A disk stays with the engine that created it, and BoxCraft never converts one. The engine is not saved in the library. It is read from the identity file in the machine folder: `spec.json` beside `disk.qcow2` is a QEMU disk, `apple-disk.json` beside `disk.raw` is a disk of Apple's Virtualization.framework, and `hyperv-disk.json` beside `disk.vhdx` is a Hyper-V disk. The host's own identity file wins when a folder holds both. On a Mac and on Windows the machine overview shows this as **Engine**. Linux has only QEMU disks and shows no such row.
 
+On x86 QEMU disk guests, **Settings → General → Firmware boot menu** or `edit UUID --boot-menu default|show|hide` controls whether QEMU asks firmware to show its boot menu. **Default** leaves the existing prompt available. This does not change disk, floppy or one-shot installer order. It does not apply to Arm64 or native disk engines.
+
 QEMU comes first for a new disk wherever it can run the machine. On an Apple silicon Mac with QEMU installed the desktop and the CLI create and run [QCOW2 disks](HOSTS.md#qemu-disk-machines-on-a-mac). There the desktop's review page of a new disk and `disk --engine auto|qemu|native` [choose the engine](HOSTS.md#choosing-the-engine-of-a-new-disk-on-a-mac): QEMU by default where it was found, Apple Virtualization by name, and an engine that cannot run the machine is refused with the reason. Nothing changes the engine of a disk that exists. On Windows x64 with QEMU and the Windows Hypervisor Platform the CLI creates and runs [QCOW2 disks](HOSTS.md#qemu-disk-machines-on-windows) for BIOS machines, and the desktop still creates Hyper-V VHDX disks. The QCOW2 file operations (create, snapshot, grow, data disk, clone and export) pass on both against the real `qemu-img`, and the CLI offers them for QEMU disks there, except data disks: wherever this page says Linux x86-64 for [growing a disk](#grow-a-disk), [exporting a VirtualBox disk](#export-a-virtualbox-disk), [importing an appliance](#import-a-local-appliance), a VirtualBox machine, a [VMware machine](#import-a-cold-vmware-machine) or a standalone VDI, VHD or VMDK, [exporting an appliance](#export-a-powered-off-appliance), the same commands work on a QEMU disk on an Apple silicon Mac and on Windows x64. An import always makes a QEMU disk, so it needs QEMU able to run that machine there. The desktop on a Mac offers them for a QEMU disk, and the desktop on Windows does not yet. On a Mac the desktop also offers **Machine → Snapshots…** for a powered-off QEMU disk, BIOS or UEFI; a running guest must be powered off first, and there are no memory snapshots. `auto-snapshot` turns on [automatic snapshots](#automatic-snapshots) there. An Apple raw disk or a Hyper-V VHDX is refused by name. On Windows a guest that ended with its starting command shows `interrupted`, and like a killed QEMU on Linux it must be started and shut down once before its disk can be exported, resized or deleted with its machine. On Windows the machine folders have no owner or access check and the free-space check asks PowerShell, as the Hyper-V disks already do.
 
 A sparse image grows as the guest writes: its capacity is the maximum size the guest sees, not space reserved at creation. The disk store checks for 1 GiB of free space before allocation or a snapshot edit. Cloning by conversion requires the estimated image size plus that reserve; a successful filesystem copy-on-write clone requires the reserve and allocates newly changed blocks as either disk is written. BoxCraft still checks there is room for the disk to reach its full capacity: creating a system disk or a data disk is refused when its capacity is larger than the free space of the library's volume, and growing a disk is refused when the new capacity minus the host space the disk's folder already holds is larger. The message names the free space. This is one reading when the disk is created or grown. It does not add up the disks of several machines, and it does not apply to an import or a clone. `create`, the MCP `create_machine` tool and the desktop still save a definition with a larger planned disk, because a definition allocates nothing, and say with the same message that its disk cannot be created yet. Where the free space cannot be read (a Linux host other than x86-64, or Windows when PowerShell does not answer), nothing is checked.
@@ -647,6 +651,29 @@ The import keeps the display name, CPU count, memory and BIOS or EFI firmware, a
 This importer was built from the public `.vmx` key names and checked against hand-written settings files and disks made by `qemu-img` (`python3 scripts/smoke-vmware-import.py target/debug/boxcraft-cli`). No file written by a VMware product has been imported, so a check with real Workstation machines is still needed.
 
 [VirtualBox's storage guide](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/storage.html) distinguishes the VDI, VMDK, VHD and legacy HDD containers. A successful disk copy does not prove a guest will boot. On Apple silicon and Windows an import always makes a QEMU disk; an Apple raw disk or a Hyper-V VHDX can neither be imported into nor exported. Migrated guests may require firmware, drivers or security devices not provided by the target host.
+
+### Copy a disk from GNOME Boxes
+
+BoxCraft cannot read a libvirt domain XML file or reuse its NVRAM. If the source has a single trusted standalone QCOW2 disk, you can copy its guest-visible contents through VDI, which BoxCraft already imports. This is not a way to attach the original disk or preserve snapshots, settings or firmware state.
+
+1. Shut down the source guest completely in GNOME Boxes. Do not use this procedure for a running or suspended guest, an encrypted image, or a disk with a backing file or external data file. Confirm the guest architecture and whether it used BIOS or UEFI before leaving the source settings.
+2. Set `source` to the trusted QCOW2 file. Write to a new private scratch folder, not to the original disk or the BoxCraft library. Use a volume with enough space for the temporary VDI and the new managed copy.
+
+   ```sh
+   source=/absolute/path/to/source.qcow2
+   scratch=$(mktemp -d)
+   qemu-img convert -f qcow2 -O vdi "$source" "$scratch/boxcraft-copy.vdi" &&
+     qemu-img compare -f qcow2 -F vdi "$source" "$scratch/boxcraft-copy.vdi"
+   ```
+
+3. If both commands succeed, select the new VDI in **File → Add existing machine or disk…** or use the CLI. For an x86-64 guest that used BIOS:
+
+   ```sh
+   boxcraft-cli inspect "$scratch/boxcraft-copy.vdi"
+   boxcraft-cli import-disk "$scratch/boxcraft-copy.vdi" --architecture x86_64 --firmware bios --name "Migrated guest"
+   ```
+
+   Choose the source guest's actual firmware. UEFI imports use new variables, not the libvirt NVRAM: a guest that needs a saved boot entry may need boot repair. Import does not prove the guest will start. Review the copied machine's settings while it is powered off and disconnected, and keep the original until you have verified the copy. After a successful import, the managed machine does not depend on the scratch VDI.
 
 ## See every disk and disc
 

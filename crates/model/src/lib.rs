@@ -86,6 +86,7 @@ choices!(Firmware, Auto, Auto => "Auto", Bios => "BIOS", Uefi => "UEFI");
 choices!(DisplayAdapter, Auto, Auto => "Automatic", Vga => "Standard VGA", Virtio => "VirtIO", Virgl => "VirtIO 3D (OpenGL)", Venus => "VirtIO 3D (OpenGL and Vulkan)");
 choices!(CpuModel, Host, Host => "Host passthrough", Baseline => "Baseline (Nehalem)");
 choices!(GuestReset, Restart, Restart => "Restart", Shutdown => "Power off" | "power-off");
+choices!(BootMenu, Default, Default => "Default", Show => "Show", Hide => "Hide");
 choices!(Serial, Off, Off => "Off", Log => "Log file", Socket => "Socket");
 // Capable: a Secure Boot firmware build with no keys enrolled, which checks no signatures.
 // Enforcing: the same with the keys the host's variables template has enrolled.
@@ -446,6 +447,9 @@ pub struct Definition {
     /// What a QEMU disk guest does when it requests a reboot. Omitted for the default restart.
     #[serde(default, skip_serializing_if = "is_default")]
     pub guest_reset: GuestReset,
+    /// Firmware menu on QEMU PC disk boots. Default leaves the current start behavior alone.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub boot_menu: BootMenu,
     /// The network card of a QEMU guest. Left out while e1000.
     #[serde(default, skip_serializing_if = "is_default")]
     pub network_card: NetworkCard,
@@ -524,6 +528,7 @@ impl Default for Definition {
             clock: Clock::default(),
             keep_running_on_close: false,
             guest_reset: GuestReset::Restart,
+            boot_menu: BootMenu::Default,
             network_card: NetworkCard::default(),
             disk_controller: DiskController::default(),
             guest_agent: None,
@@ -725,6 +730,8 @@ pub struct SnapshotHardware {
     #[serde(default, skip_serializing_if = "is_default")]
     pub guest_reset: GuestReset,
     #[serde(default, skip_serializing_if = "is_default")]
+    pub boot_menu: BootMenu,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub network_card: NetworkCard,
     #[serde(default, skip_serializing_if = "is_default")]
     pub disk_controller: DiskController,
@@ -750,6 +757,7 @@ impl SnapshotHardware {
             network_delay_ms: config.network_delay_ms,
             clock: config.clock,
             guest_reset: config.guest_reset,
+            boot_menu: config.boot_menu,
             network_card: config.network_card,
             disk_controller: config.disk_controller,
             guest_agent: config.guest_agent,
@@ -771,6 +779,7 @@ impl SnapshotHardware {
         config.network_delay_ms = self.network_delay_ms;
         config.clock = self.clock;
         config.guest_reset = self.guest_reset;
+        config.boot_menu = self.boot_menu;
         config.network_card = self.network_card;
         config.disk_controller = self.disk_controller;
         config.guest_agent = self.guest_agent;

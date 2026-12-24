@@ -38,6 +38,10 @@ jobs:
       targets: ""
       # Keep the repository's own dev profile (debug = 0).
       dev-debug: ""
+      # The property tests (proptest under craft_testkit::prop::config) run 64 cases on a pull
+      # request. Pushes to main, and the nightly run in property-tests.yml, use each suite's own
+      # count.
+      env: ${{ github.event_name == 'pull_request' && 'PROPTEST_CASES=64' || '' }}
       # The lint leg runs beside the test leg on every runner.
       lint-command: |
         cargo fmt --all --check
