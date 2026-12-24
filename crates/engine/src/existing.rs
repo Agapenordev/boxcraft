@@ -47,6 +47,8 @@ pub struct Existing {
     pub data_disk_bytes: Vec<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub snapshot_names: Vec<String>,
+    /// Import requires explicit acceptance of rebuilt UEFI stores for these checkpoints.
+    pub fresh_snapshot_firmware_required: bool,
     pub architecture: Option<Architecture>,
     pub guest: Option<String>,
     pub firmware: Option<Firmware>,
@@ -76,6 +78,7 @@ pub fn inspect_existing(path: &Path) -> Result<Existing, String> {
             name: settings.name,
             disk_bytes,
             data_disk_bytes,
+            fresh_snapshot_firmware_required: settings.firmware == Firmware::Uefi && !snapshot_names.is_empty(),
             snapshot_names,
             architecture: settings.architecture,
             guest: settings.guest,
@@ -88,6 +91,7 @@ pub fn inspect_existing(path: &Path) -> Result<Existing, String> {
             name: raw.name,
             disk_bytes,
             data_disk_bytes,
+            fresh_snapshot_firmware_required: false,
             snapshot_names,
             architecture: None,
             guest: None,

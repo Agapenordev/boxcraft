@@ -38,7 +38,7 @@ pub(crate) struct ColdSnapshots {
 
 const SNAPSHOT_LIMIT: usize = 16;
 const SNAPSHOT_DISK: Error = Error::Appliance(
-    "Snapshot import currently needs a powered-off BIOS VM with one local VDI disk and cold disk-only snapshots",
+    "Snapshot import requires a powered-off VM with one local VDI disk and matching cold disk-only checkpoints",
 );
 
 fn optional<'a>(node: &'a El, name: &'static str) -> Result<Option<&'a El>, Error> {
@@ -130,10 +130,7 @@ pub(crate) fn read(input: impl Read) -> Result<Machine, Error> {
     if machine.attr("currentSnapshot").is_some_and(|v| !v.is_empty())
         || machine.find_all("vbox:Snapshot").next().is_some()
     {
-        if firmware != Firmware::Bios || architecture.is_some() {
-            return Err(SNAPSHOT_DISK);
-        }
-        let snapshots = cold_snapshots(machine, hardware, registry, (cpus, memory_mib))?;
+        let snapshots = cold_snapshots(machine, hardware, registry, (cpus, memory_mib, firmware, architecture))?;
         let file = snapshots.media.iter().find(|m| m.id == snapshots.current).ok_or(INVALID)?.file.clone();
         return Ok(Machine {
             files: vec![file],
@@ -279,7 +276,7 @@ fn snapshot_nodes(
     parent: Option<&Snapshot>,
     slot: &(String, u16, u16, MachineId),
     media: &[Medium],
-    resources: (u16, u32),
+    resources: (u16, u32, Firmware, Option<Architecture>),
     out: &mut Vec<Snapshot>,
 ) -> Result<(), Error> {
     if out.len() >= SNAPSHOT_LIMIT
@@ -298,11 +295,19 @@ fn snapshot_nodes(
         ));
     }
     let hardware = one(node, "vbox:Hardware")?;
-    if !matches!(optional(hardware, "vbox:Firmware")?.and_then(|f| f.attr("type")), None | Some("BIOS")) {
-        return Err(SNAPSHOT_DISK);
-    }
+    let firmware = match optional(hardware, "vbox:Firmware")?.and_then(|f| f.attr("type")) {
+        None | Some("BIOS") => Firmware::Bios,
+        Some("EFI" | "EFI64") => Firmware::Uefi,
+        _ => return Err(SNAPSHOT_DISK),
+    };
     let platform = optional(node, "vbox:Platform")?;
-    if platform.and_then(|p| p.attr("architecture")).is_some_and(|a| !a.eq_ignore_ascii_case("x86")) {
+    let architecture = match platform.and_then(|p| p.attr("architecture")) {
+        Some(value) if value.eq_ignore_ascii_case("ARM") => Some(Architecture::Aarch64),
+        Some(value) if value.eq_ignore_ascii_case("x86") => None,
+        None => None,
+        _ => return Err(SNAPSHOT_DISK),
+    };
+    if (firmware, architecture) != (resources.2, resources.3) {
         return Err(SNAPSHOT_DISK);
     }
     let cpus = optional(platform.unwrap_or(hardware), "vbox:CPU")?
@@ -311,7 +316,7 @@ fn snapshot_nodes(
         .parse::<u16>()
         .map_err(|_| INVALID)?;
     let memory = one(hardware, "vbox:Memory")?.attr("RAMSize").ok_or(INVALID)?.parse::<u32>().map_err(|_| INVALID)?;
-    if (cpus, memory) != resources {
+    if (cpus, memory) != (resources.0, resources.1) {
         return Err(Error::Appliance(
             "Historical VirtualBox CPU or RAM settings differ from the current machine; only disk checkpoints with matching CPU and RAM can be imported",
         ));
@@ -339,7 +344,12 @@ fn snapshot_nodes(
     Ok(())
 }
 
-fn cold_snapshots(machine: &El, hardware: &El, registry: &El, resources: (u16, u32)) -> Result<ColdSnapshots, Error> {
+fn cold_snapshots(
+    machine: &El,
+    hardware: &El,
+    registry: &El,
+    resources: (u16, u32, Firmware, Option<Architecture>),
+) -> Result<ColdSnapshots, Error> {
     if machine.attr("snapshotFolder").is_some_and(|folder| folder != "Snapshots") {
         return Err(SNAPSHOT_DISK);
     }
@@ -461,6 +471,19 @@ mod tests {
         assert_eq!(plan.current_parent, "Root");
         assert_eq!(plan.snapshots[0].parent, None);
         assert_eq!(plan.media[1].parent, Some(BASE.parse().unwrap()));
+        let arm = fixture
+            .replace("architecture=\"x86\"", "architecture=\"ARM\"")
+            .replace("<Hardware>", "<Hardware><Firmware type=\"EFI\"/>")
+            .replace(
+                "<Hardware><Firmware type=\"EFI\"/><CPU count=\"2\"/>",
+                "<Platform architecture=\"ARM\"><CPU count=\"2\"/></Platform><Hardware><Firmware type=\"EFI\"/>",
+            );
+        let parsed = read(arm.as_bytes()).unwrap();
+        assert_eq!(parsed.settings.architecture, Some(Architecture::Aarch64));
+        assert_eq!(parsed.settings.firmware, Firmware::Uefi);
+        assert!(parsed.snapshots.is_some());
+        assert!(read(arm.replacen("type=\"EFI\"", "type=\"BIOS\"", 1).as_bytes()).is_err());
+        assert!(read(arm.replacen("architecture=\"ARM\"", "architecture=\"x86\"", 1).as_bytes()).is_err());
         for bad in [
             fixture.replace("Snapshots/child.vdi", "../child.vdi"),
             fixture.replace("<Snapshot ", "<Snapshot stateFile=\"online.sav\" "),

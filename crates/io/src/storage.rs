@@ -327,6 +327,14 @@ pub struct RawAppliance {
 }
 
 impl RawAppliance {
+    /// Explicit approval to start imported UEFI disk checkpoints with fresh QEMU variables.
+    pub fn allow_fresh_snapshot_firmware(&mut self) {
+        #[cfg(qcow_store)]
+        if let Some(snapshots) = &mut self.snapshots {
+            snapshots.fresh_firmware = true;
+        }
+    }
+
     pub fn snapshot_names(&self) -> Vec<String> {
         #[cfg(qcow_store)]
         if let Some(snapshots) = &self.snapshots {
@@ -338,6 +346,7 @@ impl RawAppliance {
 
 #[cfg(qcow_store)]
 struct SnapshotImport {
+    fresh_firmware: bool,
     states: Vec<SnapshotDisk>,
     current_parent: String,
 }
@@ -925,7 +934,8 @@ mod platform {
                 states.push(super::SnapshotDisk { name: state.name, parent: state.parent, raw });
             }
             current.source_checks.push((descriptor, source));
-            current.snapshots = Some(super::SnapshotImport { states, current_parent: plan.current_parent });
+            current.snapshots =
+                Some(super::SnapshotImport { fresh_firmware: false, states, current_parent: plan.current_parent });
             if !source_is_unchanged(&current)? {
                 return Err(Error::Appliance("VDI chain changed during import"));
             }
@@ -1540,6 +1550,11 @@ mod platform {
                 ));
             }
         }
+        if let Some((_, vars)) = &pending.efi {
+            for name in &pending.snapshots {
+                saved_vars_for(&pending.dir, vars, name)?;
+            }
+        }
         command(&["check", "-q", "-f", "qcow2"], &pending.image)?;
         for image in &pending.data {
             command(&["check", "-q", "-f", "qcow2"], image)?;
@@ -1578,6 +1593,14 @@ mod platform {
         } else {
             (None, SecureBoot::Off)
         };
+        if disk.firmware == Firmware::Uefi
+            && let Source::Raw(raw) = &source
+            && raw.snapshots.as_ref().is_some_and(|s| !s.fresh_firmware)
+        {
+            return Err(Error::Appliance(
+                "UEFI disk checkpoints require explicit approval to replace source firmware variables with fresh QEMU variables",
+            ));
+        }
         let pending_registration = matches!(source, Source::Clone(_) | Source::Raw(_));
         let mut published = false;
         let result = commit_volume(path, previous, next, || {
@@ -1600,7 +1623,26 @@ mod platform {
             }
             if let Some((_, template)) = &pair {
                 // A clone's source is already a private raw copy.
-                write_vars(template, &stage.path().join(VARS), matches!(source, Source::Clone(_)))?;
+                let vars = stage.path().join(VARS);
+                write_vars(template, &vars, matches!(source, Source::Clone(_)))?;
+                if let Source::Raw(raw) = &source
+                    && let Some(snapshots) = &raw.snapshots
+                {
+                    // These are explicitly accepted fresh firmware checkpoints, not
+                    // converted VirtualBox variable stores. The existing snapshot restore
+                    // transaction pairs each disk with its own pristine vars copy.
+                    if !snapshots.fresh_firmware {
+                        return Err(Error::Appliance(
+                            "UEFI disk checkpoints require explicit approval to replace source firmware variables with fresh QEMU variables",
+                        ));
+                    }
+                    let saved = stage.path().join(SNAPSHOT_VARS);
+                    os::create_dir(&saved)?;
+                    for state in &snapshots.states {
+                        copy_vars(&vars, &saved_vars(stage.path(), &state.name))?;
+                    }
+                    os::sync_dir(&saved)?;
+                }
             }
             let spec = Spec {
                 version: 1,
