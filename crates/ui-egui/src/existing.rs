@@ -138,6 +138,13 @@ impl Review {
                 Text::new(activity::bytes(*bytes)).show(ui);
             });
         }
+        if !self.found.snapshot_names.is_empty() {
+            caption(ui, "Disk snapshots to preserve");
+            for name in &self.found.snapshot_names {
+                Text::new(name.clone()).show(ui);
+            }
+            Text::new("Snapshot disk contents and branch relationships are kept. Saved RAM and past hardware settings are not imported.").show(ui);
+        }
         ui.add_space(8.);
         section(ui, "What an import does");
         Text::new(if self.found.kind == ExistingKind::VirtualBox {
@@ -324,6 +331,7 @@ mod tests {
             name: "Legacy VM".into(),
             disk_bytes: 1 << 30,
             data_disk_bytes: Vec::new(),
+            snapshot_names: Vec::new(),
             architecture: None,
             guest: None,
             firmware,
