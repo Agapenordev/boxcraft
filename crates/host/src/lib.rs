@@ -256,8 +256,12 @@ pub fn memory() -> Memory {
     #[cfg(not(target_os = "linux"))]
     {
         use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-        let system =
-            System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+        // A system the library cannot open reports no figures, as when the OS reports none.
+        let Ok(system) =
+            System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()))
+        else {
+            return Memory::default();
+        };
         let mib = |bytes: u64| Some(bytes / (1024 * 1024)).filter(|&mib| mib > 0);
         Memory { total_mib: mib(system.total_memory()), available_mib: mib(system.available_memory()) }
     }
