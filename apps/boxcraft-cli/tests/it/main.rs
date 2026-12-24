@@ -419,3 +419,6 @@ fn inspect_reports_a_standalone_raw_disk_without_creating_a_library() {
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 }
+
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+mod vbox_snapshots;
