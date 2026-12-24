@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import shutil
+import time
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,16 @@ import uuid
 os.environ["BOXCRAFT_CONFIG_DIR"] = ""
 cli = Path(sys.argv[1]).resolve()
 free, zero, block = 0xFFFFFFFF, 0xFFFFFFFE, 65536
+
+
+def payload(value):
+    data = bytearray([value] * block)
+    if value in (65, 68):
+        # Standalone BIOS boot sector: write a branch marker to QEMU's debug
+        # port and halt. No OS or borrowed boot code is needed.
+        data[:8] = bytes([0xB0, value, 0xE6, 0xE9, 0xFA, 0xF4, 0xEB, 0xFD])
+        data[510:512] = b"\x55\xaa"
+    return bytes(data)
 
 
 def vdi(path, ident, revision, parent, layout, chunks):
@@ -33,7 +45,7 @@ def vdi(path, ident, revision, parent, layout, chunks):
         data[440:456] = parent[1].bytes_le
     for i, entry in enumerate(layout):
         struct.pack_into("<I", data, 512 + i * 4, entry)
-    path.write_bytes(data + b"".join(bytes([value]) * block for value in chunks))
+    path.write_bytes(data + b"".join(payload(value) for value in chunks))
 
 
 def attachment(ident):
@@ -80,8 +92,30 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vbox-snapshots-") as tmp:
 
     def verify(values):
         expected = root / "expected.raw"
-        expected.write_bytes(b"".join(bytes([v]) * block for v in values))
+        expected.write_bytes(b"".join(payload(v) for v in values))
         subprocess.run(["qemu-img", "compare", "-q", "-f", "raw", "-F", "qcow2", expected, image], check=True)
+
+    def boot(marker):
+        qemu = shutil.which("qemu-system-x86_64")
+        if qemu is None:
+            return
+        log = root / "boot-marker"
+        log.unlink(missing_ok=True)
+        vm = subprocess.Popen([qemu, "-machine", "pc,accel=tcg", "-m", "64", "-display", "none",
+                               "-serial", "none", "-monitor", "none", "-debugcon", f"file:{log}",
+                               "-drive", f"file={image},format=qcow2,if=ide", "-snapshot", "-no-reboot"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            for _ in range(100):
+                if log.exists() and bytes([marker]) in log.read_bytes():
+                    return
+                if vm.poll() is not None:
+                    break
+                time.sleep(0.1)
+            raise AssertionError(f"Restored disk did not boot marker {marker}")
+        finally:
+            vm.terminate()
+            vm.communicate(timeout=5)
 
     listed = listing("list")
     assert listed["current"] == {"parent": "Branch A", "parent_known": True}, listed
@@ -89,9 +123,11 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-vbox-snapshots-") as tmp:
         ("Base", None, True), ("Branch A", "Base", True), ("Branch B", "Base", True)]
     print("Imported snapshot listing:", listed)
     verify([65, 69, 67])
+    boot(65)
     for name, values in [("Base", [65, 66, 0]), ("Branch B", [68, 66, 0]), ("Branch A", [65, 0, 67])]:
         listing("restore", name, "--confirm")
         verify(values)
+        boot(values[0])
     listing("rename", "Branch B", "--to", "Alternate")
     listing("delete", "Base", "--confirm")
     listing("restore", "Alternate", "--confirm")
