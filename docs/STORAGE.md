@@ -146,7 +146,7 @@ A QCOW2 image and a folder of VHDX copies only hold a flat list, so BoxCraft kee
 - A restore cannot be told from the names. It is marked in the record before the disk changes and cleared after. If BoxCraft is stopped in between, the list says that it is unknown which snapshot the current state comes from until you restore again or take a new snapshot.
 - A `snapshots.json` that cannot be read is treated as absent: every snapshot is listed with an unknown parent and a note, and the next snapshot edit writes a new record. Listing never writes the file.
 - Memory and automatic are read from the image and the name, not from the record. The time comes from the record, or from the image for a snapshot without one. On a running guest such a snapshot shows no time.
-- A clone starts without snapshots and without a record. Removing a machine with its files deletes the record with them.
+- By default a clone starts without snapshots and without a record; pass `--with-snapshots` on a QEMU disk to copy the offline snapshot tree and checkpoints. Removing a machine with its files deletes the record with them.
 
 Use `boxcraft-cli snapshot UUID describe NAME --description "Before updating drivers"` while the guest is powered off. Descriptions are optional, with one line of up to 256 characters. Pass `--description ""` to clear one. The description stays with the snapshot when renamed. It appears on the selected snapshot in the desktop and as the optional `description` field of its `tree` node in the CLI and MCP listing. It is stored in `snapshots.json`, outside the disk image. There is no screenshot preview or desktop editing in this version.
 
@@ -224,9 +224,14 @@ Checked on an Apple silicon Mac (macOS 27.4, QEMU 11.2): an x86-64 BIOS guest un
 
 ```sh
 "$cli" clone "$id" "Debian test branch"
+"$cli" clone "$id" "Debian full history" --with-snapshots
 ```
 
-The source must be powered off. For an ordinary standalone QCOW2 disk without snapshots, encryption or optional image features, BoxCraft first attempts a filesystem copy-on-write clone on APFS or Linux filesystems that support reflinks. Other disks and filesystems use the existing measured, sparse conversion of guest-visible sectors. Both paths compare guest-visible sectors before registering the copy; the fast path also checks the new image. The clone has no backing file dependency. The filesystem copy may retain unused disk-container bytes, so use the existing disk or appliance export rather than sharing the QCOW2 file if you need a new container holding only the guest-visible sectors. UEFI clones receive an independent copy of the variable store. The new machine has its own machine and disk IDs. BoxCraft derives a new virtual MAC address from the machine ID and clears host port forwarding rules and shared folders. Snapshot history and running state stay with the original. A machine with [data disks](#add-data-disks) cannot be cloned.
+The source must be powered off and not suspended. By default BoxCraft copies only the current state of the system disk and every attached [data disk](#add-data-disks): for an ordinary standalone QCOW2 disk without snapshots, encryption or optional image features, BoxCraft first attempts a filesystem copy-on-write clone on APFS or Linux filesystems that support reflinks, and otherwise uses measured, sparse conversion of guest-visible sectors. Both paths compare guest-visible sectors before registering the copy; the fast path also checks the new image. The clone has no backing file dependency.
+
+Pass `--with-snapshots` (or tick **Include offline snapshot history** in the desktop, or set `with_snapshots: true` in MCP `clone_machine`) on a QEMU QCOW2 machine to make an independent full-history clone: BoxCraft copies the system disk and every attached data disk via verified reflinks or sparse copies with all internal offline QCOW2 snapshots intact, copies `snapshots.json` and per-snapshot saved UEFI variables, and remaps disk IDs inside `snapshot-meta/` so restoring any checkpoint on the clone works independently of the source. Live-memory snapshots, encrypted disks, backing-file images and non-QEMU disks (Hyper-V and Apple Virtualization) are refused for `--with-snapshots` with a clear reason.
+
+The filesystem copy may retain unused disk-container bytes, so use the existing disk or appliance export rather than sharing the QCOW2 file if you need a new container holding only the guest-visible sectors. UEFI clones receive an independent copy of the variable store. The new machine has its own machine and disk IDs. BoxCraft derives a new virtual MAC address from the machine ID and clears host port forwarding rules, shared folders and remote display settings; TPM state and saved suspend state are never copied.
 
 The installed OS still contains the original accounts, host keys and hostname. Review those identities before connecting a clone to a network.
 
@@ -274,7 +279,7 @@ What the other disk operations do with data disks:
 | Offline snapshot create, restore, rename and delete | Covers the system disk, all attached data disks, UEFI variables and portable hardware settings atomically through `snapshot-tx.json`. Restoring a snapshot taken with a different set of attached data disks is refused, and removing a data disk is refused until snapshots that include it are deleted. |
 | Running-guest snapshot with memory | Refused: power off first. Listing works while running on Linux x86-64. |
 | Automatic snapshots | Covers the system disk and all attached data disks before each start from disk, pruning the oldest automatic checkpoints across every disk together. |
-| Clone | Refused. A clone copies one disk. |
+| Clone | Copies the system disk and every attached data disk into the new machine folder with fresh disk IDs (current state by default, or full offline snapshot history with `--with-snapshots` on QEMU disks). |
 | Resize | Grows the system disk as before. A data disk has a fixed size. Add a larger one and copy the data inside the guest. |
 | `export-disk` | Exports the system disk only, as its help says. |
 | `export-appliance` | Refused. The appliance holds one disk. |
