@@ -23,7 +23,7 @@ Use [storytold/craft-libs at the workspace revision](https://github.com/storytol
 | craft-png | Save a guest framebuffer as a full-resolution RGBA screenshot |
 | craft-xtask | Workspace metadata, layer checks and shared tooling conventions |
 | craft-design-lint | `cargo xtask widgets`: the suite's `clippy.toml` list of stock egui widgets, tooltips and raw colours, and the count of literal sizes, colour constants and style changes in the desktop, held at a baseline |
-| craft-update | Help → **Check for Updates…**: the release check against GitHub, its dialogs on a craft-ui dialog host, and the self-update helper. On request, and at start only when the preferences turn that on. It needs ureq 3.5, whose `_ring` feature 3.6 dropped, so the lockfile holds ureq there |
+| craft-update | Help → **Check for Updates…**: the release check against GitHub, its dialogs on a craft-ui dialog host, and the self-update helper. On request, and at start only when the preferences turn that on. Its resumable downloader (`Http::download`, without the `ui` feature) also fetches the pinned catalog images and the driver disc in `boxcraft-io` ([CATALOG.md](CATALOG.md)). It needs ureq 3.5, whose `_ring` feature 3.6 dropped, so the lockfile holds ureq there |
 | craft-platform | Showing a folder in the system file manager, and the host clipboard of the console |
 | craft-nightly | The `nightly-v1` build flavor: launch profile, profile root validation and the isolated nightly paths ([preferences](ARCHITECTURE.md#preferences)) |
 | craft-menu, craft-keymap | The macOS system menu bar. The manager's shortcuts are craft-keymap chords: Ctrl on Linux and Windows, Command on a Mac, where the menu items carry them |
