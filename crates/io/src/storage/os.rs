@@ -27,6 +27,20 @@ pub(super) fn replace(stage: tempfile::TempPath, target: &Path) -> io::Result<()
     Ok(())
 }
 
+/// A private, independently writable staging image. On APFS this shares
+/// unchanged filesystem blocks, just as Linux's FICLONE path does.
+pub(super) fn stage_image(dir: &Path, src: &File) -> Result<tempfile::TempPath, Error> {
+    #[cfg(target_os = "macos")]
+    if let Some(stage) = unix::clone_stage(dir, src)? {
+        return Ok(stage);
+    }
+
+    let stage = tempfile::Builder::new().prefix("snapshot-").tempfile_in(dir)?;
+    copy_image(dir, src, stage.as_file())?;
+    stage.as_file().sync_all()?;
+    Ok(stage.into_temp_path())
+}
+
 #[cfg(all(unix, test))]
 pub(super) use unix::sparse_copy;
 #[cfg(unix)]
@@ -193,6 +207,30 @@ mod unix {
         Ok(())
     }
 
+    /// APFS can clone an open source file to a new name. Unlike FICLONE,
+    /// fclonefileat refuses an existing destination; release only our own
+    /// temporary name before calling it. Never replace a conflicting entry.
+    #[cfg(target_os = "macos")]
+    pub(super) fn clone_stage(dir: &Path, src: &File) -> Result<Option<tempfile::TempPath>, Error> {
+        use rustix::fs::{CloneFlags, fclonefileat};
+
+        let stage = tempfile::Builder::new().prefix("snapshot-").tempfile_in(dir)?;
+        let path = stage.path().to_owned();
+        let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let folder = open(dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+            .map_err(io::Error::from)?;
+        stage.close()?;
+        match fclonefileat(src, &folder, name, CloneFlags::NOFOLLOW | CloneFlags::NOOWNERCOPY) {
+            Ok(()) => {
+                let stage = tempfile::TempPath::try_from_path(path)?;
+                restrict(&stage)?;
+                Ok(Some(stage))
+            }
+            Err(Errno::NOTSUP | Errno::OPNOTSUPP | Errno::XDEV | Errno::NOSYS) => Ok(None),
+            Err(error) => Err(io::Error::from(error).into()),
+        }
+    }
+
     /// A private working copy of an image in `dir`: a reflink where the file system has one, else its data ranges.
     pub fn copy_image(dir: &Path, src: &File, dst: &File) -> Result<(), Error> {
         #[cfg(target_os = "linux")]
@@ -319,5 +357,51 @@ mod windows {
         dst.set_len(0)?;
         io::copy(&mut src, &mut dst)?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod stage_tests {
+    use super::*;
+    use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn staged_image_preserves_sparse_bytes_and_is_independently_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = create_new(&dir.path().join("original")).unwrap();
+        source.set_len(8 * 1024 * 1024).unwrap();
+        source.write_all_at(b"first", 0).unwrap();
+        source.write_all_at(b"last", 7 * 1024 * 1024).unwrap();
+        source.sync_all().unwrap();
+        // The source is opened read-only just as a disk lease opens it.
+        let source = File::open(dir.path().join("original")).unwrap();
+        #[cfg(target_os = "macos")]
+        let stage = match unix::clone_stage(dir.path(), &source).unwrap() {
+            Some(stage) => {
+                eprintln!("native filesystem clone succeeded");
+                stage
+            }
+            None => stage_image(dir.path(), &source).unwrap(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let stage = stage_image(dir.path(), &source).unwrap();
+        let staged = File::options().read(true).write(true).open(&stage).unwrap();
+        assert_eq!(staged.metadata().unwrap().len(), source.metadata().unwrap().len());
+        assert!(!stamp(&source.metadata().unwrap()).same_file(&stamp(&staged.metadata().unwrap())));
+        assert!(private(&staged.metadata().unwrap()));
+        let mut block = [0; 5];
+        staged.read_exact_at(&mut block, 0).unwrap();
+        assert_eq!(&block, b"first");
+        staged.read_exact_at(&mut block[..4], 7 * 1024 * 1024).unwrap();
+        assert_eq!(&block[..4], b"last");
+        staged.read_exact_at(&mut block, 1024 * 1024).unwrap();
+        assert_eq!(block, [0; 5]);
+        staged.write_all_at(b"other", 0).unwrap();
+        source.read_exact_at(&mut block, 0).unwrap();
+        assert_eq!(&block, b"first");
+        let path = stage.to_path_buf();
+        drop(staged);
+        drop(stage);
+        assert!(!path.exists());
     }
 }

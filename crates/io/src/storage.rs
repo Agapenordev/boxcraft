@@ -1744,10 +1744,7 @@ mod platform {
         if stamp(&src)? != lease.stamp {
             return Err(Error::Disk("Disk changed before snapshot preparation. Reload and retry.".into()));
         }
-        let stage = tempfile::Builder::new().prefix("snapshot-").tempfile_in(&lease.dir)?;
-        os::copy_image(&lease.dir, &src, stage.as_file())?;
-        stage.as_file().sync_all()?;
-        Ok(stage.into_temp_path())
+        os::stage_image(&lease.dir, &src)
     }
 
     pub(super) fn snapshot(lease: &DiskLease, name: &str, action: SnapshotAction) -> Result<(), Error> {
