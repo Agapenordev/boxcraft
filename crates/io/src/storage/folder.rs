@@ -50,7 +50,7 @@ fn with_id(name: &str, prefix: &str, suffix: &str) -> bool {
 
 /// A staging file `craft_atomic::atomic_write` creates beside `snapshots.json`:
 /// `.snapshots.json.<pid>-<n>.craft_tmp`, where `<pid>` and `<n>` are canonical decimal integers.
-fn is_snapshots_craft_tmp(name: &str) -> bool {
+pub(super) fn is_snapshots_craft_tmp(name: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
     let Some(tail) = name.strip_prefix(".snapshots.json.").and_then(|rest| rest.strip_suffix(".craft_tmp")) else {
         return false;

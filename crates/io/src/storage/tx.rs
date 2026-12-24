@@ -276,15 +276,12 @@ fn clean_stray_staging(dir: &Path) -> Result<(), Error> {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if is_staging_entry(name) {
+        if is_staging_entry(name) || super::folder::is_snapshots_craft_tmp(name) {
             let path = entry.path();
             drop(private_file(&path)?);
             fs::remove_file(&path)?;
             removed = true;
         }
-    }
-    if craft_atomic::sweep_temp_files(dir, std::time::Duration::ZERO)? > 0 {
-        removed = true;
     }
     if removed {
         os::sync_dir(dir)?;
@@ -485,7 +482,9 @@ pub(super) fn recover(dir: &Path) -> Result<(), Error> {
     os::sync_dir(dir)?;
     fs::remove_file(&tx_path)?;
     os::sync_dir(dir)?;
-    clean_stray_staging(dir)?;
+    // Best-effort sweep of scratch files after the transaction is durably retired: a cleanup
+    // failure here must never report a committed transaction as failed or trigger rollback.
+    let _ = clean_stray_staging(dir);
     Ok(())
 }
 
@@ -711,6 +710,7 @@ mod tests {
             write(name, b"partial");
         }
         write("snapshot-unfinished", b"foreign");
+        write(".notes.12345-0.craft_tmp", b"other-temp");
         write("disk.qcow2", b"published");
 
         recover(dir).unwrap();
@@ -718,6 +718,7 @@ mod tests {
             assert!(!dir.join(name).exists(), "{name} should have been swept");
         }
         assert_eq!(fs::read(dir.join("snapshot-unfinished")).unwrap(), b"foreign");
+        assert_eq!(fs::read(dir.join(".notes.12345-0.craft_tmp")).unwrap(), b"other-temp");
         assert_eq!(fs::read(dir.join("disk.qcow2")).unwrap(), b"published");
 
         // Roll-forward also sweeps any scratch temp files left after the commit point.
