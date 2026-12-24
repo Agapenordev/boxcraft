@@ -361,6 +361,36 @@ mod tests {
     }
 
     #[test]
+    fn browser_uses_server_capabilities_regardless_of_its_host_platform() {
+        for (os, arch, backend) in [
+            ("linux", "x86_64", BackendStatus::Available),
+            ("macos", "aarch64", BackendStatus::NativeReady),
+            ("windows", "x86_64", BackendStatus::NativeReady),
+        ] {
+            let (mut report, machines, id) = sample_host(true);
+            report.host.os = os.into();
+            report.host.arch = arch.into();
+            report.host.status = backend;
+            let disk = machines[0].disk.clone();
+            let mut host = ConnectedHost {
+                server: ServerUrl::parse("https://vm-host.example.com").unwrap(),
+                report,
+                machines,
+                selected: Some(id),
+                checked: Some(CheckedStatus {
+                    status: MachineStatus { id, state: Some("off".into()), disk },
+                    checked_at_secs: 100.0,
+                }),
+            };
+            assert_eq!(host.controls_for(id, 101.0), &[RemoteControl::Start]);
+            host.checked.as_mut().unwrap().status.state = Some("running".into());
+            assert!(host.controls_for(id, 101.0).contains(&RemoteControl::Shutdown));
+            host.report.operations.power = false;
+            assert!(host.controls_for(id, 101.0).is_empty());
+        }
+    }
+
+    #[test]
     fn refuses_cleartext_http_for_non_loopback_hosts_and_clears_token_on_disconnect() {
         let mut state = AppState::new("http://vm-host.example.com:8698".into());
         state.token_input = Zeroizing::new("0123456789abcdef0123456789abcdef".into());

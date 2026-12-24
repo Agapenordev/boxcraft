@@ -479,8 +479,13 @@ impl Server {
             return Err(Response::error(400, "Unsupported provider protocol version", cors_origin));
         }
         let _one = self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let result = boxcraft_provider::execute(req.command, self.library.clone(), self.allow_power)
-            .map_err(|error| error.to_string());
+        let result = boxcraft_provider::execute(
+            req.command,
+            self.library.clone(),
+            self.allow_power,
+            boxcraft_provider::Lifetime::Persistent,
+        )
+        .map_err(|error| error.to_string());
         let mut reply = Reply { version: PROTOCOL_VERSION, result };
         let encoded = serde_json::to_vec(&reply)
             .map_err(|_| Response::error(503, "Failed to encode provider reply", cors_origin.clone()))?;
@@ -658,6 +663,44 @@ mod tests {
         assert_eq!(status, 200);
         let reply: Reply = serde_json::from_str(&resp).unwrap();
         assert!(reply.result.is_err());
+    }
+
+    #[test]
+    fn authenticated_persistent_server_reports_native_host_power_capability() {
+        let (port, _dir, id) = start_test_server(true, Vec::new(), false);
+        let body = serde_json::to_string(&Request::new(Operation::Host {})).unwrap();
+        let (status, _, resp) = exchange(
+            port,
+            &format!(
+                "POST {RPC_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert_eq!(status, 200);
+        let reply: Reply = serde_json::from_str(&resp).unwrap();
+        let result = reply.result.unwrap();
+        let supported = matches!(
+            (std::env::consts::OS, std::env::consts::ARCH),
+            ("linux", "x86_64") | ("macos", "aarch64") | ("windows", "x86_64")
+        );
+        assert_eq!(result["operations"]["managed_state"], supported);
+        assert_eq!(result["operations"]["power"], supported);
+        let body = serde_json::to_string(&Request::new(Operation::Status { id })).unwrap();
+        let (status, _, resp) = exchange(
+            port,
+            &format!(
+                "POST {RPC_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert_eq!(status, 200);
+        let reply: Reply = serde_json::from_str(&resp).unwrap();
+        let result = reply.result.unwrap();
+        if supported {
+            assert_eq!(result["state"], "off");
+        } else {
+            assert!(result["state"].is_null());
+        }
     }
 
     #[test]
