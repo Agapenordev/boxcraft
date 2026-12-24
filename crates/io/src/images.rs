@@ -1,5 +1,18 @@
 use super::Image;
 use boxcraft_model::Architecture;
+
+/// A direct ISO is exactly the downloaded bytes, unlike a disc extracted from an archive.
+const fn direct_iso(
+    id: &'static str,
+    name: &'static str,
+    arch: Architecture,
+    url: &'static str,
+    filename: &'static str,
+    size: u64,
+    sha256: &'static str,
+) -> Image {
+    Image { id, name, arch, url, download_size: size, sha256, filename, iso_size: size, iso_sha256: sha256 }
+}
 pub static IMAGES: &[Image] = &[
     // Popular installers
     Image {
@@ -466,28 +479,24 @@ pub static IMAGES: &[Image] = &[
         iso_sha256: "c48a9dcf4b8e22f44e268a9879745f0bd88c061195ac584e6ef2deb0477f81fb",
     },
     // Older releases
-    Image {
-        id: "android-bliss-14-foss",
-        name: "Android (Bliss OS 14.10.3 FOSS)",
-        arch: Architecture::X86_64,
-        url: "https://downloads.sourceforge.net/project/blissos-x86/Official/BlissOS14/FOSS/Generic/Bliss-v14.10.3-x86_64-OFFICIAL-foss-20240911.iso",
-        download_size: 2009071616,
-        sha256: "a183444fe7742f9ad36bcc29c99ec88fed8ef628949562441aa6c48597e7d681",
-        filename: "Bliss-v14.10.3-x86_64-OFFICIAL-foss-20240911.iso",
-        iso_size: 2009071616,
-        iso_sha256: "a183444fe7742f9ad36bcc29c99ec88fed8ef628949562441aa6c48597e7d681",
-    },
-    Image {
-        id: "ubuntu",
-        name: "Ubuntu Desktop 24.04.5.1 LTS",
-        arch: Architecture::X86_64,
-        url: "https://releases.ubuntu.com/24.04/ubuntu-24.04.5.1-desktop-amd64.iso",
-        download_size: 6250332160,
-        sha256: "4da4a0c9035da8e68a59a838674f403f0a54472c78a83b4fb7f78d03588f85a7",
-        filename: "ubuntu-24.04.5.1-desktop-amd64.iso",
-        iso_size: 6250332160,
-        iso_sha256: "4da4a0c9035da8e68a59a838674f403f0a54472c78a83b4fb7f78d03588f85a7",
-    },
+    direct_iso(
+        "android-bliss-14-foss",
+        "Android (Bliss OS 14.10.3 FOSS)",
+        Architecture::X86_64,
+        "https://downloads.sourceforge.net/project/blissos-x86/Official/BlissOS14/FOSS/Generic/Bliss-v14.10.3-x86_64-OFFICIAL-foss-20240911.iso",
+        "Bliss-v14.10.3-x86_64-OFFICIAL-foss-20240911.iso",
+        2009071616,
+        "a183444fe7742f9ad36bcc29c99ec88fed8ef628949562441aa6c48597e7d681",
+    ),
+    direct_iso(
+        "ubuntu",
+        "Ubuntu Desktop 24.04.5.1 LTS",
+        Architecture::X86_64,
+        "https://releases.ubuntu.com/24.04/ubuntu-24.04.5.1-desktop-amd64.iso",
+        "ubuntu-24.04.5.1-desktop-amd64.iso",
+        6250332160,
+        "4da4a0c9035da8e68a59a838674f403f0a54472c78a83b4fb7f78d03588f85a7",
+    ),
     Image {
         id: "ubuntu-arm",
         name: "Ubuntu Desktop 24.04.5 LTS",
@@ -566,3 +575,27 @@ pub static IMAGES: &[Image] = &[
         iso_sha256: "0793b987858dba46cb9e0727ad5fa8e819caff055d6d8ca703dff355fb4383cc",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_direct_catalog_iso_round_trips_its_metadata() {
+        // Direct media must have the same checksum and size before and after downloading.
+        // The ZIP entry describes a different, extracted ISO and does not use this constructor.
+        for entry in IMAGES.iter().filter(|entry| !entry.url.ends_with(".zip")) {
+            let entry = std::hint::black_box(entry);
+            let rebuilt = direct_iso(
+                entry.id,
+                entry.name,
+                entry.arch,
+                entry.url,
+                entry.filename,
+                entry.download_size,
+                entry.sha256,
+            );
+            assert_eq!(serde_json::to_value(rebuilt).unwrap(), serde_json::to_value(entry).unwrap(), "{}", entry.id);
+        }
+    }
+}
