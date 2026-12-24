@@ -27,6 +27,25 @@ pub(super) fn replace(stage: tempfile::TempPath, target: &Path) -> io::Result<()
     Ok(())
 }
 
+/// Attempt a filesystem copy-on-write clone into a new name, never a full
+/// copy. The caller can then use a format-aware conversion when unavailable.
+pub(super) fn try_reflink_stage(dir: &Path, src: &File) -> Result<Option<tempfile::TempPath>, Error> {
+    #[cfg(target_os = "macos")]
+    return unix::clone_stage(dir, src);
+    #[cfg(target_os = "linux")]
+    {
+        let stage = tempfile::Builder::new().prefix("clone-").tempfile_in(dir)?;
+        if unix::try_reflink(src, stage.as_file())? {
+            stage.as_file().sync_all()?;
+            return Ok(Some(stage.into_temp_path()));
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = (dir, src);
+    #[cfg(not(target_os = "macos"))]
+    Ok(None)
+}
+
 /// A private, independently writable staging image. On APFS this shares
 /// unchanged filesystem blocks, just as Linux's FICLONE path does.
 pub(super) fn stage_image(dir: &Path, src: &File) -> Result<tempfile::TempPath, Error> {
@@ -231,13 +250,20 @@ mod unix {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn try_reflink(src: &File, dst: &File) -> Result<bool, Error> {
+        match rustix::fs::ioctl_ficlone(dst, src) {
+            Ok(()) => Ok(true),
+            Err(Errno::NOTSUP | Errno::NOTTY | Errno::INVAL | Errno::XDEV | Errno::NOSYS) => Ok(false),
+            Err(e) => Err(io::Error::from(e).into()),
+        }
+    }
+
     /// A private working copy of an image in `dir`: a reflink where the file system has one, else its data ranges.
     pub fn copy_image(dir: &Path, src: &File, dst: &File) -> Result<(), Error> {
         #[cfg(target_os = "linux")]
-        match rustix::fs::ioctl_ficlone(dst, src) {
-            Ok(()) => return Ok(()),
-            Err(Errno::NOTSUP | Errno::NOTTY | Errno::INVAL | Errno::XDEV | Errno::NOSYS) => {}
-            Err(e) => return Err(io::Error::from(e).into()),
+        if try_reflink(src, dst)? {
+            return Ok(());
         }
         sparse_copy(dir, src, dst)
     }
