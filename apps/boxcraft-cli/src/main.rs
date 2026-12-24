@@ -529,6 +529,8 @@ enum Command {
     /// Files go to the captures folder inside the machine's private folder and stop at 256 MiB.
     /// They hold everything the guest sent and received, including passwords and personal data
     /// sent without encryption. Keep them private. Delete takes the file name that list prints.
+    /// Each finished capture is listed with its frame count, first and last frame time, bytes and
+    /// most common protocols, or the reason it has none.
     CaptureTraffic { id: MachineId, action: Traffic, name: Option<String> },
     /// Copy one host file of up to 64 MiB to a new path in a running disk guest.
     /// The guest must run qemu-guest-agent.
@@ -1650,16 +1652,15 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
         }
         Command::CaptureTraffic { id, action, name } => {
             let manager = open()?;
-            let captures = match (action, name) {
-                (Traffic::Delete, Some(name)) => {
-                    manager.delete_capture(id, &name)?;
-                    manager.captures(id)?
-                }
+            match (action, name) {
+                (Traffic::Delete, Some(name)) => manager.delete_capture(id, &name)?,
                 (Traffic::Delete, None) => return Err("Enter the capture's file name".into()),
                 (_, Some(_)) => return Err("Only delete takes a file name".into()),
-                (Traffic::List, None) => manager.captures(id)?,
-                (action, None) => manager.capture_traffic(id, matches!(action, Traffic::Start))?,
-            };
+                (Traffic::List, None) => {}
+                (action, None) => drop(manager.capture_traffic(id, matches!(action, Traffic::Start))?),
+            }
+            // Each finished capture carries its summary, or the reason it has none.
+            let captures = manager.summarized_captures(id)?;
             json!({"id":id,"folder":manager.captures_dir(id)?,"limit_bytes":boxcraft_engine::CAPTURE_LIMIT,"captures":captures})
         }
         Command::SendFile { id, file, guest_path } => {
