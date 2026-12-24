@@ -38,6 +38,7 @@ const GUEST_OS: &[&str] = &[
     "openSUSE Leap",
     "openSUSE Tumbleweed",
     "Linux",
+    "Android",
     "FreeBSD",
     "FreeDOS",
     "macOS",
@@ -543,6 +544,9 @@ impl Editor {
         }
         if self.firmware == old.firmware {
             self.firmware = next.firmware;
+        }
+        if self.display == old.display {
+            self.display = next.display;
         }
         // Only Windows 11 media suggests these two, and only when this host has both.
         if self.secure_boot == old.secure_boot {
@@ -2135,6 +2139,22 @@ mod tests {
         assert_eq!(config.cpus, 4);
         assert_eq!(config.memory_mib, 6144);
         assert_eq!(config.network, Network::HostOnly);
+    }
+
+    #[test]
+    fn a_media_display_suggestion_does_not_replace_a_manual_choice() {
+        use super::DisplayAdapter;
+        let mut editor = Editor::new(None, Definition::default());
+        let android = || {
+            let mut next = plan("Android", 2);
+            next.config.display = DisplayAdapter::Vga;
+            next
+        };
+        editor.suggest("android.iso".into(), android());
+        assert_eq!(editor.definition().unwrap().display, DisplayAdapter::Vga);
+        editor.display = DisplayAdapter::Virtio;
+        editor.suggest("other-android.iso".into(), android());
+        assert_eq!(editor.definition().unwrap().display, DisplayAdapter::Virtio);
     }
 
     #[test]
