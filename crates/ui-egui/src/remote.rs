@@ -675,6 +675,7 @@ mod tests {
                     start_from_disk: false,
                     power: false,
                     preview: false,
+                    input: false,
                 },
             },
             machines: vec![def(id), def(second)],

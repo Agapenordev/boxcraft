@@ -29,6 +29,7 @@ pub struct Config {
     pub library: Option<PathBuf>,
     pub allow_power: bool,
     pub allow_preview: bool,
+    pub allow_input: bool,
     pub allow_origins: Vec<String>,
     pub static_dir: Option<PathBuf>,
 }
@@ -74,6 +75,7 @@ struct Server {
     library: Option<PathBuf>,
     allow_power: bool,
     allow_preview: bool,
+    allow_input: bool,
     token: Zeroizing<String>,
     loopback_only: bool,
     port: u16,
@@ -95,6 +97,7 @@ pub fn serve(config: Config) -> Result<(), Failure> {
             "static_ui": server.static_dir.is_some(),
             "allow_power": server.allow_power,
             "allow_preview": server.allow_preview,
+            "allow_input": server.allow_input,
         })
     );
     server.run(listener);
@@ -142,6 +145,7 @@ fn prepare(config: Config) -> Result<(Server, TcpListener), Failure> {
         library: config.library,
         allow_power: config.allow_power,
         allow_preview: config.allow_preview,
+        allow_input: config.allow_input,
         token,
         loopback_only: config.listen.ip().is_loopback(),
         port,
@@ -488,6 +492,7 @@ impl Server {
             self.library.clone(),
             self.allow_power,
             self.allow_preview,
+            self.allow_input,
             boxcraft_provider::Lifetime::Persistent,
         )
         .map_err(|error| error.to_string());
@@ -550,12 +555,22 @@ mod tests {
         allow_origins: Vec<String>,
         with_static: bool,
     ) -> (u16, TempDir, boxcraft_engine::MachineId) {
-        start_test_server_with_preview(allow_power, false, allow_origins, with_static)
+        start_test_server_with_grants(allow_power, false, false, allow_origins, with_static)
     }
 
     fn start_test_server_with_preview(
         allow_power: bool,
         allow_preview: bool,
+        allow_origins: Vec<String>,
+        with_static: bool,
+    ) -> (u16, TempDir, boxcraft_engine::MachineId) {
+        start_test_server_with_grants(allow_power, allow_preview, false, allow_origins, with_static)
+    }
+
+    fn start_test_server_with_grants(
+        allow_power: bool,
+        allow_preview: bool,
+        allow_input: bool,
         allow_origins: Vec<String>,
         with_static: bool,
     ) -> (u16, TempDir, boxcraft_engine::MachineId) {
@@ -585,6 +600,7 @@ mod tests {
             library: Some(library),
             allow_power,
             allow_preview,
+            allow_input,
             allow_origins,
             static_dir,
         })
@@ -614,6 +630,7 @@ mod tests {
             library: None,
             allow_power: false,
             allow_preview: false,
+            allow_input: false,
             allow_origins: Vec::new(),
             static_dir: None,
         });
@@ -735,12 +752,47 @@ mod tests {
         };
         let (port, _dir, id) = start_test_server(true, Vec::new(), false);
         assert_eq!(request(port, Operation::Host {}).unwrap()["operations"]["preview"], false);
-        assert!(request(port, Operation::Preview { id }).unwrap_err().contains("not enabled"));
-        let (port, _dir, _) = start_test_server_with_preview(false, true, Vec::new(), false);
+        assert_eq!(request(port, Operation::Host {}).unwrap()["operations"]["input"], false);
+        assert!(request(port, Operation::Preview { id, if_none_match: None }).unwrap_err().contains("not enabled"));
+        assert!(
+            request(port, Operation::SendKey { id, key: "enter".into(), confirm: false })
+                .unwrap_err()
+                .contains("not enabled")
+        );
+        let (port, _dir, id) = start_test_server_with_preview(false, true, Vec::new(), false);
         let host = request(port, Operation::Host {}).unwrap();
         assert_eq!(host["operations"]["preview"], host["operations"]["managed_state"]);
+        assert_eq!(host["operations"]["input"], false);
         assert_eq!(host["operations"]["power"], false);
-        assert!(request(port, Operation::Preview { id }).is_err());
+        assert!(request(port, Operation::Preview { id, if_none_match: None }).is_err());
+        assert!(
+            request(port, Operation::SendKey { id, key: "enter".into(), confirm: false })
+                .unwrap_err()
+                .contains("not enabled")
+        );
+
+        let (port, _dir, id) = start_test_server_with_grants(false, true, true, Vec::new(), false);
+        let host = request(port, Operation::Host {}).unwrap();
+        assert_eq!(host["operations"]["input"], host["operations"]["managed_state"]);
+        assert_eq!(host["operations"]["interactive_console"], host["operations"]["managed_state"]);
+        if host["operations"]["managed_state"] == true {
+            assert!(
+                request(port, Operation::SendKey { id, key: "ctrl+alt+delete".into(), confirm: false })
+                    .unwrap_err()
+                    .contains("confirm")
+            );
+            assert!(
+                request(
+                    port,
+                    Operation::SendKey {
+                        id: boxcraft_engine::MachineId::new_v4(),
+                        key: "enter".into(),
+                        confirm: false
+                    }
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -903,6 +955,7 @@ mod tests {
             library: None,
             allow_power: false,
             allow_preview: false,
+            allow_input: false,
             allow_origins: vec!["https://web.example.com/with-path".into()],
             static_dir: None,
         });
@@ -917,6 +970,7 @@ mod tests {
             library: None,
             allow_power: false,
             allow_preview: false,
+            allow_input: false,
             allow_origins: Vec::new(),
             static_dir: Some(empty_dir),
         });
@@ -929,6 +983,7 @@ mod tests {
             library: None,
             allow_power: false,
             allow_preview: false,
+            allow_input: false,
             allow_origins: Vec::new(),
             static_dir: Some(short_path),
         });
@@ -946,6 +1001,7 @@ mod tests {
             library: None,
             allow_power: false,
             allow_preview: false,
+            allow_input: false,
             allow_origins: Vec::new(),
             static_dir: Some(web_dir),
         });

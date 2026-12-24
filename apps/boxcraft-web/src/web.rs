@@ -122,7 +122,7 @@ fn spawn_request(ctx: egui::Context, inbox: Rc<RefCell<VecDeque<Incoming>>>, out
                 .await;
                 Incoming::Connected { generation, server, result }
             }
-            Outgoing::CheckStatus { generation, server, token, id } => {
+            Outgoing::CheckStatus { generation, server, token, id, background } => {
                 // Record the observation start time before the RPC so request latency counts toward
                 // the 15-second freshness window.
                 let now_secs = js_sys::Date::now() / 1000.0;
@@ -132,16 +132,17 @@ fn spawn_request(ctx: egui::Context, inbox: Rc<RefCell<VecDeque<Incoming>>>, out
                         .map_err(|error| format!("Invalid status reply: {error}"))
                 }
                 .await;
-                Incoming::Status { generation, id, now_secs, result }
+                Incoming::Status { generation, id, now_secs, background, result }
             }
-            Outgoing::Preview { generation, server, token, id } => {
+            Outgoing::Preview { generation, server, token, id, if_none_match, live } => {
                 let result = async {
-                    let value = rpc_call(&server, &token, Operation::Preview { id }).await?;
+                    let value = rpc_call(&server, &token, Operation::Preview { id, if_none_match }).await?;
                     serde_json::from_value::<boxcraft_remote::GuestPreview>(value)
                         .map_err(|error| format!("Invalid guest preview: {error}"))
                 }
                 .await;
-                Incoming::Preview { generation, id, result }
+                let now_secs = js_sys::Date::now() / 1000.0;
+                Incoming::Preview { generation, id, now_secs, live, result }
             }
             Outgoing::Control { generation, server, token, id, target_name, control } => {
                 let label = control.label();
@@ -154,6 +155,18 @@ fn spawn_request(ctx: egui::Context, inbox: Rc<RefCell<VecDeque<Incoming>>>, out
                 }
                 .await;
                 Incoming::Controlled { generation, label, target_name, result }
+            }
+            Outgoing::Input { generation, server, token, id, label, operation } => {
+                let result = async {
+                    let val = rpc_call(&server, &token, operation).await?;
+                    if val.get("id") != Some(&json!(id)) {
+                        return Err("Server acknowledged input for a different machine.".into());
+                    }
+                    Ok(())
+                }
+                .await;
+                let now_secs = js_sys::Date::now() / 1000.0;
+                Incoming::InputSent { generation, id, label, now_secs, result }
             }
         };
         inbox.borrow_mut().push_back(event);
@@ -184,6 +197,12 @@ async fn rpc_call(server: &ServerUrl, token: &str, operation: Operation) -> Resu
     let response: web_sys::Response =
         resp_value.dyn_into().map_err(|_| "Unexpected fetch response object".to_owned())?;
     let status = response.status();
+    if let Ok(Some(len_header)) = response.headers().get("content-length")
+        && let Ok(declared) = len_header.trim().parse::<usize>()
+        && declared >= boxcraft_remote::MAX_REPLY
+    {
+        return Err("Server reply exceeds the protocol size limit.".into());
+    }
     let text_promise = response.text().map_err(|e| format!("Failed reading response body: {e:?}"))?;
     let text = JsFuture::from(text_promise)
         .await

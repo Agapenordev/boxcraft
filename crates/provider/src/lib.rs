@@ -1,8 +1,9 @@
 //! Bounded, one-request protocol behind OS-owned SSH authentication.
 use boxcraft_engine::{Control, Host, Machine, MachineId, Manager, Passthrough, Status};
 pub use boxcraft_remote::{
-    BackendStatus, Capabilities, GuestPreview, HostReport, MAX_REPLY, MAX_REQUEST, MachineStatus, Operation,
-    PROTOCOL_VERSION, Power, RemoteControl, Reply, Request, ServerHost,
+    BackendStatus, Capabilities, GuestPreview, HostReport, MAX_REMOTE_TEXT_CHARS, MAX_REPLY, MAX_REQUEST,
+    MachineStatus, Operation, PROTOCOL_VERSION, Power, RemoteControl, RemotePointerButton, Reply, Request, ServerHost,
+    canonicalize_remote_key, validate_remote_text,
 };
 use craft_jsonrpc::{LineError, read_line};
 use serde::Serialize;
@@ -430,7 +431,7 @@ fn exchange(
         if req.version != VERSION {
             return Err("Unsupported provider protocol version".into());
         }
-        execute(req.command, library, allow_power, false, Lifetime::SingleRequest)
+        execute(req.command, library, allow_power, false, false, Lifetime::SingleRequest)
     })();
     let mut reply = Reply { version: VERSION, result: result.map_err(|err| err.to_string()) };
     if serde_json::to_vec(&reply)?.len() >= MAX_REPLY {
@@ -462,12 +463,14 @@ pub fn execute(
     library: Option<PathBuf>,
     allow_power: bool,
     allow_preview: bool,
+    allow_input: bool,
     lifetime: Lifetime,
 ) -> Result<Value, Error> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let managed_state = managed_provider(os, arch);
     let power_enabled = provider_power(os, arch, lifetime, allow_power);
     let preview_enabled = managed_state && allow_preview && lifetime == Lifetime::Persistent;
+    let input_enabled = managed_state && allow_input && lifetime == Lifetime::Persistent;
     match operation {
         Operation::Host {} => {
             let host = Host::probe();
@@ -477,7 +480,8 @@ pub fn execute(
                 "host": host,
                 "operations": {
                     "list": true, "status": true, "managed_state": managed_state,
-                    "start_from_disk": start_from_disk, "power": power_enabled, "preview": preview_enabled, "interactive_console": false
+                    "start_from_disk": start_from_disk, "power": power_enabled, "preview": preview_enabled,
+                    "input": input_enabled, "interactive_console": preview_enabled && input_enabled
                 },
             }))
         }
@@ -488,14 +492,53 @@ pub fn execute(
             let state = if managed_state { Some(manager.machine_state(id)?) } else { None };
             Ok(json!({"id": id, "state": state, "install": manager.install_state(id), "disk": machine.disk }))
         }
-        Operation::Preview { id } => {
+        Operation::Preview { id, if_none_match } => {
             if !preview_enabled {
                 return Err("Remote preview is not enabled on this server or supported by its host backend.".into());
             }
             let manager = Manager::open(library)?;
             manager.get(id)?;
             let frame = manager.capture(id)?;
-            Ok(json!(GuestPreview::from_rgba(id, frame.width, frame.height, &frame.pixels)?))
+            Ok(json!(GuestPreview::from_rgba_if_changed(
+                id,
+                frame.width,
+                frame.height,
+                &frame.pixels,
+                if_none_match.as_deref(),
+            )?))
+        }
+        Operation::SendKey { .. } | Operation::TypeText { .. } | Operation::Click { .. } | Operation::Scroll { .. }
+            if !input_enabled =>
+        {
+            Err("Remote guest input is not enabled on this server or supported by its host backend.".into())
+        }
+        Operation::SendKey { id, key, confirm } => {
+            let (canonical, needs_confirm) = canonicalize_remote_key(&key)?;
+            let manager = Manager::open(library)?;
+            manager.get(id)?;
+            let parsed: boxcraft_engine::GuestKey = canonical.parse()?;
+            manager.send_key(id, &parsed, confirm && needs_confirm)?;
+            Ok(json!({"id": id, "sent": parsed.name()}))
+        }
+        Operation::TypeText { id, text } => {
+            validate_remote_text(&text)?;
+            let manager = Manager::open(library)?;
+            manager.get(id)?;
+            let typed = manager.type_text(id, &text)?;
+            Ok(json!({"id": id, "typed": typed}))
+        }
+        Operation::Click { id, x, y, button, count } => {
+            let manager = Manager::open(library)?;
+            manager.get(id)?;
+            let btn: boxcraft_engine::PointerButton = button.as_str().parse()?;
+            manager.click(id, x, y, btn, count)?;
+            Ok(json!({"id": id, "clicked": [x, y], "button": btn.name(), "count": count}))
+        }
+        Operation::Scroll { id, x, y, dy } => {
+            let manager = Manager::open(library)?;
+            manager.get(id)?;
+            manager.scroll(id, x, y, dy)?;
+            Ok(json!({"id": id, "scrolled": [x, y], "dy": dy}))
         }
         Operation::Start { .. } | Operation::Power { .. } if !power_enabled => {
             Err("Remote power is not enabled on this server or supported by its host backend.".into())
@@ -566,14 +609,83 @@ mod tests {
         let granted = operation(use_library(), true, Operation::Host {}).unwrap();
         let expected = provider_power(std::env::consts::OS, std::env::consts::ARCH, Lifetime::SingleRequest, true);
         assert_eq!(granted["operations"]["power"], expected);
-        let persistent = execute(Operation::Host {}, use_library(), true, false, Lifetime::Persistent).unwrap();
+        let persistent = execute(Operation::Host {}, use_library(), true, false, false, Lifetime::Persistent).unwrap();
         let supported = managed_provider(std::env::consts::OS, std::env::consts::ARCH);
         assert_eq!(persistent["operations"]["power"], supported);
         assert_eq!(persistent["operations"]["preview"], false);
-        let preview = execute(Operation::Host {}, use_library(), false, true, Lifetime::Persistent).unwrap();
+        assert_eq!(persistent["operations"]["input"], false);
+        let preview = execute(Operation::Host {}, use_library(), false, true, false, Lifetime::Persistent).unwrap();
         assert_eq!(preview["operations"]["preview"], supported);
         assert_eq!(preview["operations"]["power"], false);
-        assert!(execute(Operation::Preview { id }, use_library(), true, false, Lifetime::Persistent).is_err());
+        assert_eq!(preview["operations"]["input"], false);
+        assert_eq!(preview["operations"]["interactive_console"], false);
+        let input_only = execute(Operation::Host {}, use_library(), false, false, true, Lifetime::Persistent).unwrap();
+        assert_eq!(input_only["operations"]["input"], supported);
+        assert_eq!(input_only["operations"]["preview"], false);
+        assert_eq!(input_only["operations"]["power"], false);
+        let both = execute(Operation::Host {}, use_library(), false, true, true, Lifetime::Persistent).unwrap();
+        assert_eq!(both["operations"]["interactive_console"], supported);
+        assert!(
+            execute(
+                Operation::Preview { id, if_none_match: None },
+                use_library(),
+                true,
+                false,
+                true,
+                Lifetime::Persistent
+            )
+            .is_err()
+        );
+        assert!(
+            execute(
+                Operation::SendKey { id, key: "enter".into(), confirm: false },
+                use_library(),
+                true,
+                true,
+                false,
+                Lifetime::Persistent
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("not enabled")
+        );
+        if supported {
+            assert!(
+                execute(
+                    Operation::SendKey { id, key: "Ctrl+Alt+Shift+Del".into(), confirm: false },
+                    use_library(),
+                    false,
+                    false,
+                    true,
+                    Lifetime::Persistent
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("confirm")
+            );
+            assert!(
+                execute(
+                    Operation::TypeText { id, text: "a".repeat(MAX_REMOTE_TEXT_CHARS + 1) },
+                    use_library(),
+                    false,
+                    false,
+                    true,
+                    Lifetime::Persistent
+                )
+                .is_err()
+            );
+            assert!(
+                execute(
+                    Operation::TypeText { id, text: "echo hi\n".into() },
+                    use_library(),
+                    false,
+                    false,
+                    true,
+                    Lifetime::Persistent
+                )
+                .is_err()
+            );
+        }
         let ready = matches!(persistent["host"]["status"]["state"].as_str(), Some("available" | "native_ready"));
         assert_eq!(persistent["operations"]["start_from_disk"], supported && ready);
         assert!(operation(use_library(), false, Operation::Status { id: MachineId::new_v4() }).is_err());

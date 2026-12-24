@@ -28,8 +28,10 @@ if [[ -n "${GITHUB_ACTIONS:-}" && -c /dev/kvm ]]; then
   # Run as the unprivileged job user with its runner-only KVM group.
   sudo usermod -aG kvm "$(id -un)"
   sg kvm -c "python3 scripts/smoke-provider.py '$cli' '$bin/boxcraft-server' --skip-no-kvm"
+  sg kvm -c "python3 scripts/smoke-web-remote.py '$cli' '$bin/boxcraft-server' --skip-no-kvm"
 else
   python3 scripts/smoke-provider.py "$cli" "$bin/boxcraft-server" --skip-no-kvm
+  python3 scripts/smoke-web-remote.py "$cli" "$bin/boxcraft-server" --skip-no-kvm
 fi
 step 'Send real requests to the local REST API and drive a guest with it'
 if [[ -n "${GITHUB_ACTIONS:-}" && -c /dev/kvm ]]; then

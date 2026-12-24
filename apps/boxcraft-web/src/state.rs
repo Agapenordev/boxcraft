@@ -5,14 +5,20 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 use boxcraft_model::{Machine, MachineId};
 use boxcraft_remote::{
-    BackendStatus, GuestPreview, HostReport, MachineStatus, Operation, PROTOCOL_VERSION, RemoteControl, Reply, Request,
-    ServerUrl, available_controls,
+    BackendStatus, GuestPreview, HostReport, LIVE_PREVIEW_INTERVAL_SECS, MachineStatus, Operation, PROTOCOL_VERSION,
+    RemoteControl, RemotePointerButton, Reply, Request, ServerUrl, available_controls, canonicalize_remote_key,
+    validate_remote_text,
 };
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-/// Status older than 15 seconds cannot authorize a remote power or start command.
+/// Status older than 15 seconds cannot authorize a remote power, preview, or input command.
 pub const STATUS_MAX_AGE_SECS: f64 = 15.0;
+/// Proactive background status renewal threshold during live refresh so healthy connections renew
+/// before the 15-second hard expiry without unmounting the input panel.
+const LIVE_STATUS_RENEW_REMAINING_SECS: f64 = 3.0;
+/// Watchdog deadline for an in-flight background live poll.
+const LIVE_POLL_TIMEOUT_SECS: f64 = 15.0;
 
 pub struct CheckedStatus {
     pub status: MachineStatus,
@@ -54,6 +60,10 @@ pub struct PreviewFrame {
     pub id: MachineId,
     pub width: usize,
     pub height: usize,
+    pub source_width: usize,
+    pub source_height: usize,
+    pub digest: String,
+    pub unchanged_hits: u64,
     pub rgb: Vec<u8>,
     pub texture: Option<egui::TextureHandle>,
 }
@@ -69,12 +79,15 @@ pub enum Outgoing {
         server: ServerUrl,
         token: Zeroizing<String>,
         id: MachineId,
+        background: bool,
     },
     Preview {
         generation: u64,
         server: ServerUrl,
         token: Zeroizing<String>,
         id: MachineId,
+        if_none_match: Option<String>,
+        live: bool,
     },
     Control {
         generation: u64,
@@ -84,13 +97,22 @@ pub enum Outgoing {
         target_name: String,
         control: RemoteControl,
     },
+    Input {
+        generation: u64,
+        server: ServerUrl,
+        token: Zeroizing<String>,
+        id: MachineId,
+        label: String,
+        operation: Operation,
+    },
 }
 
 pub enum Incoming {
     Connected { generation: u64, server: ServerUrl, result: Result<(HostReport, Vec<Machine>), String> },
-    Status { generation: u64, id: MachineId, now_secs: f64, result: Result<MachineStatus, String> },
-    Preview { generation: u64, id: MachineId, result: Result<GuestPreview, String> },
+    Status { generation: u64, id: MachineId, now_secs: f64, background: bool, result: Result<MachineStatus, String> },
+    Preview { generation: u64, id: MachineId, now_secs: f64, live: bool, result: Result<GuestPreview, String> },
     Controlled { generation: u64, label: &'static str, target_name: String, result: Result<(), String> },
+    InputSent { generation: u64, id: MachineId, label: String, now_secs: f64, result: Result<(), String> },
 }
 
 pub struct AppState {
@@ -98,10 +120,21 @@ pub struct AppState {
     pub token_input: Zeroizing<String>,
     pub connected: Option<ConnectedHost>,
     pub preview: Option<PreviewFrame>,
+    pub live_preview: bool,
+    pub live_poll_in_flight: bool,
+    pub live_poll_started_secs: Option<f64>,
+    pub next_live_preview_secs: Option<f64>,
+    pub text_input: String,
+    pub key_input: String,
+    pub confirm_ctrl_alt_del: bool,
     pub busy: bool,
     pub generation: u64,
     pub error: Option<String>,
     pub notice: Option<String>,
+}
+
+pub fn key_requires_confirm(raw: &str) -> bool {
+    canonicalize_remote_key(raw).is_ok_and(|(_, needs_confirm)| needs_confirm)
 }
 
 impl AppState {
@@ -111,6 +144,13 @@ impl AppState {
             token_input: Zeroizing::new(String::new()),
             connected: None,
             preview: None,
+            live_preview: false,
+            live_poll_in_flight: false,
+            live_poll_started_secs: None,
+            next_live_preview_secs: None,
+            text_input: String::new(),
+            key_input: String::new(),
+            confirm_ctrl_alt_del: false,
             busy: false,
             generation: 0,
             error: None,
@@ -118,10 +158,35 @@ impl AppState {
         }
     }
 
+    fn stop_live_preview(&mut self) {
+        self.live_preview = false;
+        self.live_poll_in_flight = false;
+        self.live_poll_started_secs = None;
+        self.next_live_preview_secs = None;
+    }
+
+    /// Supersede any in-flight background live poll so an explicit user action dispatches at once
+    /// without waiting for or colliding with the read-only poll reply.
+    fn supersede_background_poll(&mut self) {
+        if self.live_poll_in_flight {
+            self.generation = self.generation.wrapping_add(1);
+            self.live_poll_in_flight = false;
+            self.live_poll_started_secs = None;
+        }
+    }
+
+    fn clear_input_drafts(&mut self) {
+        self.text_input.clear();
+        self.key_input.clear();
+        self.confirm_ctrl_alt_del = false;
+    }
+
     pub fn disconnect(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.connected = None;
         self.preview = None;
+        self.stop_live_preview();
+        self.clear_input_drafts();
         self.token_input = Zeroizing::new(String::new());
         self.busy = false;
         self.error = None;
@@ -130,8 +195,33 @@ impl AppState {
 
     pub fn cancel_connect(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.stop_live_preview();
         self.busy = false;
         self.notice = Some("Connection attempt cancelled.".into());
+    }
+
+    pub fn cancel_request(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.live_poll_in_flight = false;
+        self.live_poll_started_secs = None;
+        self.busy = false;
+        self.notice = Some("Request cancelled. Check machine status before sending another control.".into());
+    }
+
+    pub fn can_preview(&self, id: MachineId, now_secs: f64) -> bool {
+        self.connected.as_ref().is_some_and(|host| {
+            host.report.operations.preview
+                && host
+                    .fresh_status(id, now_secs)
+                    .is_some_and(|status| matches!(status.state.as_deref(), Some("running" | "paused")))
+        })
+    }
+
+    pub fn can_send_input(&self, id: MachineId, now_secs: f64) -> bool {
+        self.connected.as_ref().is_some_and(|host| {
+            host.report.operations.input
+                && host.fresh_status(id, now_secs).is_some_and(|status| status.state.as_deref() == Some("running"))
+        })
     }
 
     pub fn request_connect(&mut self) -> Option<Outgoing> {
@@ -158,19 +248,30 @@ impl AppState {
             self.error = Some("Enter the bearer token from the remote server's --token-file.".into());
             return None;
         }
+        let token = Zeroizing::new(token.to_owned());
         self.generation = self.generation.wrapping_add(1);
         self.preview = None;
+        self.stop_live_preview();
         self.busy = true;
-        Some(Outgoing::Connect { generation: self.generation, server, token: Zeroizing::new(token.to_owned()) })
+        Some(Outgoing::Connect { generation: self.generation, server, token })
     }
 
     pub fn request_status(&mut self, id: MachineId) -> Option<Outgoing> {
         if self.busy {
             return None;
         }
+        self.supersede_background_poll();
+        let switching_machine = self.connected.as_ref().is_some_and(|host| host.selected != Some(id));
+        if switching_machine {
+            self.preview = None;
+            self.stop_live_preview();
+            self.clear_input_drafts();
+        } else if self.preview.as_ref().is_some_and(|frame| frame.id != id) {
+            self.preview = None;
+        }
         let host = self.connected.as_mut()?;
+        host.selected = Some(id);
         host.checked = None;
-        self.preview = None;
         self.error = None;
         self.notice = None;
         self.busy = true;
@@ -179,58 +280,296 @@ impl AppState {
             server: host.server.clone(),
             token: Zeroizing::new(self.token_input.trim().to_owned()),
             id,
+            background: false,
+        })
+    }
+
+    fn request_background_status(&mut self, id: MachineId, now_secs: f64) -> Option<Outgoing> {
+        if self.busy || self.live_poll_in_flight {
+            return None;
+        }
+        let host = self.connected.as_ref()?;
+        self.live_poll_in_flight = true;
+        self.live_poll_started_secs = Some(now_secs);
+        Some(Outgoing::CheckStatus {
+            generation: self.generation,
+            server: host.server.clone(),
+            token: Zeroizing::new(self.token_input.trim().to_owned()),
+            id,
+            background: true,
         })
     }
 
     pub fn request_preview(&mut self, id: MachineId, now_secs: f64) -> Option<Outgoing> {
-        if self.busy {
+        self.request_preview_inner(id, now_secs, false)
+    }
+
+    fn request_preview_inner(&mut self, id: MachineId, now_secs: f64, live: bool) -> Option<Outgoing> {
+        if self.busy || (live && self.live_poll_in_flight) {
             return None;
         }
-        let host = self.connected.as_ref()?;
-        if !host.report.operations.preview
-            || !host
-                .fresh_status(id, now_secs)
-                .is_some_and(|status| matches!(status.state.as_deref(), Some("running" | "paused")))
-        {
+        if !live {
+            self.supersede_background_poll();
+        }
+        if !self.can_preview(id, now_secs) {
+            self.stop_live_preview();
             self.error = Some("Check current machine status and enable remote previews on the server first.".into());
             return None;
         }
+        if self.preview.as_ref().is_some_and(|frame| frame.id != id) {
+            self.preview = None;
+        }
+        let if_none_match = self
+            .preview
+            .as_ref()
+            .filter(|frame| frame.id == id && !frame.digest.is_empty())
+            .map(|frame| frame.digest.clone());
+        let host = self.connected.as_mut()?;
+        host.selected = Some(id);
         self.error = None;
-        self.notice = None;
-        self.preview = None;
-        self.busy = true;
+        if live {
+            self.live_poll_in_flight = true;
+            self.live_poll_started_secs = Some(now_secs);
+        } else {
+            self.notice = None;
+            self.busy = true;
+        }
         Some(Outgoing::Preview {
             generation: self.generation,
             server: host.server.clone(),
             token: Zeroizing::new(self.token_input.trim().to_owned()),
             id,
+            if_none_match,
+            live,
         })
+    }
+
+    pub fn set_live_preview(&mut self, id: MachineId, enabled: bool, now_secs: f64) -> Option<Outgoing> {
+        if !enabled {
+            self.supersede_background_poll();
+            self.stop_live_preview();
+            return None;
+        }
+        if !self.can_preview(id, now_secs) {
+            self.stop_live_preview();
+            self.error = Some("Check current machine status and enable remote previews on the server first.".into());
+            return None;
+        }
+        if let Some(host) = self.connected.as_mut() {
+            host.selected = Some(id);
+        }
+        self.live_preview = true;
+        self.next_live_preview_secs = Some(now_secs);
+        self.poll_live_preview(now_secs)
+    }
+
+    /// Bounded single-flight live refresh loop: renews server status proactively before the 15 s
+    /// window expires (without tearing down active input controls), guards against stalled background
+    /// polls, and otherwise polls `Preview` with `if_none_match` at [`LIVE_PREVIEW_INTERVAL_SECS`].
+    pub fn poll_live_preview(&mut self, now_secs: f64) -> Option<Outgoing> {
+        if !self.live_preview || self.busy {
+            return None;
+        }
+        if self.live_poll_in_flight {
+            if self.live_poll_started_secs.is_some_and(|started| now_secs - started >= LIVE_POLL_TIMEOUT_SECS) {
+                self.supersede_background_poll();
+                self.stop_live_preview();
+                self.error = Some("Live preview request timed out; live refresh paused.".into());
+            }
+            return None;
+        }
+        let (id, preview_supported, remaining, status_state) = {
+            let Some(host) = self.connected.as_ref() else {
+                self.stop_live_preview();
+                return None;
+            };
+            let Some(id) = host.selected else {
+                self.stop_live_preview();
+                return None;
+            };
+            let rem = host.fresh_remaining_secs(id, now_secs);
+            let state = host.fresh_status(id, now_secs).map(|s| s.state.clone());
+            (id, host.report.operations.preview, rem, state)
+        };
+        if !preview_supported {
+            self.stop_live_preview();
+            return None;
+        }
+        if self.next_live_preview_secs.is_some_and(|at| now_secs < at) {
+            return None;
+        }
+        if remaining.is_none_or(|rem| rem < LIVE_STATUS_RENEW_REMAINING_SECS) {
+            return self.request_background_status(id, now_secs);
+        }
+        match status_state {
+            Some(Some(ref s)) if matches!(s.as_str(), "running" | "paused") => {
+                self.request_preview_inner(id, now_secs, true)
+            }
+            _ => {
+                self.stop_live_preview();
+                self.preview = None;
+                self.notice = Some("Guest is no longer running; live refresh stopped.".into());
+                None
+            }
+        }
     }
 
     pub fn request_control(&mut self, id: MachineId, control: RemoteControl, now_secs: f64) -> Option<Outgoing> {
         if self.busy {
             return None;
         }
-        let host = self.connected.as_mut()?;
-        if !host.controls_for(id, now_secs).contains(&control) {
-            self.error = Some("Check current machine status before sending a command.".into());
-            return None;
-        }
-        let target_name =
-            host.machines.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.config.name.clone());
-        // Invalidate cached status immediately so a lost reply can never enable a duplicate mutation.
-        host.checked = None;
+        self.supersede_background_poll();
+        let (target_name, server) = {
+            let host = self.connected.as_mut()?;
+            if !host.controls_for(id, now_secs).contains(&control) {
+                self.error = Some("Check current machine status before sending a command.".into());
+                return None;
+            }
+            let name =
+                host.machines.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.config.name.clone());
+            // Invalidate cached status immediately so a lost reply can never enable a duplicate mutation.
+            host.checked = None;
+            (name, host.server.clone())
+        };
         self.preview = None;
+        self.stop_live_preview();
         self.error = None;
         self.notice = None;
         self.busy = true;
         Some(Outgoing::Control {
             generation: self.generation,
-            server: host.server.clone(),
+            server,
             token: Zeroizing::new(self.token_input.trim().to_owned()),
             id,
             target_name,
             control,
+        })
+    }
+
+    pub fn request_send_key(&mut self, id: MachineId, key: &str, confirm: bool, now_secs: f64) -> Option<Outgoing> {
+        if self.busy {
+            return None;
+        }
+        if !self.can_send_input(id, now_secs) {
+            self.error = Some("Remote input requires an active running status and --allow-input on the server.".into());
+            return None;
+        }
+        let (canonical, needs_confirm) = match canonicalize_remote_key(key) {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.error = Some(error);
+                return None;
+            }
+        };
+        if needs_confirm && !confirm {
+            self.error = Some("Ctrl+Alt+Del can restart a guest. Tick Confirm Ctrl+Alt+Del before sending.".into());
+            return None;
+        }
+        self.supersede_background_poll();
+        self.confirm_ctrl_alt_del = false;
+        let host = self.connected.as_mut()?;
+        host.selected = Some(id);
+        self.error = None;
+        self.notice = None;
+        self.busy = true;
+        Some(Outgoing::Input {
+            generation: self.generation,
+            server: host.server.clone(),
+            token: Zeroizing::new(self.token_input.trim().to_owned()),
+            id,
+            label: format!("Key {canonical}"),
+            operation: Operation::SendKey { id, key: canonical, confirm: needs_confirm && confirm },
+        })
+    }
+
+    pub fn request_type_text(&mut self, id: MachineId, now_secs: f64) -> Option<Outgoing> {
+        if self.busy {
+            return None;
+        }
+        if !self.can_send_input(id, now_secs) {
+            self.error = Some("Remote input requires an active running status and --allow-input on the server.".into());
+            return None;
+        }
+        let count = match validate_remote_text(&self.text_input) {
+            Ok(count) => count,
+            Err(error) => {
+                self.error = Some(error);
+                return None;
+            }
+        };
+        self.supersede_background_poll();
+        let text = std::mem::take(&mut self.text_input);
+        let host = self.connected.as_mut()?;
+        host.selected = Some(id);
+        self.error = None;
+        self.notice = None;
+        self.busy = true;
+        Some(Outgoing::Input {
+            generation: self.generation,
+            server: host.server.clone(),
+            token: Zeroizing::new(self.token_input.trim().to_owned()),
+            id,
+            label: format!("Typed {count} character(s)"),
+            operation: Operation::TypeText { id, text },
+        })
+    }
+
+    pub fn request_click(
+        &mut self,
+        id: MachineId,
+        x: u16,
+        y: u16,
+        button: RemotePointerButton,
+        now_secs: f64,
+    ) -> Option<Outgoing> {
+        if self.busy {
+            return None;
+        }
+        if !self.can_send_input(id, now_secs) {
+            self.error = Some("Remote input requires an active running status and --allow-input on the server.".into());
+            return None;
+        }
+        self.supersede_background_poll();
+        let host = self.connected.as_mut()?;
+        host.selected = Some(id);
+        self.error = None;
+        self.notice = None;
+        self.busy = true;
+        Some(Outgoing::Input {
+            generation: self.generation,
+            server: host.server.clone(),
+            token: Zeroizing::new(self.token_input.trim().to_owned()),
+            id,
+            label: format!("{} at ({x}, {y})", button.label()),
+            operation: Operation::Click { id, x, y, button, count: 1 },
+        })
+    }
+
+    pub fn request_scroll(&mut self, id: MachineId, x: u16, y: u16, dy: i32, now_secs: f64) -> Option<Outgoing> {
+        if self.busy {
+            return None;
+        }
+        if !self.can_send_input(id, now_secs) {
+            self.error = Some("Remote input requires an active running status and --allow-input on the server.".into());
+            return None;
+        }
+        if dy == 0 || !(-24..=24).contains(&dy) {
+            self.error = Some("Scroll step must be between -24 and 24 notches.".into());
+            return None;
+        }
+        self.supersede_background_poll();
+        let host = self.connected.as_mut()?;
+        host.selected = Some(id);
+        self.error = None;
+        self.notice = None;
+        self.busy = true;
+        Some(Outgoing::Input {
+            generation: self.generation,
+            server: host.server.clone(),
+            token: Zeroizing::new(self.token_input.trim().to_owned()),
+            id,
+            label: format!("Wheel ({dy}) at ({x}, {y})"),
+            operation: Operation::Scroll { id, x, y, dy },
         })
     }
 
@@ -239,57 +578,156 @@ impl AppState {
             Incoming::Connected { generation, .. }
             | Incoming::Status { generation, .. }
             | Incoming::Preview { generation, .. }
-            | Incoming::Controlled { generation, .. } => *generation,
+            | Incoming::Controlled { generation, .. }
+            | Incoming::InputSent { generation, .. } => *generation,
         };
         if event_gen != self.generation {
             return;
         }
-        self.busy = false;
+        let is_background =
+            matches!(&event, Incoming::Status { background: true, .. } | Incoming::Preview { live: true, .. });
+        if is_background {
+            self.live_poll_in_flight = false;
+            self.live_poll_started_secs = None;
+        } else {
+            self.busy = false;
+        }
         match event {
             Incoming::Connected { server, result, .. } => match result {
                 Ok((report, machines)) => {
                     let selected = machines.first().map(|m| m.id);
                     self.connected = Some(ConnectedHost { server, report, machines, selected, checked: None });
+                    self.preview = None;
+                    self.stop_live_preview();
                     self.error = None;
                     self.notice = None;
                 }
                 Err(error) => {
                     self.connected = None;
+                    self.preview = None;
+                    self.stop_live_preview();
                     self.error = Some(error);
                 }
             },
-            Incoming::Status { id, now_secs, result, .. } => match result {
+            Incoming::Status { id, now_secs, background, result, .. } => match result {
                 Ok(status) => {
                     if status.id != id {
+                        self.stop_live_preview();
+                        self.preview = None;
                         self.error = Some("Server returned status for a different machine.".into());
-                    } else if let Some(host) = &mut self.connected {
-                        host.checked = Some(CheckedStatus { status, checked_at_secs: now_secs });
+                    } else {
+                        let state_label = status.state.clone().unwrap_or_else(|| "unknown".into());
+                        let keep_preview = matches!(status.state.as_deref(), Some("running" | "paused"));
+                        let was_live = self.live_preview;
+                        let mut vm_name = id.to_string();
+                        if let Some(host) = &mut self.connected {
+                            if let Some(m) = host.machines.iter().find(|m| m.id == id) {
+                                vm_name.clone_from(&m.config.name);
+                            }
+                            host.checked = Some(CheckedStatus { status, checked_at_secs: now_secs });
+                        }
+                        if !keep_preview {
+                            self.stop_live_preview();
+                            self.preview = None;
+                            if was_live {
+                                self.notice = Some(format!("{vm_name} is now {state_label}; live refresh stopped."));
+                            }
+                        } else if self.live_preview {
+                            self.next_live_preview_secs = Some(now_secs);
+                        }
+                        if !background {
+                            self.notice = Some(format!("Reported state for {vm_name}: {state_label}."));
+                        }
                     }
                 }
-                Err(error) => self.error = Some(format!("Status check failed: {error}")),
-            },
-            Incoming::Preview { id, result, .. } => match result.and_then(|frame| {
-                if frame.id != id {
-                    return Err("Server returned a preview for a different machine.".into());
-                }
-                let rgb = frame.rgb()?;
-                Ok(PreviewFrame { id, width: frame.width, height: frame.height, rgb, texture: None })
-            }) {
-                Ok(frame)
-                    if self
-                        .connected
-                        .as_ref()
-                        .is_some_and(|host| host.selected == Some(id) && host.report.operations.preview) =>
-                {
-                    self.preview = Some(frame);
-                    self.notice = Some("Guest preview received.".into());
-                }
-                Ok(_) => self.preview = None,
                 Err(error) => {
-                    self.preview = None;
-                    self.error = Some(format!("Guest preview failed: {error}"));
+                    self.stop_live_preview();
+                    self.error = Some(format!("Status check failed: {error}"));
                 }
             },
+            Incoming::Preview { id, now_secs, live, result, .. } => {
+                let allowed = self
+                    .connected
+                    .as_ref()
+                    .is_some_and(|host| host.selected == Some(id) && host.report.operations.preview);
+                if !allowed {
+                    self.preview = None;
+                    self.stop_live_preview();
+                    return;
+                }
+                match result {
+                    Ok(frame) if frame.id != id => {
+                        self.preview = None;
+                        self.stop_live_preview();
+                        self.error = Some("Server returned a preview for a different machine.".into());
+                    }
+                    Ok(frame) if frame.unchanged => match frame.validate_unchanged() {
+                        Ok(()) => {
+                            let sw = frame.effective_source_width();
+                            let sh = frame.effective_source_height();
+                            if let Some(existing) = self.preview.as_mut().filter(|existing| {
+                                existing.id == id
+                                    && existing.digest == frame.digest
+                                    && existing.width == frame.width
+                                    && existing.height == frame.height
+                                    && existing.source_width == sw
+                                    && existing.source_height == sh
+                            }) {
+                                existing.unchanged_hits = existing.unchanged_hits.saturating_add(1);
+                                if self.live_preview {
+                                    self.next_live_preview_secs = Some(now_secs + LIVE_PREVIEW_INTERVAL_SECS);
+                                }
+                                if !live {
+                                    self.notice = Some("Guest screen unchanged.".into());
+                                }
+                            } else {
+                                self.preview = None;
+                                self.stop_live_preview();
+                                self.error = Some(
+                                    "Guest preview failed: Server reported an unchanged frame without a matching cached frame."
+                                        .into(),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            self.preview = None;
+                            self.stop_live_preview();
+                            self.error = Some(format!("Guest preview failed: {error}"));
+                        }
+                    },
+                    Ok(frame) => match frame.rgb() {
+                        Ok(rgb) => {
+                            self.preview = Some(PreviewFrame {
+                                id,
+                                width: frame.width,
+                                height: frame.height,
+                                source_width: frame.effective_source_width(),
+                                source_height: frame.effective_source_height(),
+                                digest: frame.digest,
+                                unchanged_hits: 0,
+                                rgb,
+                                texture: None,
+                            });
+                            if self.live_preview {
+                                self.next_live_preview_secs = Some(now_secs + LIVE_PREVIEW_INTERVAL_SECS);
+                            }
+                            if !live {
+                                self.notice = Some("Guest preview received.".into());
+                            }
+                        }
+                        Err(error) => {
+                            self.preview = None;
+                            self.stop_live_preview();
+                            self.error = Some(format!("Guest preview failed: {error}"));
+                        }
+                    },
+                    Err(error) => {
+                        self.preview = None;
+                        self.stop_live_preview();
+                        self.error = Some(format!("Guest preview failed: {error}"));
+                    }
+                }
+            }
             Incoming::Controlled { label, target_name, result, .. } => match result {
                 Ok(()) => {
                     self.notice = Some(format!("{label} requested for {target_name}. Check status to confirm."));
@@ -298,6 +736,22 @@ impl AppState {
                     self.error = Some(format!(
                         "{label} was not confirmed for {target_name}: {error}. Check status before trying again."
                     ));
+                }
+            },
+            Incoming::InputSent { id, label, now_secs, result, .. } => match result {
+                Ok(()) => {
+                    self.notice = Some(format!("{label} sent."));
+                    if self.live_preview
+                        && self
+                            .connected
+                            .as_ref()
+                            .is_some_and(|host| host.selected == Some(id) && host.report.operations.preview)
+                    {
+                        self.next_live_preview_secs = Some(now_secs + 0.08);
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(format!("{label} failed: {error}"));
                 }
             },
         }
@@ -315,12 +769,19 @@ impl AppState {
                     "arch": host.report.host.arch,
                     "backend": host.report.host.backend,
                 },
+                "operations": {
+                    "power": host.report.operations.power,
+                    "preview": host.report.operations.preview,
+                    "input": host.report.operations.input,
+                },
                 "machine_count": host.machines.len(),
+                "live_preview": self.live_preview,
                 "busy": self.busy,
             }),
             None => serde_json::json!({
                 "mode": "remote-web",
                 "connected": false,
+                "live_preview": false,
                 "busy": self.busy,
             }),
         }
@@ -367,7 +828,13 @@ mod tests {
                 backend: "KVM".into(),
                 status: BackendStatus::Available,
             },
-            operations: Capabilities { managed_state: true, start_from_disk: power, power, preview: false },
+            operations: Capabilities {
+                managed_state: true,
+                start_from_disk: power,
+                power,
+                preview: false,
+                input: false,
+            },
         };
         let machine = Machine {
             id,
@@ -463,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_is_grant_scoped_and_cleared_on_disconnect_or_wrong_machine() {
+    fn preview_is_grant_scoped_supports_non_blocking_live_digest_and_proactive_status_renewal() {
         let mut state = AppState::new("https://vm-host.example.com".into());
         let (mut report, machines, id) = sample_host(false);
         let disk = machines[0].disk.clone();
@@ -473,31 +940,213 @@ mod tests {
             machines,
             selected: Some(id),
             checked: Some(CheckedStatus {
-                status: MachineStatus { id, state: Some("running".into()), disk },
+                status: MachineStatus { id, state: Some("running".into()), disk: disk.clone() },
                 checked_at_secs: 100.0,
             }),
         });
         assert!(state.request_preview(id, 101.0).is_none());
         report.operations.preview = true;
+        report.operations.input = true;
         state.connected.as_mut().unwrap().report = report;
         assert!(state.request_preview(id, 116.0).is_none());
-        let Some(Outgoing::Preview { generation, .. }) = state.request_preview(id, 101.0) else {
+
+        let Some(Outgoing::Preview { generation, if_none_match, .. }) = state.request_preview(id, 101.0) else {
             panic!("expected preview");
         };
+        assert!(if_none_match.is_none());
         let wrong = GuestPreview::from_rgba(MachineId::new_v4(), 1, 1, &[1, 2, 3, 255]).unwrap();
-        state.apply(Incoming::Preview { generation, id, result: Ok(wrong) });
+        state.apply(Incoming::Preview { generation, id, now_secs: 101.1, live: false, result: Ok(wrong) });
         assert!(state.preview.is_none());
-        let Some(Outgoing::Preview { generation, .. }) = state.request_preview(id, 102.0) else {
-            panic!("expected preview");
+
+        // Turn on live refresh: background poll sets `live_poll_in_flight` without setting `busy`.
+        let Some(Outgoing::Preview { generation, live, .. }) = state.set_live_preview(id, true, 102.0) else {
+            panic!("expected initial live preview");
         };
+        assert!(live && state.live_preview && state.live_poll_in_flight && !state.busy);
         let frame = GuestPreview::from_rgba(id, 1, 1, &[1, 2, 3, 255]).unwrap();
-        state.apply(Incoming::Preview { generation, id, result: Ok(frame.clone()) });
+        state.apply(Incoming::Preview { generation, id, now_secs: 102.1, live: true, result: Ok(frame.clone()) });
+        assert!(!state.live_poll_in_flight);
         assert_eq!(state.preview.as_ref().unwrap().rgb, [1, 2, 3]);
         assert!(!state.public_status_json().to_string().contains(&frame.rgb_base64));
+
+        // Before `LIVE_PREVIEW_INTERVAL_SECS` elapses, no duplicate request fires.
+        assert!(state.poll_live_preview(102.3).is_none());
+        let Some(Outgoing::Preview { generation, if_none_match: Some(sent_digest), live: true, .. }) =
+            state.poll_live_preview(102.7)
+        else {
+            panic!("expected conditional live preview poll");
+        };
+        assert_eq!(sent_digest, frame.digest);
+        let mut unchanged = GuestPreview::from_rgba_if_changed(id, 1, 1, &[1, 2, 3, 255], Some(&sent_digest)).unwrap();
+        assert!(unchanged.unchanged);
+        state.apply(Incoming::Preview { generation, id, now_secs: 102.8, live: true, result: Ok(unchanged.clone()) });
+        assert_eq!(state.preview.as_ref().unwrap().unchanged_hits, 1);
+
+        // A mismatched `source_width` on an `unchanged` reply is rejected instead of shifting click coordinates.
+        let Some(Outgoing::Preview { generation, .. }) = state.poll_live_preview(103.5) else {
+            panic!("expected conditional poll");
+        };
+        unchanged.source_width = 9999;
+        state.apply(Incoming::Preview { generation, id, now_secs: 103.6, live: true, result: Ok(unchanged) });
+        assert!(state.preview.is_none() && !state.live_preview);
+
+        // Re-enable live preview; an explicit user input action while a live poll is in flight
+        // supersedes the background poll without blocking the user.
+        let Some(Outgoing::Preview { generation: stale_poll_gen, .. }) = state.set_live_preview(id, true, 104.0) else {
+            panic!("expected live poll");
+        };
+        assert!(state.live_poll_in_flight);
+        let Some(Outgoing::Input { generation: input_gen, .. }) = state.request_send_key(id, "enter", false, 104.1)
+        else {
+            panic!("user input must supersede background live poll");
+        };
+        assert_ne!(input_gen, stale_poll_gen);
+        assert!(!state.live_poll_in_flight && state.busy);
+        state.apply(Incoming::Preview {
+            generation: stale_poll_gen,
+            id,
+            now_secs: 104.15,
+            live: true,
+            result: Ok(frame.clone()),
+        });
+        assert!(state.busy, "stale background poll reply must be ignored");
+        state.apply(Incoming::InputSent {
+            generation: input_gen,
+            id,
+            label: "Key enter".into(),
+            now_secs: 104.2,
+            result: Ok(()),
+        });
+        assert!(!state.busy);
+
+        // Proactive renewal before 15 s expiry keeps `host.checked` intact until the reply arrives.
+        let Some(Outgoing::CheckStatus { generation: st_gen, background: true, .. }) = state.poll_live_preview(113.0)
+        else {
+            panic!("expected proactive background status renewal");
+        };
+        assert!(state.connected.as_ref().unwrap().checked.is_some(), "proactive renewal must keep UI mounted");
+        state.apply(Incoming::Status {
+            generation: st_gen,
+            id,
+            now_secs: 113.1,
+            background: true,
+            result: Ok(MachineStatus { id, state: Some("off".into()), disk }),
+        });
+        assert!(!state.live_preview && state.preview.is_none());
+        assert!(state.notice.as_deref().unwrap().contains("live refresh stopped"));
+
         state.disconnect();
         assert!(state.preview.is_none());
-        state.apply(Incoming::Preview { generation, id, result: Ok(frame) });
+        state.apply(Incoming::Preview { generation, id, now_secs: 117.0, live: false, result: Ok(frame) });
         assert!(state.preview.is_none());
+    }
+
+    #[test]
+    fn remote_input_requires_independent_grant_running_state_and_ctrl_alt_del_confirmation() {
+        let mut state = AppState::new("https://vm-host.example.com".into());
+        state.token_input = Zeroizing::new("0123456789abcdef0123456789abcdef".into());
+        let (mut report, machines, id) = sample_host(true);
+        let disk = machines[0].disk.clone();
+        report.operations.preview = true;
+        state.connected = Some(ConnectedHost {
+            server: ServerUrl::parse("https://vm-host.example.com").unwrap(),
+            report,
+            machines,
+            selected: Some(id),
+            checked: Some(CheckedStatus {
+                status: MachineStatus { id, state: Some("running".into()), disk },
+                checked_at_secs: 100.0,
+            }),
+        });
+
+        // Power + preview without `operations.input` still refuses every input action.
+        assert!(state.request_send_key(id, "enter", false, 101.0).is_none());
+        state.connected.as_mut().unwrap().report.operations.input = true;
+
+        // Paused VM refuses input; running VM accepts it.
+        state.connected.as_mut().unwrap().checked.as_mut().unwrap().status.state = Some("paused".into());
+        assert!(state.request_send_key(id, "enter", false, 101.0).is_none());
+        state.connected.as_mut().unwrap().checked.as_mut().unwrap().status.state = Some("running".into());
+
+        // Ctrl+Alt+Del requires explicit confirmation in any spelling (including 4+-part chords).
+        for spelling in [
+            "ctrl+alt+delete",
+            "Ctrl+Alt+Del",
+            "alt+ctrl+delete",
+            "ctrl-alt-del",
+            "ctrl+alt+shift+del",
+            "ctrl+alt+super+delete",
+        ] {
+            assert!(state.request_send_key(id, spelling, false, 101.0).is_none(), "{spelling}");
+            assert!(state.error.as_deref().unwrap().contains("Confirm"));
+        }
+        state.confirm_ctrl_alt_del = true;
+        let Some(Outgoing::Input { generation, operation, .. }) =
+            state.request_send_key(id, "Ctrl+Alt+Del", true, 101.0)
+        else {
+            panic!("expected confirmed Ctrl+Alt+Del");
+        };
+        assert!(!state.confirm_ctrl_alt_del, "confirmation must be single-use");
+        assert_eq!(operation, Operation::SendKey { id, key: "ctrl+alt+delete".into(), confirm: true });
+        state.apply(Incoming::InputSent {
+            generation,
+            id,
+            label: "Key ctrl+alt+delete".into(),
+            now_secs: 101.1,
+            result: Ok(()),
+        });
+
+        // Non-reboot chord drops any accidental `confirm: true` flag to `confirm: false`.
+        let Some(Outgoing::Input { generation, operation, .. }) = state.request_send_key(id, "Ctrl+C", true, 101.5)
+        else {
+            panic!("expected ctrl+c");
+        };
+        assert_eq!(operation, Operation::SendKey { id, key: "ctrl+c".into(), confirm: false });
+        state.apply(Incoming::InputSent {
+            generation,
+            id,
+            label: "Key ctrl+c".into(),
+            now_secs: 101.6,
+            result: Ok(()),
+        });
+
+        // Typing text clears the draft and enforces single-line printable ASCII bounds.
+        state.text_input = "bad\nline".into();
+        assert!(state.request_type_text(id, 102.0).is_none());
+        state.text_input = "echo ok".into();
+        let Some(Outgoing::Input { generation, operation, .. }) = state.request_type_text(id, 102.0) else {
+            panic!("expected type_text");
+        };
+        assert!(state.text_input.is_empty());
+        assert_eq!(operation, Operation::TypeText { id, text: "echo ok".into() });
+        state.apply(Incoming::InputSent {
+            generation,
+            id,
+            label: "Typed 7 character(s)".into(),
+            now_secs: 102.1,
+            result: Ok(()),
+        });
+
+        // Click and scroll emit bounded coordinates.
+        let Some(Outgoing::Input { generation, operation, .. }) =
+            state.request_click(id, 320, 180, RemotePointerButton::Left, 103.0)
+        else {
+            panic!("expected click");
+        };
+        assert_eq!(operation, Operation::Click { id, x: 320, y: 180, button: RemotePointerButton::Left, count: 1 });
+        state.apply(Incoming::InputSent {
+            generation,
+            id,
+            label: "Left click".into(),
+            now_secs: 103.1,
+            result: Ok(()),
+        });
+
+        assert!(state.request_scroll(id, 320, 180, 0, 104.0).is_none());
+        let Some(Outgoing::Input { operation, .. }) = state.request_scroll(id, 320, 180, -3, 104.0) else {
+            panic!("expected scroll");
+        };
+        assert_eq!(operation, Operation::Scroll { id, x: 320, y: 180, dy: -3 });
     }
 
     #[test]
@@ -566,6 +1215,7 @@ mod tests {
             generation: status_gen,
             id,
             now_secs: 50.0,
+            background: false,
             result: Ok(MachineStatus { id: MachineId::new_v4(), state: Some("running".into()), disk: disk.clone() }),
         });
         assert!(state.error.as_deref().unwrap().contains("different machine"));
@@ -573,7 +1223,13 @@ mod tests {
         let Some(Outgoing::CheckStatus { generation: status_gen, .. }) = state.request_status(id) else {
             panic!("expected status request");
         };
-        state.apply(Incoming::Status { generation: status_gen, id, now_secs: 50.0, result: Err("timeout".into()) });
+        state.apply(Incoming::Status {
+            generation: status_gen,
+            id,
+            now_secs: 50.0,
+            background: false,
+            result: Err("timeout".into()),
+        });
         assert!(state.error.as_deref().unwrap().contains("timeout"));
 
         let Some(Outgoing::CheckStatus { generation: status_gen, .. }) = state.request_status(id) else {
@@ -583,6 +1239,7 @@ mod tests {
             generation: status_gen,
             id,
             now_secs: 50.0,
+            background: false,
             result: Ok(MachineStatus { id, state: Some("running".into()), disk }),
         });
         assert!(state.connected.as_ref().unwrap().fresh_status(MachineId::new_v4(), 55.0).is_none());
