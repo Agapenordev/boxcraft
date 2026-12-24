@@ -1328,7 +1328,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!({"id": id, "installed": true, "version": image.version, "build": image.build, "ipsw": ipsw, "started": started, "unattended": account.is_some()})
         }
         Command::Download { id, directory } => {
-            json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut |_,_,_|true).map_err(|e|e.to_string())?})
+            json!({"iso":boxcraft_engine::catalog::download(&id,&directory,&mut percent_lines()).map_err(|e|e.to_string())?})
         }
         Command::Disk { id, recover, encrypt_stdin, engine } => {
             let mut manager = open()?;
@@ -2155,6 +2155,19 @@ fn execute() -> std::process::ExitCode {
     }
 }
 
+/// Progress of a long transfer on stderr, a line for every 5%. Stdout keeps only the result.
+fn percent_lines() -> impl FnMut(&'static str, u64, u64) -> bool {
+    let mut last = None;
+    move |phase, done, total| {
+        let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+        if last != Some((phase, percent)) && percent.is_multiple_of(5) {
+            eprintln!("{phase}: {percent}%");
+            last = Some((phase, percent));
+        }
+        true
+    }
+}
+
 /// Download Apple's latest restore image for this Mac into `directory`, saying its size first. With a machine to
 /// install it on, the engine first checks that the whole install fits, and downloads nothing when it does not.
 fn macos_download(
@@ -2178,15 +2191,7 @@ fn macos_download(
         size.unwrap_or_default() as f64 / 1e9,
         directory.display()
     );
-    let mut last = u64::MAX;
-    let mut progress = |phase: &'static str, done: u64, total: u64| {
-        let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0);
-        if percent != last && percent.is_multiple_of(5) {
-            eprintln!("{phase}: {percent}%");
-            last = percent;
-        }
-        true
-    };
+    let mut progress = percent_lines();
     Ok(match install {
         Some((manager, id)) => manager.download_macos_install(id, &image, directory, &mut progress)?,
         None => boxcraft_engine::download_macos(&image, directory, &mut progress)?,
