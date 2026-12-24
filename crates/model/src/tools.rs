@@ -238,6 +238,12 @@ mod tests {
         let found = find_in(Tool::QemuImg, Some(&bundle), &path).unwrap();
         assert_eq!((found.path, found.origin), (on_path.clone(), Origin::System));
         let bundled = exe(&bundle.join("bin"), Tool::QemuImg);
+        // The bundle folder as a package installs it, whatever umask the test runs under.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bundle, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let found = find_in(Tool::QemuImg, Some(&bundle), &path).unwrap();
         assert_eq!((found.path, found.origin), (bundled, Origin::Bundled));
         assert_eq!(find_in(Tool::QemuImg, None, &path).unwrap().path, on_path);
