@@ -2187,9 +2187,15 @@ mod platform {
         }
 
         #[test]
-        #[ignore = "requires qemu-img"]
         fn reflink_clone_does_not_copy_snapshot_history_or_modify_the_source() {
             use super::{SnapshotAction, allocate, command, inspect, lease, try_fast_clone};
+            // This is a disk-tool test, not a hardware virtualization test.
+            // Linux CI and coverage install qemu-utils; on a contributor's
+            // machine without qemu-img explicitly report the unavailable fixture.
+            if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+                eprintln!("qemu-img is not installed; disk-tool fixture unavailable");
+                return;
+            }
             let temp = tempfile::tempdir().unwrap();
             let path = temp.path().join("lab.json");
             let (before, after, id) = super::super::tests::fixture(&path);
@@ -2213,6 +2219,19 @@ mod platform {
             } else {
                 assert!(!image.exists());
             }
+
+            // A non-BoxCraft writer could ignore the lease. An altered source
+            // must not produce a destination, even on a reflink filesystem.
+            let writer = fs::OpenOptions::new().write(true).open(&source.image).unwrap();
+            let original_length = writer.metadata().unwrap().len();
+            writer.set_len(original_length + 512).unwrap();
+            assert!(try_fast_clone(temp.path(), &image, &source).unwrap_err().to_string().contains("changed"));
+            assert!(!image.exists());
+            writer.set_len(original_length).unwrap();
+            drop(writer);
+            drop(source);
+
+            let source = lease(&path, &after.machines[0]).unwrap();
             source.snapshot("Parent", SnapshotAction::Create).unwrap();
             let source = lease(&path, &after.machines[0]).unwrap();
             assert!(!try_fast_clone(temp.path(), &image, &source).unwrap());
