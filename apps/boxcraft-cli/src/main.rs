@@ -276,7 +276,7 @@ enum Command {
         /// Windows media: you compared the SHA-256 this command reports with the value Microsoft publishes, and you trust the file.
         #[arg(long)]
         unverified_media: bool,
-        /// Windows on an Arm64 machine: do not download or attach the VirtIO driver disc. Windows then has no network until its driver is added.
+        /// Windows media: do not download or attach the VirtIO driver disc. Windows then has no QEMU guest agent, and on an Arm64 machine no network, until they are added.
         #[arg(long)]
         no_virtio_drivers: bool,
     },
@@ -1462,9 +1462,9 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 .guided_install(id, &request, &mut |report| {
                     match report {
                         Report::Notice(notice) => eprintln!("{notice}"),
-                        Report::DriversLeftOut => eprintln!(
-                            "The VirtIO driver disc is left out, as asked. Windows will have no network until its VirtIO network driver is added: see `boxcraft-cli guest-tools {id}`."
-                        ),
+                        Report::DriversLeftOut(without) => {
+                            eprintln!("{without}: see `boxcraft-cli guest-tools {id}`.")
+                        }
                         Report::PreparingDrivers => eprintln!("Pass --no-virtio-drivers to install without the disc."),
                         Report::DriverPhase(phase) => eprintln!("VirtIO driver disc: {phase}"),
                         Report::Phase(phase) => eprintln!("{phase}"),
@@ -1477,7 +1477,6 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                     }
                     Refusal::Online { notice } => format!("{notice} Pass --online to agree."),
                     Refusal::WindowsOnly => "--edition, --product-key-stdin, --accept-license, --unverified-media and --no-virtio-drivers apply to Windows media only".into(),
-                    Refusal::DriversNotNeeded => "--no-virtio-drivers applies to an Arm64 machine only. This machine's network adapter needs no added driver.".into(),
                     Refusal::Other(reason) => reason,
                 })?;
             let _session = started.session;

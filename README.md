@@ -136,7 +136,8 @@ engines. See [Status](#status) for host-specific capabilities and the remaining 
     Project's VirtIO driver disc and checks it. `--no-virtio-drivers` declines, and Windows then
     has no network. It also installs Windows 11 from Microsoft's English (United States) x64 image, which
     BoxCraft cannot verify: the review shows the file's SHA-256 for you to compare with Microsoft's
-    value and asks you to confirm it. On a UEFI machine with Secure Boot firmware and a TPM,
+    value and asks you to confirm it. That install adds the VirtIO drivers and the QEMU guest agent the
+    same way; its network needs neither. On a UEFI machine with Secure Boot firmware and a TPM,
     Windows Setup runs its own checks. On a BIOS machine the install skips Setup's TPM and
     Secure Boot checks. Without a product key Windows is not activated. The MCP tool `install_machine` runs the same
     guided setup. See [guided setup](docs/GUIDED-SETUP.md).

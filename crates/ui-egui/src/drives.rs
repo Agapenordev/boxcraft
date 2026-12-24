@@ -288,8 +288,8 @@ fn run(
             manager.install(id, &iso, &account, online, progress).map(Outcome::Console)
         }
         Request::InstallWindows { iso, account, answers } => {
-            // A machine whose network adapter Windows has no driver for gets the VirtIO driver disc by
-            // itself, as `boxcraft-cli install` does: made from the drivers this package carries, or
+            // The machine gets the VirtIO driver disc, with the guest agent, by itself, as
+            // `boxcraft-cli install` does: made from the drivers this package carries, or
             // downloaded once into the Media folder. The review page said which before Install was pressed.
             let drivers = if manager.windows_wants_drivers(id) {
                 let mut last = String::new();

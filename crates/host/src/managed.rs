@@ -1485,6 +1485,17 @@ fn floppy_image(path: &Path) -> Result<String, String> {
     Ok(file.to_str().ok_or("Use UTF-8 paths")?.to_owned())
 }
 
+/// The driver disc of guided Windows setup on a PC: a USB drive, which Windows and its Setup read, as
+/// its disc drives and disks can fill the IDE ports. It has no boot index, so firmware never tries it.
+fn driver_drive(cmd: &mut Command, path: &Path) -> Result<(), String> {
+    let mut disc = Command::new("");
+    optical(&mut disc, path, 4, Some((4, true)))?;
+    for arg in disc.get_args() {
+        cmd.arg(arg.to_string_lossy().trim_end_matches(",bootindex=4"));
+    }
+    Ok(())
+}
+
 /// `scsi` is the boot index of a disc on the Arm board, with the device that carries it: a drive on the
 /// SCSI controller, or a USB drive for Windows, whose installer has no VirtIO driver. A PC has the disc on IDE.
 fn optical(cmd: &mut Command, path: &Path, index: u8, scsi: Option<(u8, bool)>) -> Result<(), String> {
@@ -2231,16 +2242,20 @@ fn command_with_backing(
             optical(&mut cmd, seed, 3, arm.then_some((3, windows_arm)))?;
         }
         if let Some(drivers) = setup.drivers {
-            if !windows_arm {
-                return Err("A driver disc is attached only for Windows on an Arm64 machine.".into());
+            if arm && !windows_arm {
+                return Err("A driver disc is attached only for Windows.".into());
             }
-            optical(&mut cmd, drivers, 4, Some((4, true)))?;
-            // Windows reports the end of setup here once the disc's VirtIO serial driver is in it.
-            if !cmd.get_args().any(|arg| arg == "virtio-serial-pci") {
-                cmd.args(["-device", "virtio-serial-pci"]);
+            if arm {
+                optical(&mut cmd, drivers, 4, Some((4, true)))?;
+                // Windows reports the end of setup here once the disc's VirtIO serial driver is in it.
+                if !cmd.get_args().any(|arg| arg == "virtio-serial-pci") {
+                    cmd.args(["-device", "virtio-serial-pci"]);
+                }
+                cmd.args(["-chardev", &format!("file,id=installport,path={INSTALL_PORT_LOG}")]);
+                cmd.args(["-device", &format!("virtserialport,chardev=installport,name={INSTALL_PORT}")]);
+            } else {
+                driver_drive(&mut cmd, drivers)?;
             }
-            cmd.args(["-chardev", &format!("file,id=installport,path={INSTALL_PORT_LOG}")]);
-            cmd.args(["-device", &format!("virtserialport,chardev=installport,name={INSTALL_PORT}")]);
         }
         cmd.args(["-serial", "file:install.log"]);
         if let (Some(kernel), Some(initrd)) = (setup.kernel, setup.initrd) {
@@ -3276,14 +3291,14 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
     let run: Instance =
         serde_json::from_value(json!({"id":MachineId::nil(),"token":MachineId::nil(),"guided":true,"optical":true}))
             .unwrap();
-    let args = |kernel: Option<&Path>, restarts: bool| {
+    let with = |kernel: Option<&Path>, restarts: bool, drivers: Option<&Path>| {
         let setup = Setup {
             kernel,
             initrd: kernel,
             restarts,
             append: "quiet ---",
             seed: Some(&seed),
-            drivers: None,
+            drivers,
             online: false,
             tpm: false,
         };
@@ -3307,6 +3322,7 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
         let cmd = command(&plan, &run).unwrap();
         cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
     };
+    let args = |kernel, restarts| with(kernel, restarts, None);
     let has = |args: &[String], part: &str| args.iter().any(|arg| arg.contains(part));
     let disc = args(None, true);
     assert!(!has(&disc, "-kernel") && !has(&disc, "-initrd") && !has(&disc, "-no-reboot") && !has(&disc, "quiet"));
@@ -3321,6 +3337,14 @@ fn a_disc_installer_boots_its_own_loader_and_may_restart() {
     assert!(has(&direct, "-kernel") && has(&direct, "-no-reboot") && has(&direct, "file:install.log"));
     // The marker file is the only serial port of an install, whatever the machine's own setting.
     assert!(!has(&disc, "serial0") && !has(&direct, "serial0"));
+    // Windows' driver disc is one more drive, on USB, and nothing the firmware would start.
+    let drivers = file("drivers.iso");
+    let windows = with(None, true, Some(&drivers));
+    assert!(windows.iter().any(|arg| arg == "usb-storage,drive=optical4,bus=pointer.0,removable=on"), "{windows:?}");
+    assert!(has(&windows, "qemu-xhci,id=pointer") && has(&windows, "drivers.iso") && !has(&windows, "index=4"));
+    assert!(!has(&windows, "boxcraft.install") && !has(&disc, "optical4"));
+    // Without a boot index of its own the order stays: the installer once, then the disk.
+    assert!(has(&windows, "order=c,once=d"));
 }
 
 #[test]

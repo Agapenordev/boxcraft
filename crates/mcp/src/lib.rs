@@ -801,7 +801,7 @@ fn install(
         .guided_install(id, &request, &mut |report| {
             match report {
                 Report::Notice(notice) => notes.push(notice.to_owned()),
-                Report::DriversLeftOut => notes.push("The VirtIO driver disc is left out, as asked. Windows will have no network until its VirtIO network driver is added: see guest_tools.".into()),
+                Report::DriversLeftOut(without) => notes.push(format!("{without}: see guest_tools.")),
                 Report::PreparingDrivers | Report::DriverPhase(_) | Report::Phase(_) => {}
             }
             true
@@ -817,7 +817,6 @@ fn install(
             Refusal::WindowsOnly => {
                 "edition, product_key, accept_license, unverified_media and no_virtio_drivers apply to Windows media only: leave them out or false".into()
             }
-            Refusal::DriversNotNeeded => "no_virtio_drivers applies to an Arm64 machine only. This machine's network adapter needs no added driver.".into(),
             Refusal::Other(reason) => reason,
         })?;
     // The guest runs on without this process, as after `start_machine`.
