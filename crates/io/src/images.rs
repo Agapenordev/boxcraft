@@ -575,3 +575,27 @@ pub static IMAGES: &[Image] = &[
         iso_sha256: "0793b987858dba46cb9e0727ad5fa8e819caff055d6d8ca703dff355fb4383cc",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_direct_catalog_iso_round_trips_its_metadata() {
+        // Direct media must have the same checksum and size before and after downloading.
+        // The ZIP entry describes a different, extracted ISO and does not use this constructor.
+        for entry in IMAGES.iter().filter(|entry| !entry.url.ends_with(".zip")) {
+            let entry = std::hint::black_box(entry);
+            let rebuilt = direct_iso(
+                entry.id,
+                entry.name,
+                entry.arch,
+                entry.url,
+                entry.filename,
+                entry.download_size,
+                entry.sha256,
+            );
+            assert_eq!(serde_json::to_value(rebuilt).unwrap(), serde_json::to_value(entry).unwrap(), "{}", entry.id);
+        }
+    }
+}
