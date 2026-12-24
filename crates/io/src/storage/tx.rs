@@ -1,0 +1,605 @@
+//! Durable multi-file transaction journal and metadata records for offline QCOW2 checkpoints.
+//!
+//! One named offline checkpoint covers `disk.qcow2`, every attached `data-<id>.qcow2` data disk,
+//! UEFI `vars.fd` where applicable, and the machine's portable hardware and storage-topology record
+//! under `snapshot-meta/<hex>.json`.
+//!
+//! Every image and metadata target is first prepared, verified and flushed under a fixed `tx-*`
+//! staging name inside the leased machine folder, then listed in `snapshot-tx.json` (`SNAPSHOT_TX`)
+//! and synced before any published file is touched. Renaming `tx-system.qcow2` over `disk.qcow2` is
+//! the single atomic commit point:
+//!
+//! - While `tx-system.qcow2` still exists alongside `snapshot-tx.json`, no published disk has been
+//!   replaced. Recovery removes `snapshot-tx.json` first (so an interrupted rollback can never be
+//!   mistaken for a commit), reverts the pending tree state and removes all `tx-*` staging files.
+//! - Once `tx-system.qcow2` is gone alongside `snapshot-tx.json`, the system disk was committed.
+//!   Recovery idempotently renames any remaining `tx-*` files into place, deletes retired metadata
+//!   and variable files, updates `snapshots.json`, records any pending restored hardware settings,
+//!   syncs the directory and removes `snapshot-tx.json` last.
+use super::os;
+use super::platform::private_file;
+use super::tree::{self, Change, Plan};
+use super::{Error, SNAPSHOT_VARS};
+use boxcraft_model::{DataDisk, Definition, Disk, MachineId, SecureBoot, SnapshotHardware};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub(super) const SNAPSHOT_META: &str = "snapshot-meta";
+pub(super) const SNAPSHOT_TX: &str = "snapshot-tx.json";
+pub(super) const RESTORED_META: &str = "restored-meta.json";
+pub(super) const TX_SYSTEM: &str = "tx-system.qcow2";
+pub(super) const TX_VARS: &str = "tx-vars.fd";
+pub(super) const TX_SAVE_VARS: &str = "tx-save-vars.fd";
+pub(super) const TX_SAVE_META: &str = "tx-save-meta.json";
+
+const MAX_META_BYTES: u64 = 64 * 1024;
+const MAX_JOURNAL_BYTES: u64 = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SnapshotMeta {
+    pub version: u32,
+    pub disk: Disk,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_disks: Vec<DataDisk>,
+    #[serde(default, skip_serializing_if = "SecureBoot::is_off")]
+    pub secure_boot: SecureBoot,
+    pub hardware: SnapshotHardware,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RestoredMeta {
+    pub snapshot: String,
+    pub hardware: SnapshotHardware,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Journal {
+    pub version: u32,
+    pub replacements: Vec<(String, String)>,
+    pub deletions: Vec<String>,
+    pub before_names: Vec<String>,
+    pub after_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_create: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_restore: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_delete: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_rename: Option<(String, String)>,
+    pub plan: Plan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<RestoredMeta>,
+}
+
+impl Journal {
+    pub fn from_change(
+        before_names: Vec<String>,
+        after_names: Vec<String>,
+        change: &Change<'_>,
+        plan: Plan,
+        replacements: Vec<(String, String)>,
+        deletions: Vec<String>,
+        restored: Option<RestoredMeta>,
+    ) -> Self {
+        Self {
+            version: 1,
+            replacements,
+            deletions,
+            before_names,
+            after_names,
+            tree_create: change.create.map(str::to_owned),
+            tree_restore: change.restore.map(str::to_owned),
+            tree_delete: change.delete.to_vec(),
+            tree_rename: change.rename.map(|(from, to)| (from.to_owned(), to.to_owned())),
+            plan,
+            restored,
+        }
+    }
+
+    fn change(&self) -> Change<'_> {
+        Change {
+            create: self.tree_create.as_deref(),
+            restore: self.tree_restore.as_deref(),
+            delete: &self.tree_delete,
+            rename: self.tree_rename.as_ref().map(|(from, to)| (from.as_str(), to.as_str())),
+        }
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        if self.version != 1 {
+            return Err(Error::Disk("Unsupported snapshot transaction journal version".into()));
+        }
+        if self.replacements.len() > 32 || self.deletions.len() > 512 {
+            return Err(Error::Disk("Oversized snapshot transaction journal".into()));
+        }
+        for (staged, target) in &self.replacements {
+            if !valid_staged(staged) || !valid_target(target) {
+                return Err(Error::Disk("Invalid path in snapshot transaction journal".into()));
+            }
+        }
+        for deletion in &self.deletions {
+            if !valid_deletion(deletion) {
+                return Err(Error::Disk("Invalid deletion entry in snapshot transaction journal".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn hex_name(name: &str) -> String {
+    name.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(super) fn tx_data_name(id: MachineId) -> String {
+    format!("tx-data-{id}.qcow2")
+}
+
+pub(super) fn data_rel_name(id: MachineId) -> String {
+    format!("data-{id}.qcow2")
+}
+
+pub(super) fn saved_meta_rel(name: &str) -> String {
+    format!("{SNAPSHOT_META}/{}.json", hex_name(name))
+}
+
+pub(super) fn saved_vars_rel(name: &str) -> String {
+    format!("{SNAPSHOT_VARS}/{}.fd", hex_name(name))
+}
+
+pub(super) fn saved_meta_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(SNAPSHOT_META).join(format!("{}.json", hex_name(name)))
+}
+
+/// Non-symlink-following existence probe: returns `true` for any directory entry (including a
+/// dangling or live symlink) so callers can inspect or reject it without following links.
+pub(super) fn lstat_exists(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Verify that `dir/name` is a real private directory owned by the current user (never a symlink),
+/// optionally creating it when absent.
+pub(super) fn ensure_private_subdir(dir: &Path, name: &str, create: bool) -> Result<bool, Error> {
+    let sub = dir.join(name);
+    match fs::symlink_metadata(&sub) {
+        Ok(md) if md.file_type().is_dir() && os::private(&md) => Ok(true),
+        Ok(_) => Err(Error::Disk(format!("Expected a private directory owned by you at {}", sub.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if create {
+                os::create_dir(&sub)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn read_bounded(file: fs::File, limit: u64, oversized_msg: &'static str) -> Result<Vec<u8>, Error> {
+    let len = file.metadata()?.len();
+    if len > limit {
+        return Err(Error::Disk(oversized_msg.into()));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Error::Disk(oversized_msg.into()));
+    }
+    Ok(bytes)
+}
+
+fn is_uuid_file(name: &str, prefix: &str, suffix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .and_then(|id| id.parse::<MachineId>().ok().filter(|parsed| parsed.to_string() == id))
+        .is_some()
+}
+
+fn is_hex_filename(name: &str, ext: &str) -> bool {
+    let Some(hex) = name.strip_suffix(ext) else {
+        return false;
+    };
+    !hex.is_empty()
+        && hex.len() <= 128
+        && hex.len().is_multiple_of(2)
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_hex_subpath(rel: &str, folder: &str, ext: &str) -> bool {
+    rel.strip_prefix(folder).and_then(|r| r.strip_prefix('/')).is_some_and(|rest| is_hex_filename(rest, ext))
+}
+
+fn valid_staged(rel: &str) -> bool {
+    matches!(rel, TX_VARS | TX_SAVE_VARS | TX_SAVE_META) || is_uuid_file(rel, "tx-data-", ".qcow2")
+}
+
+fn valid_target(rel: &str) -> bool {
+    rel == "vars.fd"
+        || is_uuid_file(rel, "data-", ".qcow2")
+        || is_hex_subpath(rel, SNAPSHOT_VARS, ".fd")
+        || is_hex_subpath(rel, SNAPSHOT_META, ".json")
+}
+
+fn valid_deletion(rel: &str) -> bool {
+    is_hex_subpath(rel, SNAPSHOT_VARS, ".fd") || is_hex_subpath(rel, SNAPSHOT_META, ".json")
+}
+
+fn is_staging_entry(name: &str) -> bool {
+    matches!(name, TX_SYSTEM | TX_VARS | TX_SAVE_VARS | TX_SAVE_META) || is_uuid_file(name, "tx-data-", ".qcow2")
+}
+
+fn clean_stray_staging(dir: &Path) -> Result<(), Error> {
+    tree::clear_interrupted_restore(dir);
+    let mut removed = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if is_staging_entry(name) {
+            let path = entry.path();
+            drop(private_file(&path)?);
+            fs::remove_file(&path)?;
+            removed = true;
+        }
+    }
+    if removed {
+        os::sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+pub(super) fn read_meta(dir: &Path, name: &str) -> Result<Option<SnapshotMeta>, Error> {
+    if !ensure_private_subdir(dir, SNAPSHOT_META, false)? {
+        return Ok(None);
+    }
+    let path = saved_meta_path(dir, name);
+    let file = match private_file(&path) {
+        Ok(file) => file,
+        Err(Error::File(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let bytes = read_bounded(file, MAX_META_BYTES, "Oversized snapshot metadata")?;
+    let meta: SnapshotMeta = serde_json::from_slice(&bytes)?;
+    if meta.version != 1 {
+        return Err(Error::Disk("Unsupported snapshot metadata version".into()));
+    }
+    Ok(Some(meta))
+}
+
+/// Remove any saved offline metadata record for `name` (for example, when a running guest replaces
+/// or deletes a checkpoint via QMP).
+pub(super) fn purge_snapshot_meta(dir: &Path, name: &str) -> Result<(), Error> {
+    if !ensure_private_subdir(dir, SNAPSHOT_META, false)? {
+        return Ok(());
+    }
+    let path = saved_meta_path(dir, name);
+    if lstat_exists(&path)? {
+        drop(private_file(&path)?);
+        fs::remove_file(&path)?;
+        let _ = os::sync_dir(&dir.join(SNAPSHOT_META));
+    }
+    Ok(())
+}
+
+/// Remove `snapshot-meta/<hex>.json` records whose snapshot name is no longer present on the system
+/// disk (for example, after an interrupted running-guest QMP deletion).
+pub(super) fn prune_orphan_meta(dir: &Path, live_snapshots: &[String]) -> Result<(), Error> {
+    if !ensure_private_subdir(dir, SNAPSHOT_META, false)? {
+        return Ok(());
+    }
+    let keep: BTreeSet<String> = live_snapshots.iter().map(|name| format!("{}.json", hex_name(name))).collect();
+    let meta_dir = dir.join(SNAPSHOT_META);
+    let mut removed = false;
+    for entry in fs::read_dir(&meta_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if is_hex_filename(name, ".json") && !keep.contains(name) {
+            let path = entry.path();
+            drop(private_file(&path)?);
+            fs::remove_file(&path)?;
+            removed = true;
+        }
+    }
+    if removed {
+        let _ = os::sync_dir(&meta_dir);
+    }
+    Ok(())
+}
+
+pub(super) fn stage_meta_file(dir: &Path, meta: &SnapshotMeta) -> Result<(), Error> {
+    let dst = dir.join(TX_SAVE_META);
+    if lstat_exists(&dst)? {
+        drop(private_file(&dst)?);
+    }
+    let mut stage = tempfile::Builder::new().prefix("meta-").tempfile_in(dir)?;
+    stage.write_all(&serde_json::to_vec_pretty(meta)?)?;
+    stage.as_file().sync_all()?;
+    os::replace(stage.into_temp_path(), &dst)?;
+    Ok(())
+}
+
+fn write_restored_meta(dir: &Path, restored: &RestoredMeta) -> Result<(), Error> {
+    let dst = dir.join(RESTORED_META);
+    if lstat_exists(&dst)? {
+        drop(private_file(&dst)?);
+    }
+    let mut stage = tempfile::Builder::new().prefix("restored-").tempfile_in(dir)?;
+    stage.write_all(&serde_json::to_vec_pretty(restored)?)?;
+    stage.as_file().sync_all()?;
+    os::replace(stage.into_temp_path(), &dst)?;
+    Ok(())
+}
+
+pub(super) fn read_restored_meta(dir: &Path) -> Result<Option<RestoredMeta>, Error> {
+    let path = dir.join(RESTORED_META);
+    let file = match private_file(&path) {
+        Ok(file) => file,
+        Err(Error::File(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let bytes = read_bounded(file, MAX_META_BYTES, "Oversized restored snapshot metadata")?;
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+/// Ensure no unapplied hardware settings remain from a restore whose disks already committed.
+/// If the machine definition already carries the restored hardware settings, clean up the marker.
+pub(super) fn check_restored_hardware(dir: &Path, current: &Definition) -> Result<(), Error> {
+    let Some(restored) = read_restored_meta(dir)? else {
+        return Ok(());
+    };
+    if SnapshotHardware::from_definition(current) == restored.hardware {
+        let path = dir.join(RESTORED_META);
+        drop(private_file(&path)?);
+        fs::remove_file(&path)?;
+        os::sync_dir(dir)?;
+        return Ok(());
+    }
+    Err(Error::Disk(format!(
+        "A restore of snapshot “{0}” finished on disk before the machine's settings were updated. Restore “{0}” again to finish.",
+        restored.snapshot
+    )))
+}
+
+/// Recover an interrupted snapshot transaction in `dir`. Must run under the `spec.json` lock.
+pub(super) fn recover(dir: &Path) -> Result<(), Error> {
+    let tx_path = dir.join(SNAPSHOT_TX);
+    let file = match private_file(&tx_path) {
+        Ok(file) => file,
+        Err(Error::File(e)) if e.kind() == std::io::ErrorKind::NotFound => return clean_stray_staging(dir),
+        Err(e) => return Err(e),
+    };
+    let bytes = read_bounded(file, MAX_JOURNAL_BYTES, "Oversized snapshot transaction journal")?;
+    let journal: Journal = serde_json::from_slice(&bytes)?;
+    journal.validate()?;
+
+    if lstat_exists(&dir.join(TX_SYSTEM))? {
+        // Commit point (`tx-system.qcow2 -> disk.qcow2`) was not reached: roll back.
+        // Remove the journal before removing `tx-system.qcow2` so a second interruption during
+        // rollback enters `clean_stray_staging` and never mistakes rollback for a commit.
+        fs::remove_file(&tx_path)?;
+        os::sync_dir(dir)?;
+        tree::failed(dir, &journal.before_names, &journal.change());
+        return clean_stray_staging(dir);
+    }
+
+    // Commit point was reached: roll forward all remaining prepared files and cleanup.
+    for subdir in [SNAPSHOT_VARS, SNAPSHOT_META] {
+        let prefix = format!("{subdir}/");
+        let needs_create = journal.replacements.iter().any(|(_, dst)| dst.starts_with(&prefix));
+        let needs_check = needs_create || journal.deletions.iter().any(|del| del.starts_with(&prefix));
+        if needs_check {
+            ensure_private_subdir(dir, subdir, needs_create)?;
+        }
+    }
+    for (staged, target) in &journal.replacements {
+        let src = dir.join(staged);
+        if lstat_exists(&src)? {
+            drop(private_file(&src)?);
+            let dst = dir.join(target);
+            if lstat_exists(&dst)? {
+                drop(private_file(&dst)?);
+            }
+            fs::rename(&src, &dst)?;
+        }
+    }
+    for deletion in &journal.deletions {
+        let del_path = dir.join(deletion);
+        if lstat_exists(&del_path)? {
+            drop(private_file(&del_path)?);
+            fs::remove_file(&del_path)?;
+        }
+    }
+    if let Some(restored) = &journal.restored {
+        write_restored_meta(dir, restored)?;
+    }
+    tree::after(dir, &journal.after_names, &journal.change(), &journal.plan);
+    for subdir in [SNAPSHOT_VARS, SNAPSHOT_META] {
+        if ensure_private_subdir(dir, subdir, false)? {
+            let _ = os::sync_dir(&dir.join(subdir));
+        }
+    }
+    os::sync_dir(dir)?;
+    fs::remove_file(&tx_path)?;
+    os::sync_dir(dir)?;
+    Ok(())
+}
+
+/// Write `snapshot-tx.json`, execute the single system-disk rename commit point, and roll forward
+/// the remaining prepared targets through [`recover`].
+pub(super) fn commit(dir: &Path, system_target: &Path, journal: &Journal) -> Result<(), Error> {
+    journal.validate()?;
+    let tx_system = dir.join(TX_SYSTEM);
+    drop(private_file(&tx_system)?);
+    drop(private_file(system_target)?);
+    for (staged, target) in &journal.replacements {
+        drop(private_file(&dir.join(staged))?);
+        for subdir in [SNAPSHOT_VARS, SNAPSHOT_META] {
+            let prefix = format!("{subdir}/");
+            if target.starts_with(&prefix) {
+                ensure_private_subdir(dir, subdir, false)?;
+            }
+        }
+    }
+    let tx_dst = dir.join(SNAPSHOT_TX);
+    if lstat_exists(&tx_dst)? {
+        drop(private_file(&tx_dst)?);
+    }
+    let mut stage = tempfile::Builder::new().prefix("tx-journal-").tempfile_in(dir)?;
+    stage.write_all(&serde_json::to_vec_pretty(journal)?)?;
+    stage.as_file().sync_all()?;
+    os::replace(stage.into_temp_path(), &tx_dst)?;
+    os::sync_dir(dir)?;
+
+    if let Err(err) = fs::rename(&tx_system, system_target) {
+        let _ = recover(dir);
+        return Err(err.into());
+    }
+    recover(dir).map_err(|e| {
+        Error::Disk(format!(
+            "Snapshot committed to the system disk, and remaining files will finish recovering on the next open ({e})."
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_rolls_back_before_the_system_disk_commit_point_and_rolls_forward_after_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let write = |path: &Path, bytes: &[u8]| {
+            if let Some(parent) = path.parent()
+                && !parent.exists()
+            {
+                os::create_dir(parent).unwrap();
+            }
+            let _ = fs::remove_file(path);
+            os::create_new(path).unwrap().write_all(bytes).unwrap();
+        };
+
+        let data_id = MachineId::new_v4();
+        let system = dir.join("disk.qcow2");
+        let data = dir.join(data_rel_name(data_id));
+        let vars = dir.join("vars.fd");
+        write(&system, b"sys-old");
+        write(&data, b"data-old");
+        write(&vars, b"vars-old");
+
+        // Reject unsafe relative paths in a damaged journal before touching any file.
+        let mut hostile = Journal::from_change(
+            vec![],
+            vec![],
+            &Change::default(),
+            Plan::default(),
+            vec![(TX_VARS.into(), "../vars.fd".into())],
+            vec![],
+            None,
+        );
+        assert!(hostile.validate().is_err());
+        hostile.replacements.clear();
+        hostile.deletions.push("../spec.json".into());
+        assert!(hostile.validate().is_err());
+
+        // 1. Interrupted before `tx-system.qcow2 -> disk.qcow2`: rollback leaves every published
+        //    file untouched and cleans up all staging files and the journal.
+        let hw = SnapshotHardware::from_definition(&Definition { cpus: 2, memory_mib: 2048, ..Default::default() });
+        let restored = RestoredMeta { snapshot: "Base".into(), hardware: hw };
+        write(&dir.join(TX_SYSTEM), b"sys-new");
+        write(&dir.join(tx_data_name(data_id)), b"data-new");
+        write(&dir.join(TX_VARS), b"vars-new");
+        let change = Change { restore: Some("Base"), ..Default::default() };
+        let plan = tree::before(dir, &["Base".to_owned()], &change);
+        let journal = Journal::from_change(
+            vec!["Base".into()],
+            vec!["Base".into()],
+            &change,
+            plan,
+            vec![(tx_data_name(data_id), data_rel_name(data_id)), (TX_VARS.into(), "vars.fd".into())],
+            vec![],
+            Some(restored.clone()),
+        );
+        write(&dir.join(SNAPSHOT_TX), &serde_json::to_vec(&journal).unwrap());
+        recover(dir).unwrap();
+        assert_eq!(fs::read(&system).unwrap(), b"sys-old");
+        assert_eq!(fs::read(&data).unwrap(), b"data-old");
+        assert_eq!(fs::read(&vars).unwrap(), b"vars-old");
+        assert!(!dir.join(SNAPSHOT_TX).exists() && !dir.join(TX_SYSTEM).exists() && !dir.join(RESTORED_META).exists());
+
+        // 2. Interrupted right after `tx-system.qcow2 -> disk.qcow2` (the commit point): recovery
+        //    rolls forward the data disk, UEFI variables, deletions and restored hardware marker.
+        let old_meta_rel = saved_meta_rel("Pruned");
+        write(&dir.join(&old_meta_rel), b"{}");
+        write(&dir.join(TX_SYSTEM), b"sys-new");
+        write(&dir.join(tx_data_name(data_id)), b"data-new");
+        write(&dir.join(TX_VARS), b"vars-new");
+        let pruned = ["Pruned".to_owned()];
+        let commit_change = Change { restore: Some("Base"), delete: &pruned, ..Default::default() };
+        let commit_plan = tree::before(dir, &["Base".to_owned(), "Pruned".to_owned()], &commit_change);
+        let commit_journal = Journal::from_change(
+            vec!["Base".into(), "Pruned".into()],
+            vec!["Base".into()],
+            &commit_change,
+            commit_plan,
+            vec![(tx_data_name(data_id), data_rel_name(data_id)), (TX_VARS.into(), "vars.fd".into())],
+            vec![old_meta_rel.clone()],
+            Some(restored),
+        );
+        write(&dir.join(SNAPSHOT_TX), &serde_json::to_vec(&commit_journal).unwrap());
+        // Simulate completing the single commit rename, then crashing before any follow-up step.
+        fs::rename(dir.join(TX_SYSTEM), &system).unwrap();
+        recover(dir).unwrap();
+
+        assert_eq!(fs::read(&system).unwrap(), b"sys-new");
+        assert_eq!(fs::read(&data).unwrap(), b"data-new");
+        assert_eq!(fs::read(&vars).unwrap(), b"vars-new");
+        assert!(!dir.join(&old_meta_rel).exists());
+        assert!(!dir.join(SNAPSHOT_TX).exists());
+        assert!(dir.join(RESTORED_META).is_file());
+
+        // Matching definition clears `restored-meta.json`; differing definition fails closed.
+        let drifted = Definition { cpus: 4, memory_mib: 4096, ..Default::default() };
+        assert!(check_restored_hardware(dir, &drifted).unwrap_err().to_string().contains("Base"));
+        let matching = Definition { cpus: 2, memory_mib: 2048, ..Default::default() };
+        check_restored_hardware(dir, &matching).unwrap();
+        assert!(!dir.join(RESTORED_META).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_metadata_or_variable_directories_and_orphan_records_are_handled_safely() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+
+        // A symlink in place of `snapshot-meta` is rejected before reading or writing inside it.
+        std::os::unix::fs::symlink(outside.path(), dir.join(SNAPSHOT_META)).unwrap();
+        assert!(read_meta(dir, "Clean").is_err());
+        assert!(purge_snapshot_meta(dir, "Clean").is_err());
+        assert!(prune_orphan_meta(dir, &[]).is_err());
+        fs::remove_file(dir.join(SNAPSHOT_META)).unwrap();
+
+        // Orphaned metadata from an external/live deletion is pruned while live checkpoints stay.
+        os::create_dir(&dir.join(SNAPSHOT_META)).unwrap();
+        os::create_new(&saved_meta_path(dir, "Keep")).unwrap().write_all(b"{}").unwrap();
+        os::create_new(&saved_meta_path(dir, "Gone")).unwrap().write_all(b"{}").unwrap();
+        prune_orphan_meta(dir, &["Keep".into()]).unwrap();
+        assert!(saved_meta_path(dir, "Keep").is_file());
+        assert!(!saved_meta_path(dir, "Gone").exists());
+        purge_snapshot_meta(dir, "Keep").unwrap();
+        assert!(!saved_meta_path(dir, "Keep").exists());
+    }
+}

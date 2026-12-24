@@ -59,6 +59,8 @@ step 'Verify cold native VirtualBox machine import'
 python3 scripts/smoke-vbox-import.py "$cli"
 step 'Verify cold VMware machine import and its refusals'
 python3 scripts/smoke-vmware-import.py "$cli"
+step 'Verify atomic multi-disk and hardware-metadata checkpoints'
+python3 scripts/smoke-multidisk-snapshots.py "$cli"
 step 'Compare VDI, VHD and VMDK disk exports'
 python3 scripts/smoke-disk-export.py "$cli"
 step 'Round-trip a cold OVA export and check its sectors'
@@ -66,4 +68,5 @@ python3 scripts/smoke-ova-export.py "$cli"
 step 'Round-trip a cold loose OVF export and check its sectors'
 python3 scripts/smoke-ova-export.py "$cli" --loose-ovf
 
+export BOXCRAFT_QEMU_REQUIRED=1
 cargo test --locked --workspace

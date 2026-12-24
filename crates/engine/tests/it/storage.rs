@@ -1080,3 +1080,192 @@ fn guided_windows_setup_takes_only_the_pinned_disc_or_a_matching_bundle_and_only
     assert!(refused.contains(if mac { "is missing" } else { "Arm64 machine" }), "{refused}");
     assert!(owner.get(id).unwrap().disk.is_none());
 }
+
+/// Real multi-disk `qemu-img` staging, check and journal syncs exceed 1 s in debug builds because
+/// each checkpoint edit clones, snapshots, verifies and flushes both QCOW2 images.
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn multi_disk_checkpoint_restores_all_disks_and_hardware_metadata_and_refuses_topology_or_writable_floppy_drift() {
+    use boxcraft_engine::{DiskEngine, EngineChoice, Network, SnapshotAction, disk_engines};
+    use boxcraft_model::tools::{self, Tool};
+
+    let required = match std::env::var("BOXCRAFT_QEMU_REQUIRED").ok().as_deref() {
+        None | Some("") => false,
+        Some("1") => true,
+        Some(other) => panic!("BOXCRAFT_QEMU_REQUIRED must be 1 or unset, got {other:?}"),
+    };
+    let config = Definition {
+        name: "MultiDisk".into(),
+        architecture: Architecture::X86_64,
+        firmware: Firmware::Bios,
+        cpus: 1,
+        memory_mib: 1024,
+        disk_gib: 1,
+        network: Network::Disconnected,
+        notes: "initial note".into(),
+        ..Default::default()
+    };
+    let qemu_ready = tools::find(Tool::QemuImg).is_some()
+        && disk_engines(&config).iter().any(|offer| offer.engine == DiskEngine::Qemu && offer.firmware.is_ok());
+    if !qemu_ready {
+        assert!(!required, "QEMU disk tools required by BOXCRAFT_QEMU_REQUIRED=1");
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("lab.json");
+    let mut manager = Manager::open(Some(lib.clone())).unwrap();
+    let id = manager.create(config).unwrap();
+    manager.allocate_disk_on(id, EngineChoice::Qemu).unwrap();
+
+    let dirty_disk = |target: &std::path::Path, byte: u8| {
+        let overlay = tmp.path().join("overlay.qcow2");
+        let patch_raw = tmp.path().join("patch.raw");
+        let _ = fs::remove_file(&overlay);
+        fs::write(&patch_raw, vec![byte; 4096]).unwrap();
+        assert!(
+            tools::command(Tool::QemuImg)
+                .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b"])
+                .arg(target)
+                .arg(&overlay)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            tools::command(Tool::QemuImg)
+                .args(["convert", "-n", "-f", "raw", "-O", "qcow2"])
+                .arg(&patch_raw)
+                .arg(&overlay)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            tools::command(Tool::QemuImg)
+                .args(["commit", "-q", "-f", "qcow2"])
+                .arg(&overlay)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let _ = fs::remove_file(&overlay);
+    };
+    let read_prefix = |target: &std::path::Path| -> Vec<u8> {
+        let out = tmp.path().join("readback.raw");
+        let _ = fs::remove_file(&out);
+        let status = tools::command(Tool::QemuImg)
+            .args(["dd", "-f", "qcow2", "-O", "raw", "bs=4096", "count=1"])
+            .arg(format!("if={}", target.display()))
+            .arg(format!("of={}", out.display()))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::read(&out).unwrap()
+    };
+
+    // Take an early single-disk checkpoint before attaching a data disk.
+    manager.snapshot(id, "SingleOnly", SnapshotAction::Create).unwrap();
+
+    let extra = manager.add_data_disk(id, 1).unwrap();
+    let dir = manager.disk_dir(id).unwrap();
+    let sys_img = dir.join("disk.qcow2");
+    let data_img = boxcraft_io::storage::data_image(&dir, extra.id);
+
+    // Restoring the single-disk checkpoint while a data disk is attached is refused as topology drift.
+    let mismatch = manager.snapshot(id, "SingleOnly", SnapshotAction::Restore).unwrap_err();
+    assert!(mismatch.contains("data disk"), "{mismatch}");
+
+    dirty_disk(&sys_img, 0x41);
+    dirty_disk(&data_img, 0x42);
+
+    // Attach a writable write-through floppy: creating a checkpoint must refuse until it is read-only or cleared.
+    let flop = tmp.path().join("boot.img");
+    fs::write(&flop, vec![0u8; 1_474_560]).unwrap();
+    manager.set_floppy(id, Some((&flop, true))).unwrap();
+    let floppy_err = manager.snapshot(id, "Clean", SnapshotAction::Create).unwrap_err();
+    assert!(floppy_err.contains("writable floppy"), "{floppy_err}");
+    manager.set_floppy(id, Some((&flop, false))).unwrap();
+
+    // Create the multi-disk checkpoint `Clean` with 1 CPU, 1024 MiB RAM, Disconnected.
+    manager.snapshot(id, "Clean", SnapshotAction::Create).unwrap();
+    assert!(manager.remove_data_disk(id, extra.id).unwrap_err().contains("snapshots"));
+
+    // Modify guest hardware settings AND user notes, and overwrite both disks with new sector data.
+    let mut edited = manager.get(id).unwrap().config.clone();
+    edited.cpus = 2;
+    edited.memory_mib = 2048;
+    edited.network = Network::Nat;
+    edited.notes = "keep my organisation note".into();
+    manager.update(id, edited).unwrap();
+
+    dirty_disk(&sys_img, 0x91);
+    dirty_disk(&data_img, 0x92);
+    assert_eq!(read_prefix(&sys_img), vec![0x91; 4096]);
+    assert_eq!(read_prefix(&data_img), vec![0x92; 4096]);
+
+    // Rename, automatic snapshot and restore across both disks + portable hardware metadata.
+    manager.rename_snapshot(id, "Clean", "Baseline").unwrap();
+    manager.set_auto_snapshots(id, 1).unwrap();
+    manager.set_floppy(id, None).unwrap();
+
+    // Exercise automatic pre-start checkpoints across both disks, with pruning at `keep = 1`.
+    for ts in ["Auto 2026-12-20 08.00.01", "Auto 2026-12-20 08.00.02"] {
+        manager.lease(id).unwrap().auto_snapshot(ts, 1).unwrap();
+    }
+    let snaps = manager.snapshots(id).unwrap();
+    assert!(!snaps.iter().any(|s| s == "Auto 2026-12-20 08.00.01"), "{snaps:?}");
+    assert!(snaps.iter().any(|s| s == "Baseline") && snaps.iter().any(|s| s == "Auto 2026-12-20 08.00.02"));
+
+    // Corrupting saved `SnapshotHardware` (`cpus: 0`) must refuse BEFORE touching disks or wedging `restored-meta.json`.
+    let baseline_hex: String = "Baseline".bytes().map(|b| format!("{b:02x}")).collect();
+    let baseline_meta_path = dir.join("snapshot-meta").join(format!("{baseline_hex}.json"));
+    let good_meta = fs::read_to_string(&baseline_meta_path).unwrap();
+    fs::write(&baseline_meta_path, good_meta.replace("\"cpus\": 1", "\"cpus\": 0")).unwrap();
+    let bad_hw = manager.snapshot(id, "Baseline", SnapshotAction::Restore).unwrap_err();
+    assert!(bad_hw.contains("invalid saved hardware"), "{bad_hw}");
+    assert!(!dir.join("restored-meta.json").exists());
+    assert_eq!(read_prefix(&sys_img), vec![0x91; 4096]);
+    fs::write(&baseline_meta_path, &good_meta).unwrap();
+
+    manager.snapshot(id, "Baseline", SnapshotAction::Restore).unwrap();
+    let after = &manager.get(id).unwrap().config;
+    assert_eq!((after.cpus, after.memory_mib, after.network), (1, 1024, Network::Disconnected));
+    assert_eq!(after.notes, "keep my organisation note", "organisation notes stay untouched by restore");
+    assert_eq!(read_prefix(&sys_img), vec![0x41; 4096]);
+    assert_eq!(read_prefix(&data_img), vec![0x42; 4096]);
+
+    // Simulate a crash after the disk journal committed `Baseline` and before the library JSON
+    // recorded the restored hardware settings: `lease` fails closed until `Restore` is repeated.
+    let mut drifted = manager.get(id).unwrap().config.clone();
+    drifted.cpus = 2;
+    manager.update(id, drifted).unwrap();
+    fs::write(
+        dir.join("restored-meta.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "snapshot": "Baseline",
+            "hardware": boxcraft_model::SnapshotHardware::from_definition(&Definition {
+                cpus: 1,
+                memory_mib: 1024,
+                network: Network::Disconnected,
+                ..manager.get(id).unwrap().config.clone()
+            }),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let pending_err = manager.lease(id).unwrap_err();
+    assert!(pending_err.contains("Baseline"), "{pending_err}");
+    manager.snapshot(id, "Baseline", SnapshotAction::Restore).unwrap();
+    assert_eq!(manager.get(id).unwrap().config.cpus, 1);
+    assert!(!dir.join("restored-meta.json").exists());
+
+    // Deleting every checkpoint that includes the data disk makes it removable again, even while
+    // `SingleOnly` (taken before the data disk existed) stays on the system disk.
+    for s in ["Baseline", "Auto 2026-12-20 08.00.02"] {
+        manager.snapshot(id, s, SnapshotAction::Delete).unwrap();
+    }
+    manager.remove_data_disk(id, extra.id).unwrap();
+    assert!(manager.get(id).unwrap().data_disks.is_empty());
+    manager.snapshot(id, "SingleOnly", SnapshotAction::Restore).unwrap();
+}

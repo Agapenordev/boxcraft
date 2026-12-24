@@ -695,6 +695,89 @@ impl Definition {
     }
 }
 
+/// Portable guest hardware configuration saved with an offline checkpoint and restored alongside its
+/// disks. Host-local bindings (shared folders, port rules, remote display, render node, bridge, GPU
+/// partition, autostart and close policy), user list organisation (name, group, notes and favourite)
+/// and disk-identity fields (capacity, architecture, firmware, Secure Boot and TPM) stay outside it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotHardware {
+    pub guest: String,
+    pub cpus: u16,
+    pub memory_mib: u32,
+    pub network: Network,
+    #[serde(default, skip_serializing_if = "DisplayAdapter::is_auto")]
+    pub display: DisplayAdapter,
+    #[serde(default = "one_monitor", skip_serializing_if = "is_one_monitor")]
+    pub monitors: u8,
+    #[serde(default, skip_serializing_if = "Serial::is_off")]
+    pub serial: Serial,
+    #[serde(default, skip_serializing_if = "Processor::is_default")]
+    pub processor: Processor,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub balloon: bool,
+    #[serde(default, skip_serializing_if = "no_delay")]
+    pub network_delay_ms: u16,
+    #[serde(default, skip_serializing_if = "Clock::is_utc")]
+    pub clock: Clock,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub guest_reset: GuestReset,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub network_card: NetworkCard,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub disk_controller: DiskController,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_agent: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rng: bool,
+}
+
+impl SnapshotHardware {
+    pub fn from_definition(config: &Definition) -> Self {
+        Self {
+            guest: config.guest.clone(),
+            cpus: config.cpus,
+            memory_mib: config.memory_mib,
+            network: config.network,
+            display: config.display,
+            monitors: config.monitors,
+            serial: config.serial,
+            processor: config.processor,
+            sound: config.sound,
+            balloon: config.balloon,
+            network_delay_ms: config.network_delay_ms,
+            clock: config.clock,
+            guest_reset: config.guest_reset,
+            network_card: config.network_card,
+            disk_controller: config.disk_controller,
+            guest_agent: config.guest_agent,
+            rng: config.rng,
+        }
+    }
+
+    pub fn apply_to(&self, config: &mut Definition) {
+        config.guest = self.guest.clone();
+        config.cpus = self.cpus;
+        config.memory_mib = self.memory_mib;
+        config.network = self.network;
+        config.display = self.display;
+        config.monitors = self.monitors;
+        config.serial = self.serial;
+        config.processor = self.processor;
+        config.sound = self.sound;
+        config.balloon = self.balloon;
+        config.network_delay_ms = self.network_delay_ms;
+        config.clock = self.clock;
+        config.guest_reset = self.guest_reset;
+        config.network_card = self.network_card;
+        config.disk_controller = self.disk_controller;
+        config.guest_agent = self.guest_agent;
+        config.rng = self.rng;
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Disk {

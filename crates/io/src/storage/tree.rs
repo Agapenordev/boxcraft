@@ -145,8 +145,9 @@ pub struct Change<'a> {
 }
 
 /// What `before` decided, so that `after` can write it again if a reader dropped it meanwhile.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<Entry>,
 }
 
@@ -396,6 +397,15 @@ pub fn failed(dir: &Path, disk: &[String], change: &Change) {
             record.restoring = None;
         }
     });
+}
+
+/// Clear a `restoring` marker left by a pre-journal interruption without reconciling snapshot names.
+#[cfg(qcow_store)]
+pub(super) fn clear_interrupted_restore(dir: &Path) {
+    let (mut record, _) = load(dir);
+    if record.restoring.take().is_some() {
+        save(dir, &record);
+    }
 }
 
 #[cfg(test)]
