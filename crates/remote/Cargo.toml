@@ -21,3 +21,7 @@ clap = { workspace = true, optional = true }
 craft-http-url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+craft-testkit.workspace = true
+proptest.workspace = true

@@ -27,6 +27,7 @@ Use [storytold/craft-libs at the workspace revision](https://github.com/storytol
 | craft-platform | Showing a folder in the system file manager, and the host clipboard of the console |
 | craft-nightly | The `nightly-v1` build flavor: launch profile, profile root validation and the isolated nightly paths ([preferences](ARCHITECTURE.md#preferences)) |
 | craft-menu, craft-keymap | The macOS system menu bar. The manager's shortcuts are craft-keymap chords: Ctrl on Linux and Windows, Command on a Mac, where the menu items carry them |
+| craft-testkit | Dev-dependency only, with its `prop` feature: the proptest configuration of the property tests in `boxcraft-io`, `boxcraft-model` and `boxcraft-remote`, with a fixed seed, `PROPTEST_CASES` and no regression files |
 
 ## Integrate when a consumer exists
 
