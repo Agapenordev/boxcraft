@@ -271,8 +271,8 @@ pub struct Editor {
     /// QEMU runs this machine's disk on this computer, or would run the disk it gets, read when Settings
     /// opens. Off Linux it decides the TPM.
     pub runs_on_qemu: bool,
-    /// Whether QEMU can make a new disk for x86, x86-64 and Arm64 on this Mac, read once when Settings opens.
-    qemu_arch: [bool; 3],
+    /// Cached QEMU disk-availability check for a diskless draft on Apple silicon, keyed by `(architecture, firmware)`.
+    qemu_probe: Option<((Architecture, Firmware), bool)>,
     /// Why a start from this machine's disk has no serial port here, read when Settings opens. None where it has one.
     pub no_serial_port: Option<String>,
     /// Why this machine cannot have data disks here, read when Settings opens. None where it can.
@@ -399,15 +399,7 @@ impl Editor {
             running: false,
             qemu_disk: false,
             runs_on_qemu: false,
-            qemu_arch: if super::APPLE_MANAGED_HOST {
-                [Architecture::X86, Architecture::X86_64, Architecture::Aarch64].map(|architecture| {
-                    boxcraft_engine::disk_engines(&Definition { architecture, ..Definition::default() })
-                        .into_iter()
-                        .any(|offer| offer.engine == boxcraft_engine::DiskEngine::Qemu && offer.firmware.is_ok())
-                })
-            } else {
-                [false; 3]
-            },
+            qemu_probe: None,
             // A new machine's disk is made by the host's own engine off Linux, which has no serial port.
             no_serial_port: (!super::PERSISTENT_HOST).then(|| {
                 "A serial port is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac.".into()
@@ -1956,11 +1948,22 @@ impl Editor {
         }
     }
 
-    fn qemu_sound_offered(&self) -> bool {
-        if super::PERSISTENT_HOST {
+    fn qemu_disk_available(architecture: Architecture, firmware: Firmware) -> bool {
+        boxcraft_engine::disk_engines(&Definition { architecture, firmware, ..Definition::default() })
+            .into_iter()
+            .any(|offer| offer.engine == boxcraft_engine::DiskEngine::Qemu && offer.firmware.is_ok())
+    }
+
+    fn qemu_sound_offered_with(
+        &mut self,
+        persistent_host: bool,
+        apple_host: bool,
+        probe: impl FnOnce(Architecture, Firmware) -> bool,
+    ) -> bool {
+        if persistent_host {
             return true;
         }
-        if !super::APPLE_MANAGED_HOST {
+        if !apple_host {
             return false;
         }
         if self.fixed_disk {
@@ -1969,43 +1972,66 @@ impl Editor {
         if self.guest.trim().starts_with(boxcraft_engine::MACOS) {
             return false;
         }
-        let arch = match self.architecture.resolved() {
-            Architecture::X86 => 0,
-            Architecture::X86_64 => 1,
-            Architecture::Aarch64 | Architecture::Native => 2,
-        };
-        self.qemu_arch[arch]
+        let key = (self.architecture.resolved(), self.firmware);
+        if self.id.is_some() && key == (self.suggested.architecture.resolved(), self.suggested.firmware) {
+            return self.runs_on_qemu;
+        }
+        if let Some((cached, offered)) = self.qemu_probe
+            && cached == key
+        {
+            return offered;
+        }
+        let offered = probe(key.0, key.1);
+        self.qemu_probe = Some((key, offered));
+        offered
     }
 
     fn sound_page(&mut self, ui: &mut Ui) {
-        // Only a QEMU disk boot on Linux or a Mac has this Intel HD Audio card.
-        if self.qemu_sound_offered() {
-            Checkbox::new(Bind::bound(&mut self.sound)).label("Play guest sound on this computer").show(ui);
-            caption(
-                ui,
-                if cfg!(target_os = "macos") {
-                    "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. The guest gets no microphone. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound."
-                } else {
-                    "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound."
-                },
-            );
-        } else if super::APPLE_MANAGED_HOST && self.guest.trim().starts_with(boxcraft_engine::MACOS) {
-            readout(ui, "Sound", if self.sound { "On" } else { "Off" });
-            caption(
-                ui,
-                "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on under Configuration or with boxcraft-cli edit --sound true (not yet checked in a guest).",
-            );
-        } else if super::APPLE_MANAGED_HOST && self.fixed_disk {
-            readout(ui, "Sound", if self.sound { "On" } else { "Off" });
-            caption(
-                ui,
-                &format!(
-                    "Apple's Virtualization framework runs this machine's disk. Sound is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}"
-                ),
-            );
-        } else {
-            elsewhere(ui, "Sound", if self.sound { "On" } else { "Off" }, "Sound is");
+        let qemu_sound =
+            self.qemu_sound_offered_with(super::PERSISTENT_HOST, super::APPLE_MANAGED_HOST, Self::qemu_disk_available);
+        let macos_guest = self.guest.trim().starts_with(boxcraft_engine::MACOS);
+        match sound_view(cfg!(target_os = "macos"), super::APPLE_MANAGED_HOST, qemu_sound, macos_guest, self.fixed_disk)
+        {
+            SoundView::Editable(note) => {
+                Checkbox::new(Bind::bound(&mut self.sound)).label("Play guest sound on this computer").show(ui);
+                caption(ui, note);
+            }
+            SoundView::ReadOnly(note) => {
+                readout(ui, "Sound", if self.sound { "On" } else { "Off" });
+                caption(ui, &note);
+            }
+            SoundView::Elsewhere => {
+                elsewhere(ui, "Sound", if self.sound { "On" } else { "Off" }, "Sound is");
+            }
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SoundView {
+    Editable(&'static str),
+    ReadOnly(String),
+    Elsewhere,
+}
+
+fn sound_view(macos: bool, apple_host: bool, qemu_sound: bool, macos_guest: bool, fixed_disk: bool) -> SoundView {
+    if qemu_sound {
+        SoundView::Editable(if macos {
+            "Off by default. Adds an Intel HD Audio card for playback through CoreAudio at the next disk boot. The guest gets no microphone. Adjust or mute it with this Mac's volume controls. Guided installs and live ISO sessions have no sound."
+        } else {
+            "Off by default. Adds an Intel HD Audio card for playback through PulseAudio or PipeWire at the next disk boot. The guest gets no microphone. Adjust or mute it in the host's volume mixer. Guided installs and live ISO sessions have no sound."
+        })
+    } else if apple_host && macos_guest {
+        SoundView::ReadOnly(
+            "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on under Configuration or with boxcraft-cli edit --sound true (not yet checked in a guest)."
+                .into(),
+        )
+    } else if apple_host && fixed_disk {
+        SoundView::ReadOnly(format!(
+            "Apple's Virtualization framework runs this machine's disk. Sound is offered for QEMU disk guests on Linux x86-64 and on an Apple silicon Mac. {ELSEWHERE}"
+        ))
+    } else {
+        SoundView::Elsewhere
     }
 }
 
@@ -2188,6 +2214,73 @@ mod tests {
             architecture: None,
             guidance: "",
         }
+    }
+
+    #[test]
+    fn sound_settings_cover_linux_apple_qemu_and_elsewhere() {
+        use super::{Architecture, Category, Firmware, MachineId, Place, SoundView, sound_view};
+        use craft_ui::testing::Fixture;
+
+        let _ = Editor::qemu_disk_available(Architecture::X86_64, Firmware::Auto);
+
+        let mut editor = Editor::new(None, Definition { name: "Lab".into(), ..Definition::default() });
+        assert!(editor.qemu_sound_offered_with(true, false, |_, _| false));
+        assert!(!editor.qemu_sound_offered_with(false, false, |_, _| true));
+        editor.fixed_disk = true;
+        editor.runs_on_qemu = true;
+        assert!(editor.qemu_sound_offered_with(false, true, |_, _| false));
+        editor.runs_on_qemu = false;
+        assert!(!editor.qemu_sound_offered_with(false, true, |_, _| true));
+        editor.fixed_disk = false;
+        editor.guest = "macOS 27".into();
+        assert!(!editor.qemu_sound_offered_with(false, true, |_, _| true));
+        editor.guest = "Debian".into();
+
+        let mut probes = 0;
+        assert!(editor.qemu_sound_offered_with(false, true, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert!(editor.qemu_sound_offered_with(false, true, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 1);
+        editor.firmware = Firmware::Uefi;
+        assert!(!editor.qemu_sound_offered_with(false, true, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 2);
+
+        let mut existing =
+            Editor::new(Some(MachineId::new_v4()), Definition { name: "Saved".into(), ..Default::default() });
+        existing.runs_on_qemu = true;
+        assert!(existing.qemu_sound_offered_with(false, true, |_, _| false));
+
+        assert!(
+            matches!(sound_view(true, true, true, false, true), SoundView::Editable(note) if note.contains("CoreAudio"))
+        );
+        assert!(
+            matches!(sound_view(false, false, true, false, true), SoundView::Editable(note) if note.contains("PulseAudio"))
+        );
+        assert!(
+            matches!(sound_view(true, true, false, true, false), SoundView::ReadOnly(note) if note.contains("VirtIO sound device"))
+        );
+        assert!(
+            matches!(sound_view(true, true, false, false, true), SoundView::ReadOnly(note) if note.contains("Apple's Virtualization framework"))
+        );
+        assert_eq!(sound_view(false, false, false, false, false), SoundView::Elsewhere);
+
+        let mut shown = Editor::new(Some(MachineId::new_v4()), Definition { name: "Lab".into(), ..Default::default() });
+        shown.open_on(Place::Sound);
+        assert_eq!(shown.category, Category::Sound);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.show(ui);
+        });
+        fixture.room(egui::vec2(960., 720.)).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert!(texts.iter().any(|text| text.contains("Sound") || text.contains("Play guest sound")), "{texts:?}");
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
