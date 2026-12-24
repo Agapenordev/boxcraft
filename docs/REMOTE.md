@@ -93,13 +93,13 @@ BoxCraft server:
 
 ```sh
 boxcraft-server web --library /path/to/lab.json --token-file /private/path/token \
-  --static-dir /path/to/built-boxcraft-web --allow-power
+  --static-dir /path/to/built-boxcraft-web --allow-power --allow-preview
 ```
 
 Open the returned loopback URL, or use an HTTPS endpoint with the explicitly
 configured browser origin and a TLS reverse proxy. Read the token from the
 private file; it is not printed by the server. Omit `--allow-power` for
-read-only inventory and status.
+read-only inventory and status. The separate `--allow-preview` grant enables still guest screen images; omit it to keep guest pixels private even if power control is enabled. Guest preview requires a recent running or paused status and returns a bounded, read-only still (at most 640 × 360), never keyboard input or clipboard. The browser keeps the current image in memory and clears it when changing status, connection or guest power. Nothing is recorded or sent to another service.
 
 The persistent HTTP server can also start and control supported Windows x64
 guests. Unlike an independent SSH request, it stays alive while a Windows
@@ -107,8 +107,10 @@ QEMU guest and its disk lease belong to it. Keep that server running until
 its guests have shut down; terminating it can interrupt its QEMU guests.
 The web client can connect to a supported host independent of the client
 operating system or architecture, and displays only the capabilities the
-server reports. Browser console streaming and guest input remain separate,
-not yet offered. Other host architectures report the limitations of their
+server reports. Interactive console streaming and guest input remain separate,
+not yet offered. On Apple silicon, a real QEMU guest returned a nonuniform
+576 × 360 RGB preview through the authenticated HTTP grant; the wire reply
+was 829,556 bytes and its lifecycle remained running until cleanup. Other host architectures report the limitations of their
 native engine rather than pretending to start machines.
 
 On Apple silicon the authenticated HTTP endpoint was exercised with an installed

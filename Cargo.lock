@@ -725,6 +725,7 @@ dependencies = [
 name = "boxcraft-remote"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "boxcraft-model",
  "clap",
  "craft-http-url",

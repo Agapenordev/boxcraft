@@ -1,8 +1,8 @@
 //! Bounded, one-request protocol behind OS-owned SSH authentication.
 use boxcraft_engine::{Control, Host, Machine, MachineId, Manager, Passthrough, Status};
 pub use boxcraft_remote::{
-    BackendStatus, Capabilities, HostReport, MAX_REPLY, MAX_REQUEST, MachineStatus, Operation, PROTOCOL_VERSION, Power,
-    RemoteControl, Reply, Request, ServerHost,
+    BackendStatus, Capabilities, GuestPreview, HostReport, MAX_REPLY, MAX_REQUEST, MachineStatus, Operation,
+    PROTOCOL_VERSION, Power, RemoteControl, Reply, Request, ServerHost,
 };
 use craft_jsonrpc::{LineError, read_line};
 use serde::Serialize;
@@ -430,7 +430,7 @@ fn exchange(
         if req.version != VERSION {
             return Err("Unsupported provider protocol version".into());
         }
-        execute(req.command, library, allow_power, Lifetime::SingleRequest)
+        execute(req.command, library, allow_power, false, Lifetime::SingleRequest)
     })();
     let mut reply = Reply { version: VERSION, result: result.map_err(|err| err.to_string()) };
     if serde_json::to_vec(&reply)?.len() >= MAX_REPLY {
@@ -461,11 +461,13 @@ pub fn execute(
     operation: Operation,
     library: Option<PathBuf>,
     allow_power: bool,
+    allow_preview: bool,
     lifetime: Lifetime,
 ) -> Result<Value, Error> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let managed_state = managed_provider(os, arch);
     let power_enabled = provider_power(os, arch, lifetime, allow_power);
+    let preview_enabled = managed_state && allow_preview && lifetime == Lifetime::Persistent;
     match operation {
         Operation::Host {} => {
             let host = Host::probe();
@@ -475,7 +477,7 @@ pub fn execute(
                 "host": host,
                 "operations": {
                     "list": true, "status": true, "managed_state": managed_state,
-                    "start_from_disk": start_from_disk, "power": power_enabled, "interactive_console": false
+                    "start_from_disk": start_from_disk, "power": power_enabled, "preview": preview_enabled, "interactive_console": false
                 },
             }))
         }
@@ -485,6 +487,15 @@ pub fn execute(
             let machine = manager.get(id)?;
             let state = if managed_state { Some(manager.machine_state(id)?) } else { None };
             Ok(json!({"id": id, "state": state, "install": manager.install_state(id), "disk": machine.disk }))
+        }
+        Operation::Preview { id } => {
+            if !preview_enabled {
+                return Err("Remote preview is not enabled on this server or supported by its host backend.".into());
+            }
+            let manager = Manager::open(library)?;
+            manager.get(id)?;
+            let frame = manager.capture(id)?;
+            Ok(json!(GuestPreview::from_rgba(id, frame.width, frame.height, &frame.pixels)?))
         }
         Operation::Start { .. } | Operation::Power { .. } if !power_enabled => {
             Err("Remote power is not enabled on this server or supported by its host backend.".into())
@@ -555,9 +566,14 @@ mod tests {
         let granted = operation(use_library(), true, Operation::Host {}).unwrap();
         let expected = provider_power(std::env::consts::OS, std::env::consts::ARCH, Lifetime::SingleRequest, true);
         assert_eq!(granted["operations"]["power"], expected);
-        let persistent = execute(Operation::Host {}, use_library(), true, Lifetime::Persistent).unwrap();
+        let persistent = execute(Operation::Host {}, use_library(), true, false, Lifetime::Persistent).unwrap();
         let supported = managed_provider(std::env::consts::OS, std::env::consts::ARCH);
         assert_eq!(persistent["operations"]["power"], supported);
+        assert_eq!(persistent["operations"]["preview"], false);
+        let preview = execute(Operation::Host {}, use_library(), false, true, Lifetime::Persistent).unwrap();
+        assert_eq!(preview["operations"]["preview"], supported);
+        assert_eq!(preview["operations"]["power"], false);
+        assert!(execute(Operation::Preview { id }, use_library(), true, false, Lifetime::Persistent).is_err());
         let ready = matches!(persistent["host"]["status"]["state"].as_str(), Some("available" | "native_ready"));
         assert_eq!(persistent["operations"]["start_from_disk"], supported && ready);
         assert!(operation(use_library(), false, Operation::Status { id: MachineId::new_v4() }).is_err());
