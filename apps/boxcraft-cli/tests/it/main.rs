@@ -393,3 +393,29 @@ fn guest_reset_policy_is_saved_by_create_and_edit_without_changing_the_default()
     }
     assert!(json(&["edit", id, "--guest-reset", "restart"])["config"].get("guest_reset").is_none());
 }
+
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "windows",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+#[test]
+fn inspect_reports_a_standalone_raw_disk_without_creating_a_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    // Bigger than the OVF preview limit, aligned and containing an ordinary boot signature.
+    let mut bytes = vec![0; 5 * 1024 * 1024];
+    bytes[510..512].copy_from_slice(&[0x55, 0xaa]);
+    for name in ["disk.img", "disk.RAW"] {
+        let source = dir.path().join(name);
+        std::fs::write(&source, &bytes).unwrap();
+        let output = boxcraft().arg("--library").arg(&library).arg("inspect").arg(&source).output().unwrap();
+        assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+        let inspected: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(inspected["kind"], "disk", "{name}");
+        assert_eq!(inspected["disk_bytes"].as_u64(), Some(bytes.len() as u64));
+        assert!(inspected["firmware"].is_null(), "no firmware guessed from raw sectors");
+        assert!(!library.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
+}
