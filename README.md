@@ -58,9 +58,9 @@
 
 > [!NOTE]
 > **BoxCraft is in active pre-release development.** Create, install and run persistent virtual
-> machines today, including Linux, Windows 11 and macOS guests on supported hosts. Packaging and
-> nightly workflows are implemented, but no release has been published yet.
-> [Build from source](#quick-start) to try it. Capabilities vary by host and disk engine:
+> machines today, including Linux, Windows 11 and macOS guests on supported hosts. A
+> [nightly prerelease](#downloads) is available; no stable release has been published yet. You can
+> also [build from source](#quick-start). Capabilities vary by host and disk engine:
 > see [Status](#status) and the [guest compatibility tests](docs/GUESTS.md). Use trusted media;
 > BoxCraft is not a hardened sandbox for hostile guests. Read the [security notes](SECURITY.md).
 
@@ -245,7 +245,8 @@ Only the guest display goes into the PNG. Click either image for the original re
 
 ## Quick start
 
-No release has been published yet, so build BoxCraft from source. Use
+For a packaged build, check the [nightly prereleases](https://github.com/storytold/boxcraft/releases)
+for an asset for your host. To build BoxCraft from source instead, use
 [Rust 1.95 or newer](https://rustup.rs/) with Cargo, [Git](https://git-scm.com/) and a native
 linker. The first build fetches the pinned Craft libraries and desktop forks.
 
@@ -382,8 +383,8 @@ and provider-specific parity are still in progress.
 
 ### Remaining work
 
-- First public signed release and nightly installers, and validation of packaged installation,
-  updates and recovery. Packaging entry points, nightly profile isolation and update checks exist.
+- First public stable release, additional nightly installer formats, and validation of packaged
+  installation, updates and recovery. Packaging entry points, nightly profile isolation and update checks exist.
 - Additional hardware and platform qualification: Secure Boot with enrolled keys, TPM state on
   Hyper-V, GPU acceleration, USB/device passthrough, advanced networking and displays.
 - Broader migration for linked disks, snapshot chains and additional disk layouts, plus expanded
@@ -434,12 +435,12 @@ rules are in [AGENTS.md](AGENTS.md).
 
 ## Downloads
 
-No release has been published yet, and there is nothing to download from the
-[releases page](https://github.com/storytold/boxcraft/releases). The release workflow builds
-`.deb`, `.rpm`, AppImage, tarball and Flatpak packages for Linux, DMGs for Apple silicon and Intel
-Macs, an MSI for Windows and FreeBSD packages, and runs nightly as a dry run that signs and
-publishes nothing. Unsigned nightly builds through the suite's shared workflow are being set up
-and have not published anything yet. Until a release appears, [build from source](#quick-start).
+Nightly prereleases are available on the
+[releases page](https://github.com/storytold/boxcraft/releases). They are produced by a manually
+triggered workflow, with no automatic schedule yet. Each prerelease lists its available packages
+and archives, `NIGHTLY.json` and `SHA256SUMS.txt`; some packages also have detached signatures.
+Available formats vary by platform while release qualification continues. No stable release has
+been published yet. [Build from source](#quick-start) to use the latest development code.
 
 ## License and credits
 
