@@ -242,14 +242,9 @@ impl ServerUrl {
             return Err("Server URL must not include a query string.".into());
         }
         let parsed = Url::parse(trimmed).map_err(|error| format!("Invalid server URL: {error}"))?;
-        let prefix = parsed.path.trim_end_matches('/').to_owned();
-        let prefix = if prefix == RPC_PATH {
-            String::new()
-        } else if let Some(base) = prefix.strip_suffix(RPC_PATH) {
-            base.to_owned()
-        } else {
-            prefix
-        };
+        // Trim again after removing the RPC path, so `//api/v1/rpc` leaves no trailing slash either.
+        let path = parsed.path.trim_end_matches('/');
+        let prefix = path.strip_suffix(RPC_PATH).unwrap_or(path).trim_end_matches('/').to_owned();
         let raw_host = parsed.host.trim_matches(|c| c == '[' || c == ']');
         let host =
             raw_host.parse::<std::net::IpAddr>().map_or_else(|_| parsed.host.to_ascii_lowercase(), |ip| ip.to_string());
@@ -259,7 +254,10 @@ impl ServerUrl {
     /// Parse a strict browser `Origin` (`scheme://host[:port]` with no path, query, or fragment).
     pub fn parse_origin(input: &str) -> Result<String, String> {
         let url = Self::parse(input)?;
-        if !url.prefix.is_empty() {
+        // Check the path as written: parsing removes the RPC path and extra slashes, which would let
+        // a value such as `https://a//api/v1/rpc` pass as an origin.
+        let written = Url::parse(input.trim()).map_err(|error| format!("Invalid server URL: {error}"))?;
+        if !url.prefix.is_empty() || !written.path.trim_matches('/').is_empty() {
             return Err("Origin must contain only scheme, host and optional port (no path).".into());
         }
         Ok(url.origin())
@@ -409,6 +407,20 @@ mod tests {
 
         assert_eq!(ServerUrl::parse_origin("https://app.example.com:443/").unwrap(), "https://app.example.com");
         assert!(ServerUrl::parse_origin("https://app.example.com/subpath").is_err());
+        // A path that parsing would remove is still a path.
+        assert!(ServerUrl::parse_origin("https://app.example.com/api/v1/rpc").is_err());
+        assert!(ServerUrl::parse_origin("https://app.example.com//api/v1/rpc").is_err());
+        assert_eq!(ServerUrl::parse_origin("https://app.example.com//").unwrap(), "https://app.example.com");
+    }
+
+    #[test]
+    fn server_url_with_a_doubled_slash_before_the_rpc_path_has_no_trailing_slash() {
+        let doubled = ServerUrl::parse("http://a//api/v1/rpc").unwrap();
+        assert_eq!(doubled.base_url(), "http://a");
+        assert_eq!(doubled, ServerUrl::parse("http://a/").unwrap());
+        assert_eq!(ServerUrl::parse(&doubled.base_url()).unwrap(), doubled);
+        let proxied = ServerUrl::parse("https://vm.example.com/boxcraft///api/v1/rpc/").unwrap();
+        assert_eq!(proxied.base_url(), "https://vm.example.com/boxcraft");
     }
 
     #[test]
