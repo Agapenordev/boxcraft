@@ -1,0 +1,40 @@
+name: Property tests
+
+# The property tests in boxcraft-io, boxcraft-model and boxcraft-remote run 64 cases on every pull
+# request (ci.yml sets PROPTEST_CASES). Here, nightly on main, each suite runs at its own count
+# (craft_testkit::prop::config), with the same fixed seed, so a failure here repeats on any
+# machine with the same command.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/property-tests.yml
+  workflow_dispatch:
+
+concurrency:
+  group: property-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  properties:
+    # Forks keep the manual run and the pull-request check, not the nightly one.
+    if: github.event_name != 'schedule' || github.repository == 'storytold/boxcraft'
+    # Tracked at @main, as ci.yml does, so suite-wide CI fixes reach this run too.
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      timeout-minutes: 60
+      # The crates with property tests need no system packages to build their tests.
+      packages: ""
+      tools: ""
+      targets: ""
+      dev-debug: ""
+      # A cache entry of its own, so this run never overwrites the one ci.yml keeps.
+      cache-name: properties
+      # No lint legs: ci.yml lints every change.
+      lint-command: ""
+      command: cargo test --locked -p boxcraft-io -p boxcraft-model -p boxcraft-remote

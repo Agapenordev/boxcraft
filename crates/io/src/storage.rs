@@ -2768,8 +2768,9 @@ mod tests {
         }
 
         // A deletion that stops partway leaves the `.deleting` folder, listed, and the next one finishes it.
+        // Directory order is filesystem-defined, so `disk.qcow2` may already have gone before `tpm` stopped.
         #[cfg(unix)]
-        {
+        let min_freed = {
             use std::os::unix::fs::PermissionsExt;
             let tpm = dir.join("tpm");
             std::fs::set_permissions(&tpm, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -2780,12 +2781,21 @@ mod tests {
             assert!(!dir.exists() && doomed.is_dir());
             let left = unlisted(&path, &registered).unwrap();
             assert!(left.iter().any(|f| f.id == kept && f.deleting && f.path == doomed), "{left:?}");
-        }
+            if doomed.join("disk.qcow2").exists() { 1 << 16 } else { 4096 }
+        };
+        #[cfg(not(unix))]
+        let min_freed = 1 << 16;
         let deleted = delete_unlisted(&path, &registered, kept).unwrap();
-        assert!(deleted.bytes_freed >= 1 << 16, "{deleted:?}");
+        assert!(deleted.bytes_freed >= min_freed, "{deleted:?}");
         assert!(!dir.exists() && !root.join(format!("{kept}.deleting")).exists());
         assert_eq!(unlisted(&path, &registered).unwrap().len(), 1, "only the refused folder is left");
         assert!(delete_unlisted(&path, &registered, kept).is_err(), "nothing is left to delete");
+
+        // Removing the foreign file makes the other folder deletable whole and reports its disk's space.
+        std::fs::remove_file(second.join("notes.txt")).unwrap();
+        let whole = delete_unlisted(&path, &registered, other).unwrap();
+        assert!(whole.bytes_freed >= 1 << 16, "{whole:?}");
+        assert!(unlisted(&path, &registered).unwrap().is_empty());
     }
 
     /// The QCOW2 disk operations with the real qemu-img, on every host that keeps such disks.
