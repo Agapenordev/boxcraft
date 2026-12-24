@@ -11,6 +11,13 @@ mod folder;
 #[cfg(qcow_store)]
 mod os;
 pub mod tree;
+#[cfg(qcow_store)]
+mod tx;
+
+/// A UEFI disk's snapshots each keep the variables file as it was when the snapshot was taken,
+/// in this folder, named by the snapshot's name in hexadecimal.
+#[cfg(qcow_store)]
+const SNAPSHOT_VARS: &str = "snapshot-vars";
 
 /// What runs a machine's disk. It is read from the files in the machine folder, never saved in the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +129,14 @@ pub struct DiskLease {
     /// Validated data disk images in inventory order.
     #[cfg(qcow_store)]
     pub data: Vec<PathBuf>,
+    #[cfg(qcow_store)]
+    data_disks: Vec<boxcraft_model::DataDisk>,
+    #[cfg(qcow_store)]
+    data_stamps: Vec<os::FileStamp>,
+    #[cfg(qcow_store)]
+    data_snapshots: Vec<Vec<String>>,
+    #[cfg(qcow_store)]
+    hardware: boxcraft_model::SnapshotHardware,
     /// The lock of a QCOW2 disk. None on a disk of the host's own engine.
     #[cfg(qcow_store)]
     _lock: Option<crate::Locked>,
@@ -158,6 +173,10 @@ impl DiskLease {
             disk,
             encrypted: false,
             data: Vec::new(),
+            data_disks: Vec::new(),
+            data_stamps: Vec::new(),
+            data_snapshots: Vec::new(),
+            hardware: boxcraft_model::SnapshotHardware::from_definition(&boxcraft_model::Definition::default()),
             _lock: None,
             native: Some(lock),
             details: snapshots.iter().map(|name| tree::OnDisk { name: name.clone(), ..Default::default() }).collect(),
@@ -233,6 +252,18 @@ impl DiskLease {
     /// The renamed snapshot keeps its disk contents and moves to the end of the list.
     pub fn rename_snapshot(self, from: &str, to: &str) -> Result<(), Error> {
         platform::rename_snapshot(&self, from, to)
+    }
+
+    /// Refuse detaching and deleting a data disk while an existing snapshot still includes it.
+    pub fn ensure_data_disk_removable(&self, disk: MachineId) -> Result<(), Error> {
+        #[cfg(qcow_store)]
+        if let Some(at) = self.data_disks.iter().position(|d| d.id == disk)
+            && !self.data_snapshots[at].is_empty()
+        {
+            return Err(Error::Disk("Delete the snapshots that include this data disk before removing it.".into()));
+        }
+        let _ = disk;
+        Ok(())
     }
 }
 
@@ -388,8 +419,9 @@ pub use platform::free_space;
 #[cfg(qcow_store)]
 pub use platform::{add_data_disk, allocate_encrypted, grow, is_encrypted, recrypt, set_secure_boot};
 pub use platform::{
-    allocate, copy_disk, deletable_unlisted, delete_unlisted, directory, engine, folder_disk, hold_for_removal,
-    import_disk, lease, open_raw_appliance, open_standalone_disk, open_virtualbox, open_vmware, pending_clone,
+    allocate, apply_restored_hardware, copy_disk, deletable_unlisted, delete_unlisted, directory, engine, folder_disk,
+    hold_for_removal, import_disk, lease, open_raw_appliance, open_standalone_disk, open_virtualbox, open_vmware,
+    pending_clone, purge_snapshot_meta,
 };
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -408,6 +440,12 @@ mod platform {
     }
     pub fn allocate(_: &Path, _: &Library, _: &Library, _: MachineId) -> Result<(), Error> {
         unsupported()
+    }
+    pub fn apply_restored_hardware(_: &Path, _: &mut Library, _: MachineId, _: Option<&str>) -> Result<bool, Error> {
+        Ok(false)
+    }
+    pub fn purge_snapshot_meta(_: &Path, _: &str) -> Result<(), Error> {
+        Ok(())
     }
     pub fn copy_disk(_: &Path, _: &Library, _: &Library, _: MachineId, _: &DiskLease) -> Result<(), Error> {
         unsupported()
@@ -531,11 +569,11 @@ mod platform {
         (SecureBoot::Capable, "vars.fd.without-keys"),
         (SecureBoot::Enforcing, "vars.fd.with-keys"),
     ];
-    /// A UEFI disk's snapshots each keep the variables file as it was when the snapshot was taken,
-    /// in this folder, named by the snapshot's name in hexadecimal.
-    const SNAPSHOT_VARS: &str = "snapshot-vars";
-    /// The variables a restore is putting back, and the stamp of the image the restore replaces.
-    /// Both exist only while a restore runs; the next lease finishes or undoes an interrupted one.
+    use super::SNAPSHOT_VARS;
+    use super::tx;
+    /// The variables a restore from an older BoxCraft build is putting back, and the stamp of the
+    /// image that restore replaces. Kept so a directory interrupted before `snapshot-tx.json`
+    /// existed still recovers cleanly.
     const RESTORING_VARS: &str = "vars.fd.restoring";
     const RESTORE_JOURNAL: &str = "restore.json";
 
@@ -632,6 +670,17 @@ mod platform {
             || stamp(&private_file(&lease.image)?)? != lease.stamp
         {
             return Err(Error::Disk("Disk changed during the operation. Reload and retry.".into()));
+        }
+        for (((extra, path), expected_stamp), expected_snapshots) in
+            lease.data_disks.iter().zip(&lease.data).zip(&lease.data_stamps).zip(&lease.data_snapshots)
+        {
+            let identity = Disk { id: extra.id, gib: extra.gib, ..lease.disk.clone() };
+            if path != &super::data_image(&lease.dir, extra.id)
+                || stamp(&private_file(path)?)? != *expected_stamp
+                || inspect(path, &identity)? != *expected_snapshots
+            {
+                return Err(Error::Disk("Data disk changed during the operation. Reload and retry.".into()));
+            }
         }
         Ok(())
     }
@@ -1855,6 +1904,10 @@ mod platform {
         if lock.0.metadata()?.len() > 4096 {
             return Err(Error::Disk("Oversized disk metadata".into()));
         }
+        tx::recover(&dir)?;
+        if grow_from.is_none() && machine.disk.is_some() {
+            tx::check_restored_hardware(path, &dir, machine.id, &machine.config)?;
+        }
         let spec_stamp = stamp(&lock.0)?;
         let spec: Spec = serde_json::from_reader(&lock.0)?;
         let known =
@@ -1916,22 +1969,41 @@ mod platform {
             }
             (result, _) => result?,
         };
-        let snapshots = details.iter().map(|snapshot| snapshot.name.clone()).collect();
+        let snapshots: Vec<String> = details.iter().map(|snapshot| snapshot.name.clone()).collect();
+        tx::prune_orphan_meta(&dir, &snapshots)?;
         let encrypted = encrypted(&image)?;
         // Checking an encrypted image needs its passphrase. Recovery then relies on the inspection above.
         if machine.disk.is_none() && !encrypted {
             command(&["check", "-q", "-f", "qcow2"], &image)?;
         }
-        let mut data = Vec::new();
+        let mut metas = Vec::with_capacity(snapshots.len());
+        for snap_name in &snapshots {
+            metas.push((snap_name.as_str(), tx::read_meta(&dir, snap_name)?));
+        }
+        let mut data = Vec::with_capacity(machine.data_disks.len());
+        let mut data_stamps = Vec::with_capacity(machine.data_disks.len());
+        let mut data_snapshots = Vec::with_capacity(machine.data_disks.len());
         for extra in &machine.data_disks {
             let path = super::data_image(&dir, extra.id);
+            let data_stamp = self::stamp(&private_file(&path)?)
+                .map_err(|e| Error::Disk(format!("Data disk {} is unavailable. {e}", extra.id)))?;
             let found = inspect(&path, &Disk { id: extra.id, gib: extra.gib, ..disk.clone() })
                 .map_err(|e| Error::Disk(format!("Data disk {} is unavailable. {e}", extra.id)))?;
-            // Snapshots cover the system disk only.
-            if !found.is_empty() {
+            if !found.iter().all(|name| snapshots.contains(name)) {
                 return Err(Error::Disk(format!("Data disk {} has unexpected snapshots", extra.id)));
             }
+            for (snap_name, meta) in &metas {
+                let expected_on_extra = meta.as_ref().is_some_and(|m| m.data_disks.iter().any(|d| d.id == extra.id));
+                if found.iter().any(|n| n == snap_name) != expected_on_extra {
+                    return Err(Error::Disk(format!(
+                        "Data disk {} is out of step with snapshot “{snap_name}”",
+                        extra.id
+                    )));
+                }
+            }
             data.push(path);
+            data_stamps.push(data_stamp);
+            data_snapshots.push(found);
         }
         Ok(DiskLease {
             dir,
@@ -1939,6 +2011,10 @@ mod platform {
             disk,
             encrypted,
             data,
+            data_disks: machine.data_disks.clone(),
+            data_stamps,
+            data_snapshots,
+            hardware: boxcraft_model::SnapshotHardware::from_definition(&machine.config),
             efi,
             secure_boot,
             _lock: Some(lock),
@@ -1949,6 +2025,70 @@ mod platform {
             stamp,
             spec_stamp,
         })
+    }
+
+    pub fn purge_snapshot_meta(dir: &Path, name: &str) -> Result<(), Error> {
+        tx::purge_snapshot_meta(dir, name)
+    }
+
+    /// Commit any restored snapshot hardware settings recorded in `restored-meta.json` into the
+    /// inventory under the machine's `spec.json` lock, then clear the marker. When
+    /// `retrying_snapshot` is `Some(name)`, returns `Ok(true)` if an earlier restore of `name`
+    /// finished on disk and only needed its inventory commit completed.
+    pub fn apply_restored_hardware(
+        path: &Path,
+        library: &mut Library,
+        id: MachineId,
+        retrying_snapshot: Option<&str>,
+    ) -> Result<bool, Error> {
+        let dir = directory(path, id)?;
+        #[cfg(not(target_os = "linux"))]
+        if super::native::owns(&dir) {
+            return Ok(false);
+        }
+        let spec_file = match private_file(&dir.join(SPEC)) {
+            Ok(file) => file,
+            Err(Error::File(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let _lock = crate::Locked::try_new(spec_file).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                Error::Disk("This disk is already in use".into())
+            } else {
+                Error::File(e)
+            }
+        })?;
+        tx::recover(&dir)?;
+        let Some(restored) = tx::read_restored_meta(&dir)? else {
+            return Ok(false);
+        };
+        if let Some(wanted) = retrying_snapshot
+            && wanted != restored.snapshot
+        {
+            return Err(Error::Disk(format!(
+                "A restore of snapshot “{0}” stopped before updating the machine's settings. Restore “{0}” again first.",
+                restored.snapshot
+            )));
+        }
+        let mut next = library.clone();
+        let machine =
+            next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::Disk("Missing machine".into()))?;
+        restored.hardware.apply_to(&mut machine.config);
+        machine.validate_disk()?;
+        next.validate()?;
+        if next != *library {
+            crate::save(path, library, &next)?;
+            *library = next;
+        } else {
+            // Confirm the persisted inventory matches the caller's view before clearing the marker.
+            let _guard = crate::hold(path)?;
+            if crate::load(path)? != *library {
+                return Err(Error::Conflict);
+            }
+        }
+        fs::remove_file(dir.join(tx::RESTORED_META))?;
+        os::sync_dir(&dir)?;
+        Ok(true)
     }
 
     /// Create the empty image for the last data disk `next` records, beside the system disk and under
@@ -2049,15 +2189,87 @@ mod platform {
         }
     }
 
-    /// A private copy of the image to edit. It is closed, because qemu-img on Windows cannot open a
+    /// A private copy of an image to edit. It is closed, because qemu-img on Windows cannot open a
     /// file this process still holds open for writing, and it is deleted unless it replaces the image.
-    fn stage_snapshot(lease: &DiskLease) -> Result<tempfile::TempPath, Error> {
-        free_space(&lease.dir, GIB)?;
-        let src = private_file(&lease.image)?;
-        if stamp(&src)? != lease.stamp {
+    fn stage_image_from(dir: &Path, image: &Path, expected_stamp: &FileStamp) -> Result<tempfile::TempPath, Error> {
+        free_space(dir, GIB)?;
+        let src = private_file(image)?;
+        if stamp(&src)? != *expected_stamp {
             return Err(Error::Disk("Disk changed before snapshot preparation. Reload and retry.".into()));
         }
-        os::stage_image(&lease.dir, &src)
+        os::stage_image(dir, &src)
+    }
+
+    fn stage_snapshot(lease: &DiskLease) -> Result<tempfile::TempPath, Error> {
+        stage_image_from(&lease.dir, &lease.image, &lease.stamp)
+    }
+
+    fn validate_restore_meta(lease: &DiskLease, name: &str) -> Result<Option<tx::RestoredMeta>, Error> {
+        let restored = match tx::read_meta(&lease.dir, name)? {
+            Some(meta) => {
+                if meta.disk != lease.disk || meta.secure_boot != lease.secure_boot {
+                    return Err(Error::Disk(format!(
+                        "Snapshot “{name}” was taken with a different disk capacity or Secure Boot setting. Nothing was changed."
+                    )));
+                }
+                if meta.data_disks != lease.data_disks {
+                    return Err(Error::Disk(format!(
+                        "Snapshot “{name}” was taken with a different data disk topology ({} data disk(s) then, {} now). Match the attached data disks before restoring.",
+                        meta.data_disks.len(),
+                        lease.data_disks.len()
+                    )));
+                }
+                let mut probe_config = boxcraft_model::Definition {
+                    name: "Probe".into(),
+                    disk_gib: lease.disk.gib,
+                    architecture: lease.disk.architecture,
+                    firmware: lease.disk.firmware,
+                    secure_boot: lease.secure_boot,
+                    ..Default::default()
+                };
+                meta.hardware.apply_to(&mut probe_config);
+                let probe = Machine {
+                    id: MachineId::new_v4(),
+                    config: probe_config,
+                    disk: Some(lease.disk.clone()),
+                    forwards: Vec::new(),
+                    shares: Vec::new(),
+                    data_disks: lease.data_disks.clone(),
+                    created: None,
+                };
+                probe.config.validate().map_err(|e| {
+                    Error::Disk(format!(
+                        "Snapshot “{name}” has invalid saved hardware settings ({e}). Nothing was changed."
+                    ))
+                })?;
+                probe.validate_disk().map_err(|e| {
+                    Error::Disk(format!("Snapshot “{name}” has mismatched disk settings ({e}). Nothing was changed."))
+                })?;
+                Library { machines: vec![probe] }.validate().map_err(|e| {
+                    Error::Disk(format!(
+                        "Snapshot “{name}” has invalid saved storage settings ({e}). Nothing was changed."
+                    ))
+                })?;
+                Some(tx::RestoredMeta { snapshot: name.to_owned(), hardware: meta.hardware })
+            }
+            None => {
+                if !lease.data_disks.is_empty() {
+                    return Err(Error::Disk(format!(
+                        "Snapshot “{name}” was taken without the attached data disks. Remove the added data disks before restoring it."
+                    )));
+                }
+                None
+            }
+        };
+        for (extra, have) in lease.data_disks.iter().zip(&lease.data_snapshots) {
+            if !have.iter().any(|s| s == name) {
+                return Err(Error::Disk(format!(
+                    "Data disk {} does not contain snapshot “{name}”. Nothing was changed.",
+                    extra.id
+                )));
+            }
+        }
+        Ok(restored)
     }
 
     pub(super) fn snapshot(lease: &DiskLease, name: &str, action: SnapshotAction) -> Result<(), Error> {
@@ -2068,6 +2280,7 @@ mod platform {
         validate_name(name)?;
         let mut names = lease.snapshots()?;
         let exists = names.iter().any(|n| n == name);
+        let mut restored = None;
         let flag = match action {
             SnapshotAction::Create if exists => {
                 return Err(Error::Disk("A snapshot with this name already exists".into()));
@@ -2084,6 +2297,7 @@ mod platform {
                 if let Some((_, vars)) = &lease.efi {
                     saved_vars_for(&lease.dir, vars, name)?;
                 }
+                restored = validate_restore_meta(lease, name)?;
                 "-a"
             }
             SnapshotAction::Delete => {
@@ -2097,7 +2311,7 @@ mod platform {
             SnapshotAction::Restore => Change { restore: Some(name), ..Default::default() },
             SnapshotAction::Delete => Change { delete: &gone, ..Default::default() },
         };
-        edit_snapshots(lease, names, &[(flag, name)], &change)
+        edit_snapshots(lease, names, &[(flag, name)], &change, restored)
     }
 
     pub(super) fn auto_snapshot(lease: &DiskLease, name: &str, keep: usize) -> Result<Vec<String>, Error> {
@@ -2121,7 +2335,13 @@ mod platform {
         }
         let mut steps = vec![("-c", name)];
         steps.extend(automatic.iter().map(|old| ("-d", old.as_str())));
-        edit_snapshots(lease, names, &steps, &Change { create: Some(name), delete: &automatic, ..Default::default() })?;
+        edit_snapshots(
+            lease,
+            names,
+            &steps,
+            &Change { create: Some(name), delete: &automatic, ..Default::default() },
+            None,
+        )?;
         Ok(automatic)
     }
 
@@ -2150,55 +2370,186 @@ mod platform {
         // qemu-img cannot rename an internal snapshot. On the staged copy, park the current disk,
         // save the old point again under the new name, then put the current disk back.
         let steps = [("-c", PARK), ("-a", from), ("-c", to), ("-d", from), ("-a", PARK), ("-d", PARK)];
-        edit_snapshots(lease, names, &steps, &Change { rename: Some((from, to)), ..Default::default() })
+        edit_snapshots(lease, names, &steps, &Change { rename: Some((from, to)), ..Default::default() }, None)
     }
 
-    /// Run qemu-img snapshot steps on a private copy and publish it only when `names` is the result.
-    /// The snapshot tree's record is written around the publication, as `tree` explains.
+    fn data_disk_plan<'a>(
+        have: &[String],
+        steps: &[(&'a str, &'a str)],
+        change: &Change<'a>,
+    ) -> (Vec<(&'a str, &'a str)>, Vec<String>) {
+        const PARK: &str = "boxcraft:rename";
+        let mut expected = have.to_vec();
+        if let Some((from, to)) = change.rename {
+            if let Some(pos) = expected.iter().position(|s| s == from) {
+                expected[pos] = to.to_owned();
+                let ops = vec![("-c", PARK), ("-a", from), ("-c", to), ("-d", from), ("-a", PARK), ("-d", PARK)];
+                return (ops, expected);
+            }
+            return (Vec::new(), expected);
+        }
+        let mut ops = Vec::new();
+        for &(flag, target) in steps {
+            match flag {
+                "-c" => {
+                    expected.push(target.to_owned());
+                    ops.push((flag, target));
+                }
+                "-a" => ops.push((flag, target)),
+                "-d" if expected.iter().any(|s| s == target) => {
+                    expected.retain(|s| s != target);
+                    ops.push((flag, target));
+                }
+                _ => {}
+            }
+        }
+        (ops, expected)
+    }
+
+    /// Copy `from` to a deterministic staging file `staged` inside `dir` and flush it.
+    fn stage_file_copy(dir: &Path, from: &Path, staged: &str) -> Result<(), Error> {
+        let stage = tempfile::Builder::new().prefix("tx-copy-").tempfile_in(dir)?;
+        os::copy_image(dir, &private_file(from)?, stage.as_file())?;
+        stage.as_file().sync_all()?;
+        os::replace(stage.into_temp_path(), &dir.join(staged))?;
+        Ok(())
+    }
+
+    /// Run qemu-img snapshot steps across private copies of the system disk and every affected
+    /// data disk, verify every copy, and publish the whole group atomically through [`tx::commit`].
     fn edit_snapshots(
         lease: &DiskLease,
         mut names: Vec<String>,
         steps: &[(&str, &str)],
         change: &Change,
+        restored: Option<tx::RestoredMeta>,
     ) -> Result<(), Error> {
-        // Never run an in-place snapshot operation on the published image.
-        // Keep the metadata lease through validation, replacement and flush.
-        let stage = stage_snapshot(lease)?;
-        if inspect(&stage, &lease.disk)? != lease.snapshots {
-            return Err(Error::Disk("Snapshot list changed. Original disk preserved.".into()));
-        }
-        for (flag, name) in steps {
-            command(&["snapshot", "-f", "qcow2", flag, name], &stage)?;
-        }
-        os::flush(&stage)?;
-        let mut actual = inspect(&stage, &lease.disk)?;
-        names.sort_unstable();
-        actual.sort_unstable();
-        if actual != names {
-            return Err(Error::Disk("Unexpected snapshot result. Original disk preserved.".into()));
-        }
-        command(&["check", "-q", "-f", "qcow2"], &stage)?;
-        recheck(lease)?;
-        if let Some((_, vars)) = &lease.efi {
-            vars_before(lease, vars, change)?;
-        }
-        let plan = tree::before(&lease.dir, &lease.snapshots, change);
-        if let Err(e) = stage.persist(&lease.image) {
-            tree::failed(&lease.dir, &lease.snapshots, change);
-            if let Some((_, vars)) = &lease.efi {
-                // The image was not replaced, so this undoes a restore's prepared variables.
-                let _ = finish_restore(&lease.dir, vars, &lease.image);
+        let result = (|| -> Result<(), Error> {
+            // Never run an in-place snapshot operation on a published image.
+            // Keep the metadata lease through validation, journal commit and directory flush.
+            let stage_sys = stage_snapshot(lease)?;
+            if inspect(&stage_sys, &lease.disk)? != lease.snapshots {
+                return Err(Error::Disk("Snapshot list changed. Original disk preserved.".into()));
             }
-            return Err(e.error.into());
+            for (flag, name) in steps {
+                command(&["snapshot", "-f", "qcow2", flag, name], &stage_sys)?;
+            }
+            os::flush(&stage_sys)?;
+            let mut actual_sys = inspect(&stage_sys, &lease.disk)?;
+            names.sort_unstable();
+            actual_sys.sort_unstable();
+            if actual_sys != names {
+                return Err(Error::Disk("Unexpected snapshot result. Original disk preserved.".into()));
+            }
+            command(&["check", "-q", "-f", "qcow2"], &stage_sys)?;
+
+            let mut staged_data = Vec::new();
+            for (((extra, path), expected_stamp), have) in
+                lease.data_disks.iter().zip(&lease.data).zip(&lease.data_stamps).zip(&lease.data_snapshots)
+            {
+                let (data_steps, mut expected_data) = data_disk_plan(have, steps, change);
+                if data_steps.is_empty() {
+                    continue;
+                }
+                let identity = Disk { id: extra.id, gib: extra.gib, ..lease.disk.clone() };
+                let stage_data = stage_image_from(&lease.dir, path, expected_stamp)?;
+                if inspect(&stage_data, &identity)? != *have {
+                    return Err(Error::Disk("Data disk snapshot list changed. Original disks preserved.".into()));
+                }
+                for (flag, name) in &data_steps {
+                    command(&["snapshot", "-f", "qcow2", flag, name], &stage_data)?;
+                }
+                os::flush(&stage_data)?;
+                let mut actual_data = inspect(&stage_data, &identity)?;
+                expected_data.sort_unstable();
+                actual_data.sort_unstable();
+                if actual_data != expected_data {
+                    return Err(Error::Disk("Unexpected data disk snapshot result. Original disks preserved.".into()));
+                }
+                command(&["check", "-q", "-f", "qcow2"], &stage_data)?;
+                staged_data.push((extra.id, stage_data));
+            }
+
+            recheck(lease)?;
+
+            os::replace(stage_sys, &lease.dir.join(tx::TX_SYSTEM))?;
+            let mut replacements = Vec::new();
+            let mut deletions = Vec::new();
+
+            for (extra_id, stage_data) in staged_data {
+                let staged_name = tx::tx_data_name(extra_id);
+                os::replace(stage_data, &lease.dir.join(&staged_name))?;
+                replacements.push((staged_name, tx::data_rel_name(extra_id)));
+            }
+
+            if let Some(created) = change.create {
+                let meta = tx::SnapshotMeta {
+                    version: 1,
+                    disk: lease.disk.clone(),
+                    data_disks: lease.data_disks.clone(),
+                    secure_boot: lease.secure_boot,
+                    hardware: lease.hardware.clone(),
+                };
+                tx::stage_meta_file(&lease.dir, &meta)?;
+                replacements.push((tx::TX_SAVE_META.to_owned(), tx::saved_meta_rel(created)));
+                if let Some((_, vars)) = &lease.efi {
+                    stage_file_copy(&lease.dir, vars, tx::TX_SAVE_VARS)?;
+                    replacements.push((tx::TX_SAVE_VARS.to_owned(), tx::saved_vars_rel(created)));
+                }
+            }
+
+            if let Some((from, to)) = change.rename {
+                let old_meta = tx::saved_meta_path(&lease.dir, from);
+                if tx::ensure_private_subdir(&lease.dir, tx::SNAPSHOT_META, false)? && tx::lstat_exists(&old_meta)? {
+                    stage_file_copy(&lease.dir, &old_meta, tx::TX_SAVE_META)?;
+                    replacements.push((tx::TX_SAVE_META.to_owned(), tx::saved_meta_rel(to)));
+                    deletions.push(tx::saved_meta_rel(from));
+                }
+                let old_vars = saved_vars(&lease.dir, from);
+                if lease.efi.is_some()
+                    && tx::ensure_private_subdir(&lease.dir, SNAPSHOT_VARS, false)?
+                    && tx::lstat_exists(&old_vars)?
+                {
+                    stage_file_copy(&lease.dir, &old_vars, tx::TX_SAVE_VARS)?;
+                    replacements.push((tx::TX_SAVE_VARS.to_owned(), tx::saved_vars_rel(to)));
+                    deletions.push(tx::saved_vars_rel(from));
+                }
+            }
+
+            if let (Some(restoring), Some((_, vars))) = (change.restore, &lease.efi) {
+                let saved = saved_vars_for(&lease.dir, vars, restoring)?;
+                stage_file_copy(&lease.dir, &saved, tx::TX_VARS)?;
+                replacements.push((tx::TX_VARS.to_owned(), VARS.to_owned()));
+            }
+
+            for deleted in change.delete {
+                deletions.push(tx::saved_meta_rel(deleted));
+                if lease.efi.is_some() {
+                    deletions.push(tx::saved_vars_rel(deleted));
+                }
+            }
+
+            let plan = tree::before(&lease.dir, &lease.snapshots, change);
+            let journal = tx::Journal::from_change(
+                lease.snapshots.clone(),
+                names,
+                change,
+                plan,
+                replacements,
+                deletions,
+                restored,
+            );
+            tx::commit(&lease.dir, &lease.image, &journal)
+        })();
+        if result.is_err() {
+            // Leave tree reconciliation to journal recovery once the journal is on disk so a
+            // post-commit failure cannot undo a committed rename before roll-forward runs.
+            if !lease.dir.join(tx::SNAPSHOT_TX).exists() {
+                tree::failed(&lease.dir, &lease.snapshots, change);
+            }
+            let _ = tx::recover(&lease.dir);
         }
-        tree::after(&lease.dir, &names, change, &plan);
-        os::sync_dir(&lease.dir).map_err(|e| {
-            Error::Disk(format!("Snapshot edit published but directory flush failed ({e}). Refresh before retrying."))
-        })?;
-        if let Some((_, vars)) = &lease.efi {
-            vars_after(lease, vars, change)?;
-        }
-        Ok(())
+        result
     }
 
     /// Where the variables file saved with snapshot `name` is kept.
@@ -2210,6 +2561,11 @@ mod platform {
     /// The variables file saved with snapshot `name`. A snapshot made by hand with qemu-img has none,
     /// and restoring its disk alone would pair it with the variables of another moment.
     fn saved_vars_for(dir: &Path, vars: &Path, name: &str) -> Result<PathBuf, Error> {
+        if !tx::ensure_private_subdir(dir, SNAPSHOT_VARS, false)? {
+            return Err(Error::Disk(
+                "This snapshot has no saved UEFI variables, so restoring it would pair its disk with variables from another moment. Nothing was changed.".into(),
+            ));
+        }
         let saved = saved_vars(dir, name);
         let size = private_file(vars)?.metadata()?.len();
         match private_file(&saved) {
@@ -2229,53 +2585,6 @@ mod platform {
         stage.as_file().sync_all()?;
         os::replace(stage.into_temp_path(), to)?;
         Ok(os::sync_dir(folder)?)
-    }
-
-    /// Before the snapshot image is published: save the variables of a new or renamed snapshot, or
-    /// stage a restore's variables and record which image the restore replaces. A file saved here
-    /// for a snapshot that then never appears is harmless and is replaced if the name is used again.
-    fn vars_before(lease: &DiskLease, vars: &Path, change: &Change) -> Result<(), Error> {
-        let saved = lease.dir.join(SNAPSHOT_VARS);
-        if change.create.is_some() || change.rename.is_some() {
-            match os::create_dir(&saved) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
-                _ => {}
-            }
-        }
-        if let Some(name) = change.create {
-            copy_vars(vars, &saved_vars(&lease.dir, name))?;
-        }
-        if let Some((from, to)) = change.rename {
-            // A snapshot made by hand stays without variables under its new name.
-            if saved_vars(&lease.dir, from).try_exists()? {
-                copy_vars(&saved_vars(&lease.dir, from), &saved_vars(&lease.dir, to))?;
-            }
-        }
-        if let Some(name) = change.restore {
-            copy_vars(&saved_vars_for(&lease.dir, vars, name)?, &lease.dir.join(RESTORING_VARS))?;
-            let mut journal = tempfile::Builder::new().prefix("restore-").tempfile_in(&lease.dir)?;
-            journal.write_all(&serde_json::to_vec(&lease.stamp)?)?;
-            journal.as_file().sync_all()?;
-            os::replace(journal.into_temp_path(), &lease.dir.join(RESTORE_JOURNAL))?;
-            os::sync_dir(&lease.dir)?;
-        }
-        Ok(())
-    }
-
-    /// After the snapshot image is published: put a restore's variables in place and drop the
-    /// saved variables of deleted snapshots and of a renamed snapshot's old name.
-    fn vars_after(lease: &DiskLease, vars: &Path, change: &Change) -> Result<(), Error> {
-        for name in change.delete.iter().map(String::as_str).chain(change.rename.map(|(from, _)| from)) {
-            let _ = fs::remove_file(saved_vars(&lease.dir, name));
-        }
-        if change.restore.is_some() {
-            finish_restore(&lease.dir, vars, &lease.image).map_err(|e| {
-                Error::Disk(format!(
-                    "The disk was restored but its UEFI variables were not put back yet ({e}). They are put back before this disk is next used."
-                ))
-            })?;
-        }
-        Ok(())
     }
 
     /// Finish or undo a restore that stopped between its two files. When the image is no longer the

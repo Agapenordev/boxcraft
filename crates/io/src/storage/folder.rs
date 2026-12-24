@@ -77,20 +77,32 @@ pub(super) fn ours(engine: Engine, name: &str, kind: Kind, efi: bool) -> bool {
                 File => {
                     matches!(
                         name,
-                        "disk.qcow2" | "spec.json" | "clone.pending.json" | "qemu.err" | "serial.log" | "serial.log.1"
+                        "disk.qcow2"
+                            | "spec.json"
+                            | "clone.pending.json"
+                            | "qemu.err"
+                            | "serial.log"
+                            | "serial.log.1"
+                            | "snapshot-tx.json"
+                            | "restored-meta.json"
+                            | "tx-system.qcow2"
+                            | "tx-save-meta.json"
                     ) || with_id(name, "data-", ".qcow2")
+                        || with_id(name, "tx-data-", ".qcow2")
                         || efi
                             && matches!(
                                 name,
                                 "vars.fd"
                                     | "vars.fd.restoring"
                                     | "restore.json"
+                                    | "tx-vars.fd"
+                                    | "tx-save-vars.fd"
                                     | "vars.fd.before-secure-boot"
                                     | "vars.fd.without-keys"
                                     | "vars.fd.with-keys"
                             )
                 }
-                Folder => matches!(name, "tpm" | "captures") || efi && name == "snapshot-vars",
+                Folder => matches!(name, "tpm" | "captures" | "snapshot-meta") || efi && name == "snapshot-vars",
                 Socket => {
                     matches!(name, "display" | "display2" | "monitor" | "commands" | "agent" | "tpm.sock" | "serial")
                 }
@@ -281,6 +293,11 @@ mod tests {
         let mine = [
             (Engine::Qemu, "disk.qcow2", Kind::File),
             (Engine::Qemu, &*format!("data-{id}.qcow2"), Kind::File),
+            (Engine::Qemu, &*format!("tx-data-{id}.qcow2"), Kind::File),
+            (Engine::Qemu, "snapshot-tx.json", Kind::File),
+            (Engine::Qemu, "restored-meta.json", Kind::File),
+            (Engine::Qemu, "tx-system.qcow2", Kind::File),
+            (Engine::Qemu, "snapshot-meta", Kind::Folder),
             (Engine::Qemu, "tpm", Kind::Folder),
             (Engine::Qemu, "monitor", Kind::Socket),
             (Engine::Apple, "disk.raw", Kind::File),

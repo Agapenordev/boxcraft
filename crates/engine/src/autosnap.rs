@@ -19,9 +19,6 @@ impl Manager {
             if machine.disk.is_none() {
                 return Err("Automatic snapshots need an attached disk.".into());
             }
-            if !machine.data_disks.is_empty() {
-                return Err("Automatic snapshots are unavailable for a machine with data disks. A snapshot holds the system disk only.".into());
-            }
         }
         let config = Definition { auto_snapshots: keep, ..machine.config.clone() };
         config.validate().map_err(|e| e.to_string())?;
@@ -38,14 +35,12 @@ impl Manager {
             return;
         }
         let name = format!("Auto {}", log::stamp().trim_end_matches('Z').replace(':', "."));
-        let taken = if self.get(id).is_ok_and(|m| !m.data_disks.is_empty()) {
-            Err("Snapshots do not cover this machine's data disks.".into())
-        } else {
-            self.without_tpm(id, "Snapshots")
-                .and_then(|()| self.without_encryption(id, "A snapshot"))
-                .and_then(|()| self.lease(id))
-                .and_then(|lease| lease.auto_snapshot(&name, keep.into()).map_err(|e| e.to_string()))
-        };
+        let taken = self
+            .without_tpm(id, "Snapshots")
+            .and_then(|()| self.without_encryption(id, "A snapshot"))
+            .and_then(|()| self.without_writable_floppy(id))
+            .and_then(|()| self.lease(id))
+            .and_then(|lease| lease.auto_snapshot(&name, keep.into()).map_err(|e| e.to_string()));
         let event = match taken {
             Ok(pruned) if pruned.is_empty() => format!("Automatic snapshot {name} taken."),
             Ok(pruned) => format!("Automatic snapshot {name} taken. Pruned {}.", pruned.join(", ")),

@@ -522,6 +522,35 @@ impl Editor {
         }
     }
 
+    /// Sync the fields an offline snapshot restore updates in the library, so returning from
+    /// Settings → Snapshots does not overwrite restored guest hardware with pre-restore form state.
+    pub(super) fn reload_hardware(&mut self, config: &Definition) {
+        self.guest.clone_from(&config.guest);
+        self.cpus = config.cpus.to_string();
+        self.memory = config.memory_mib.to_string();
+        self.network = config.network;
+        self.display = config.display;
+        self.monitors = config.monitors;
+        self.sockets = config.processor.sockets.to_string();
+        self.processor = config.processor;
+        self.serial = config.serial;
+        self.sound = config.sound;
+        self.balloon = config.balloon;
+        self.network_delay = config.network_delay_ms.to_string();
+        self.clock = config.clock;
+        self.guest_reset = config.guest_reset;
+        self.boot_menu = config.boot_menu;
+        self.network_card = config.network_card;
+        self.disk_controller = config.disk_controller;
+        self.guest_agent = config.guest_agent;
+        self.rng = config.rng;
+        if self.problem.refused.as_ref().is_some_and(|r| {
+            matches!(r.field, Some(Field::Guest | Field::Cpus | Field::Sockets | Field::Memory | Field::NetworkDelay))
+        }) {
+            self.problem = Problem::default();
+        }
+    }
+
     pub fn suggest(&mut self, iso: PathBuf, plan: SetupPlan) {
         let old = &self.suggested;
         let next = plan.config;
@@ -1559,7 +1588,7 @@ impl Editor {
         }
         caption(
             ui,
-            "An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. A machine with data disks cannot create or restore snapshots, be cloned or be exported as an appliance.",
+            "An empty disk the guest partitions and formats itself. Adding or removing one happens at once, while the machine is powered off. Removing a disk deletes its file for good and requires deleting snapshots that include it first. A 64-bit machine takes 3 data disks, and a 32-bit machine or one with an IDE disk controller takes 1. Offline snapshots cover attached data disks; clones and appliance exports do not.",
         );
     }
 
@@ -2261,6 +2290,55 @@ mod tests {
         assert_eq!(saved.auto_snapshots, 5);
         assert_eq!(saved.remote_display.map(|remote| remote.port), Some(5901));
         assert_eq!(saved.memory_mib, 3072, "the edit made before the page opened is kept");
+    }
+
+    #[test]
+    fn reloading_hardware_after_snapshot_restore_updates_restorable_fields_without_losing_machine_notes() {
+        use super::{
+            Clock, CpuModel, DiskController, DisplayAdapter, GuestReset, MachineId, NetworkCard, Processor, Serial,
+        };
+
+        let initial = Definition {
+            name: "Workstation".into(),
+            guest: "Ubuntu".into(),
+            cpus: 4,
+            memory_mib: 8192,
+            network: Network::HostOnly,
+            display: DisplayAdapter::default(),
+            monitors: 1,
+            notes: "Keep local notes".into(),
+            group: "Dev".into(),
+            favorite: true,
+            ..Definition::default()
+        };
+        let mut editor = Editor::new(Some(MachineId::new_v4()), initial);
+        let restored = Definition {
+            name: "Workstation".into(),
+            guest: "Debian".into(),
+            cpus: 2,
+            memory_mib: 2048,
+            network: Network::Internal,
+            display: DisplayAdapter::Virtio,
+            monitors: 2,
+            processor: Processor { sockets: 2, model: CpuModel::Baseline, nested: Some(false) },
+            serial: Serial::ALL[1],
+            sound: true,
+            balloon: false,
+            network_delay_ms: 45,
+            clock: Clock::Local,
+            guest_reset: GuestReset::ALL[1],
+            network_card: NetworkCard::Pcnet,
+            disk_controller: DiskController::Nvme,
+            guest_agent: Some(false),
+            rng: false,
+            notes: "Keep local notes".into(),
+            group: "Dev".into(),
+            favorite: true,
+            ..Definition::default()
+        };
+        editor.reload_hardware(&restored);
+        let saved = editor.definition().unwrap();
+        assert_eq!(saved, restored);
     }
 
     #[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64")))]

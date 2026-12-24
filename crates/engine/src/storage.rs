@@ -587,7 +587,7 @@ impl Manager {
     }
 
     /// Create an empty data disk beside the system disk of a powered-off machine.
-    /// The guest partitions and formats it. Snapshots and clones do not cover data disks.
+    /// The guest partitions and formats it. Offline snapshots cover attached data disks; clones do not.
     pub fn add_data_disk(&mut self, id: MachineId, gib: u32) -> Result<DataDisk, String> {
         let mut next = self.library.clone();
         let machine = next.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::Missing(id).to_string())?;
@@ -637,6 +637,7 @@ impl Manager {
             return Err("Shut down the machine before removing a disk".into());
         }
         let lease = self.lease(id)?;
+        lease.ensure_data_disk_removable(disk).map_err(|e| e.to_string())?;
         let image = storage::data_image(&lease.dir, disk);
         self.commit(next).map_err(|e| e.to_string())?;
         std::fs::remove_file(&image).map_err(|e| {
@@ -1156,18 +1157,35 @@ impl Manager {
         self.lease(id)?.snapshots().map_err(|e| e.to_string())
     }
 
-    /// On a running Linux BIOS guest, create and restore include memory and device state.
-    pub fn snapshot(&self, id: MachineId, name: &str, action: SnapshotAction) -> Result<(), String> {
+    /// Refuse creating or restoring an offline checkpoint while a write-through writable floppy
+    /// image is attached, because writes to that raw host file stay outside QCOW2 checkpoints.
+    pub(super) fn without_writable_floppy(&self, id: MachineId) -> Result<(), String> {
+        if self.floppy(id)?.is_some_and(|floppy| floppy.writable) {
+            return Err(
+                "A writable floppy image writes directly to its host file and is not covered by a snapshot. Eject the floppy or make it read-only first."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// On a running Linux BIOS guest without data disks, create and restore include memory and
+    /// device state. Powered-off QEMU checkpoints cover the system disk, all attached data disks,
+    /// UEFI variables and portable machine hardware settings atomically.
+    pub fn snapshot(&mut self, id: MachineId, name: &str, action: SnapshotAction) -> Result<(), String> {
         self.without_tpm(id, "Snapshots")?;
         self.without_encryption(id, "A snapshot")?;
         if action == SnapshotAction::Create {
             super::autosnap::user_name(name)?;
         }
         self.not_suspended(id)?;
-        // A snapshot holds the system disk only. Restoring one would leave the data disks out of step.
-        if action != SnapshotAction::Delete && self.get(id).is_ok_and(|m| !m.data_disks.is_empty()) {
+        if matches!(action, SnapshotAction::Create | SnapshotAction::Restore) {
+            self.without_writable_floppy(id)?;
+        }
+        if self.is_running(id) && self.get(id).is_ok_and(|m| !m.data_disks.is_empty()) {
             return Err(
-                "Snapshots do not cover data disks, so this machine cannot create or restore one. Existing snapshots can be listed, renamed and deleted.".into(),
+                "Power off this guest to take, restore or delete a snapshot: running-guest snapshots with memory cover a single disk only."
+                    .into(),
             );
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1178,7 +1196,19 @@ impl Manager {
         if self.is_running(id) {
             return Err(SNAPSHOT_OFFLINE.into());
         }
-        self.lease(id)?.snapshot(name, action).map_err(|e| e.to_string())
+        if action == SnapshotAction::Restore {
+            storage::validate_name(name).map_err(|e| e.to_string())?;
+            if storage::apply_restored_hardware(&self.path, &mut self.library, id, Some(name))
+                .map_err(|e| e.to_string())?
+            {
+                return Ok(());
+            }
+        }
+        self.lease(id)?.snapshot(name, action).map_err(|e| e.to_string())?;
+        if action == SnapshotAction::Restore {
+            storage::apply_restored_hardware(&self.path, &mut self.library, id, None).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn describe_snapshot(&self, id: MachineId, name: &str, text: &str) -> Result<(), String> {
@@ -1494,22 +1524,25 @@ mod tests {
         drop(lease);
         assert_eq!(
             folder.read_dir().unwrap().count(),
-            6,
-            "disk, spec, the snapshot record, three data disks and no staging file"
+            7,
+            "disk, spec, the snapshot record, snapshot metadata, three data disks and no staging file"
         );
         let argv = manager.qemu_preview(id).unwrap().join(" ");
         assert!(argv.contains("bus=ide.1,unit=0,drive=data0") && argv.contains("bus=ide.5,unit=0,drive=data2"));
-        // What does not cover data disks refuses them instead of leaving them behind.
+        // Restoring a snapshot taken before the data disks existed is refused for mismatched topology;
+        // a new offline snapshot covers all attached disks and blocks removing a disk it includes.
         for error in [
-            manager.snapshot(id, "After", SnapshotAction::Create).unwrap_err(),
             manager.snapshot(id, "Before", SnapshotAction::Restore).unwrap_err(),
             manager.clone_machine(id, "Copy".into()).unwrap_err(),
             manager
                 .export_appliance(id, &dir.path().join("out.ova"), ApplianceExport::Ova, Default::default())
                 .unwrap_err(),
         ] {
-            assert!(error.contains("data disks"), "{error}");
+            assert!(error.contains("data disk"), "{error}");
         }
+        manager.snapshot(id, "After", SnapshotAction::Create).unwrap();
+        assert!(manager.remove_data_disk(id, first.id).unwrap_err().contains("snapshots"));
+        manager.snapshot(id, "After", SnapshotAction::Delete).unwrap();
         manager.snapshot(id, "Before", SnapshotAction::Delete).unwrap();
         // A missing or resized data disk fails closed for every leased operation, including start.
         let aside = dir.path().join("aside.qcow2");

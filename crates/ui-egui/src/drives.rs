@@ -111,7 +111,12 @@ enum Outcome {
         resumed: bool,
         clock: String,
     },
-    Snapshots(SnapshotTree),
+    Snapshots {
+        tree: SnapshotTree,
+        restored: bool,
+    },
+    /// A snapshot restore committed on disk and in the library, but refreshing the snapshot tree failed.
+    RestoreCommittedListFailed(String),
     /// What was written and where.
     Exported(String),
     /// A finished request, in words.
@@ -369,14 +374,38 @@ fn run(
                 copied.guest_folder
             ))
         }),
-        Request::List => manager.snapshot_tree(id).map(Outcome::Snapshots),
+        Request::List => manager.snapshot_tree(id).map(|tree| Outcome::Snapshots { tree, restored: false }),
         Request::Snapshot(operation, name) => {
-            manager.snapshot(id, &name, operation)?;
-            manager.snapshot_tree(id).map(Outcome::Snapshots)
+            let restored = operation == SnapshotAction::Restore;
+            let before = restored
+                .then(|| manager.get(id).ok().map(|m| boxcraft_engine::SnapshotHardware::from_definition(&m.config)))
+                .flatten();
+            if let Err(error) = manager.snapshot(id, &name, operation) {
+                if restored
+                    && let Some(before) = before
+                    && manager.reload().is_ok()
+                    && manager
+                        .get(id)
+                        .ok()
+                        .is_some_and(|m| boxcraft_engine::SnapshotHardware::from_definition(&m.config) != before)
+                {
+                    return Ok(Outcome::RestoreCommittedListFailed(format!(
+                        "Snapshot hardware was committed, but finishing restore failed: {error}"
+                    )));
+                }
+                return Err(error);
+            }
+            match manager.snapshot_tree(id) {
+                Ok(tree) => Ok(Outcome::Snapshots { tree, restored }),
+                Err(error) if restored => Ok(Outcome::RestoreCommittedListFailed(format!(
+                    "Snapshot restored, but reading the snapshot list failed: {error}"
+                ))),
+                Err(error) => Err(error),
+            }
         }
         Request::Rename(from, to) => {
             manager.rename_snapshot(id, &from, &to)?;
-            manager.snapshot_tree(id).map(Outcome::Snapshots)
+            manager.snapshot_tree(id).map(|tree| Outcome::Snapshots { tree, restored: false })
         }
     }
 }
@@ -673,6 +702,7 @@ impl Desktop {
             self.page = None;
             self.devices = None;
             self.selected_devices = Passthrough::default();
+            let mut restored_hardware = false;
             self.message = match outcome {
                 Ok(Outcome::Allocated) if self.media.contains_key(&id) => {
                     "Disk created. Choose Boot installer to install an operating system.".into()
@@ -732,9 +762,14 @@ impl Desktop {
                     }
                     format!("{} {clock}", background_started(resumed, reconnect)).trim_end().to_owned()
                 }
-                Ok(Outcome::Snapshots(tree)) => {
+                Ok(Outcome::Snapshots { tree, restored }) => {
+                    restored_hardware = restored;
                     self.page = Some(Page::Snapshots(Snapshots { tree, ..Default::default() }));
                     String::new()
+                }
+                Ok(Outcome::RestoreCommittedListFailed(message)) => {
+                    restored_hardware = true;
+                    message
                 }
                 Ok(Outcome::Suspended) => {
                     self.meter = Default::default();
@@ -770,7 +805,11 @@ impl Desktop {
                 && editor.id == Some(id)
             {
                 editor.data_disks = machine.data_disks.clone();
+                editor.data_disk_limit = machine.data_disk_limit();
                 editor.disk_usage = self.manager.disk_usage(id).ok();
+                if restored_hardware {
+                    editor.reload_hardware(&machine.config);
+                }
             }
             self.refresh_settings(id);
             if let Err(error) = reload {
@@ -855,16 +894,18 @@ impl Snapshots {
             if HYPERV_MANAGED_HOST {
                 "A snapshot is a full copy of the powered-off disk, kept in the machine's folder. Each one takes as much space as the disk file, and large disks take a few minutes to copy."
             } else if APPLE_MANAGED_HOST {
-                "A snapshot records the disk of a powered-off guest, inside its QCOW2 file. Power the guest off to take, restore or list snapshots: only a Linux host snapshots a running one."
+                "A snapshot records the system disk, attached data disks, UEFI variables and hardware settings of a powered-off guest. Power the guest off to take, restore or list snapshots: only a Linux host snapshots a running one."
             } else {
-                "A snapshot of a powered-off guest records its disk. One taken while the guest runs in the background also records memory and devices, and restoring it there resumes from that moment."
+                "A snapshot of a powered-off guest records its system disk, attached data disks, UEFI variables and hardware settings. One taken while a single-disk BIOS guest runs in the background also records memory and devices, and restoring it there resumes from that moment."
             },
         );
         ui.add_space(12.);
         if let Some((operation, name)) = &self.confirm {
             let restore = matches!(operation, SnapshotAction::Restore);
             let prompt = if restore {
-                format!("Restore “{name}”? Changes made to this disk after that snapshot will be lost.")
+                format!(
+                    "Restore “{name}”? Changes made to this machine's disks and hardware settings after that snapshot will be lost."
+                )
             } else {
                 format!("Delete “{name}”? This snapshot cannot be recovered. The current disk stays unchanged.")
             };

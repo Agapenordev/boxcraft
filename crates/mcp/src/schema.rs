@@ -633,7 +633,7 @@ pub(super) fn definitions(allow_write: bool, allow_capture: bool, allow_input: b
             tool(
                 "snapshot",
                 "Manage snapshot",
-                "Manage a disk snapshot. On a UEFI disk it keeps the UEFI variables too. On a running BIOS guest, create and restore include memory. Restore and delete require confirm.",
+                "Manage a disk snapshot. Powered-off QEMU snapshots cover the system disk, attached data disks, UEFI variables and portable hardware settings. On a running single-disk BIOS guest, create and restore include memory. Restore and delete require confirm.",
                 snapshot,
                 Effect::Files,
             ),

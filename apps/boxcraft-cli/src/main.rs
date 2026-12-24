@@ -215,7 +215,7 @@ enum Command {
     /// Grow a powered-off QEMU disk to a larger capacity. Never shrinks. Delete its snapshots first.
     Resize { id: MachineId, gib: u32 },
     /// List a machine's data disks. Add an empty one of a size in GiB, or delete one for good,
-    /// while the machine is powered off (Linux x86-64, or a QEMU disk on an Apple silicon Mac). Snapshots and clones do not cover data disks.
+    /// while the machine is powered off (Linux x86-64, or a QEMU disk on an Apple silicon Mac). Offline snapshots cover data disks; clones do not.
     DataDisk {
         id: MachineId,
         #[arg(long, value_name = "GIB")]
@@ -552,7 +552,7 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// Work with QEMU disk snapshots, which on a UEFI disk keep its UEFI variables too, or on Windows full copies of a powered-off Hyper-V disk. On a running Linux BIOS guest they include memory. Restore and delete require --confirm. Rename takes --to. Describe takes --description. Both need a powered-off guest.
+    /// Work with QEMU disk snapshots (covering the system disk, attached data disks, UEFI variables and portable hardware settings while powered off), or on Windows full copies of a powered-off Hyper-V disk. On a running single-disk Linux BIOS guest they include memory. Restore and delete require --confirm. Rename takes --to. Describe takes --description. Both need a powered-off guest.
     Snapshot {
         id: MachineId,
         action: Snapshot,
@@ -1690,7 +1690,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!(open()?.guest_exec(id, &command)?)
         }
         Command::Snapshot { id, action, name, to, description, confirm } => {
-            let manager = open()?;
+            let mut manager = open()?;
             if description.is_some() && !matches!(action, Snapshot::Describe) {
                 return Err("Only describe takes --description".into());
             }

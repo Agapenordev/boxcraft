@@ -150,8 +150,9 @@ pub struct Change<'a> {
 }
 
 /// What `before` decided, so that `after` can write it again if a reader dropped it meanwhile.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<Entry>,
 }
 
