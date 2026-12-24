@@ -496,7 +496,7 @@ fn host_reports_the_selected_qemu_vnc_support_without_starting_a_guest() {
         std::fs::write(
             &qemu,
             format!(
-                "#!/bin/sh\ncase \"$1\" in\n --version) echo 'QEMU emulator version 11.1.3' ;;\n -help) {options} ;;\n *) : > \"$QEMU_LAUNCH_SENTINEL\"; exit 99 ;;\nesac\n"
+                "#!/bin/sh\ncase \"$1\" in\n --version) echo 'QEMU emulator version 11.1.3' ;;\n -help) {options} ;;\n -no-user-config) case \"$*\" in *\"-machine none\"*\"-sandbox \"*) cat >/dev/null; exit 0 ;; *) : > \"$QEMU_LAUNCH_SENTINEL\"; exit 99 ;; esac ;;\n *) : > \"$QEMU_LAUNCH_SENTINEL\"; exit 99 ;;\nesac\n"
             ),
         )
         .unwrap();
@@ -506,6 +506,7 @@ fn host_reports_the_selected_qemu_vnc_support_without_starting_a_guest() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let host: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(host["qemu"]["path"], qemu.to_str().unwrap());
+        assert_eq!(host["qemu"]["seccomp_sandbox"], Value::Bool(true));
         assert_eq!(host["qemu_vnc"], expected);
         assert!(!launch.exists(), "host started the fake guest");
     }
