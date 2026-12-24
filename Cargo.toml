@@ -46,6 +46,7 @@ craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "a982bf
 craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
 craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
+craft-pcap = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd" }
 # Property tests only (dev-dependencies): a fixed seed, PROPTEST_CASES and no regression files.
 craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "a982bf798916cd96264b76322b7cc937878b04bd", features = ["prop"] }
 

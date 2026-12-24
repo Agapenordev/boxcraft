@@ -13,6 +13,7 @@ workspace = true
 zeroize = "1.9"
 boxcraft-model.workspace = true
 craft-atomic.workspace = true
+craft-pcap.workspace = true
 craft-tar.workspace = true
 craft-xml.workspace = true
 directories.workspace = true
