@@ -588,7 +588,7 @@ The import preserves the name, CPU count, RAM and supported BIOS/EFI firmware. F
 
 ### Import cold VirtualBox disk snapshots
 
-A powered-off x86 or x86-64 BIOS machine with one VDI disk and up to 16 cold
+A powered-off x86 BIOS or UEFI machine, or Arm64 UEFI machine, with one VDI disk and up to 16 cold
 snapshots can be imported through the same `import-virtualbox` command or the
 desktop import review. Keep the entire source tree, including the snapshots in
 the adjacent `Snapshots/` folder. BoxCraft checks the VDI parent and revision
@@ -602,12 +602,25 @@ and storage; test the imported guest before removing the source.
 These are disk checkpoints, not saved execution states. They retain the current
 machine's imported settings, not historical device configuration; checkpoints
 with differing CPU count, RAM, firmware or disk slot are refused. Snapshot
-timestamps are import times. UEFI, multiple disks, saved RAM, encrypted media
+timestamps are import times. Multiple disks, saved RAM, encrypted media
 and other differencing formats are not imported as snapshots yet. An
 unsupported snapshot tree is refused, rather than silently flattened.
 
+For UEFI, explicitly accept **Import disk checkpoints with fresh firmware variables** in
+the desktop review, or pass `--fresh-snapshot-firmware` to the CLI. BoxCraft does not
+convert VirtualBox NVRAM. The working disk and each historical checkpoint receive
+separate, pristine QEMU variable stores. Restoring an imported checkpoint restores its
+disk and that fresh variable store together; subsequently created BoxCraft snapshots
+retain their actual variables normally. Source boot entries, enrolled keys, Secure
+Boot and TPM state are not migrated. You may need boot-loader repair or a disk
+recovery key. The import is refused without this additional acknowledgement.
+A change of platform or firmware between checkpoints is also refused.
+
 The synthetic branching-disk regression uses the actual CLI and QEMU tools:
 `python3 scripts/smoke-vbox-snapshots.py target/debug/boxcraft-cli`.
+For Arm64 firmware, run
+`python3 scripts/smoke-vbox-uefi-snapshots.py target/debug/boxcraft-cli /path/to/edk2-aarch64-code.fd`;
+each imported or restored EFI partition boots its own synthetic serial marker.
 
 ### Import a cold VMware machine
 
