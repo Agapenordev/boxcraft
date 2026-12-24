@@ -2250,6 +2250,8 @@ fn launch(plan: Boot<'_>, known: &[&Path], saved: Option<&suspend::Saved>) -> Re
         checked_path(plan.dir, INSTALL_LOG, false).map_err(text)?;
         checked_path(plan.dir, INSTALL_PORT_LOG, false).map_err(text)?;
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    crate::vnc_probe::require(cmd.get_program())?;
     let _guard = register(&run)?;
     let serial_pipe = if run.guided { None } else { serial::prepare(plan.dir, serial_port(&plan))? };
     if wants_tpm(&plan) {
