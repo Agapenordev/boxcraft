@@ -113,8 +113,27 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-multidisk-snap-") as tmp_str:
 
     qemu = shutil.which("qemu-system-x86_64")
 
+    def read_raw_sector(img: Path, offset: int) -> bytes:
+        raw = root / "inspect.raw"
+        raw.unlink(missing_ok=True)
+        subprocess.run(
+            ["qemu-img", "convert", "-f", "qcow2", "-O", "raw", str(img), str(raw)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        with raw.open("rb") as fh:
+            fh.seek(offset)
+            return fh.read(512)
+
     def boot_and_observe(expected: bytes) -> None:
         if qemu is None:
+            print("qemu-system-x86_64 not found; verifying restored sectors directly via qemu-img")
+            sys_sector = read_raw_sector(sys_img, 512)
+            data_sector = read_raw_sector(data_img, 0)
+            actual = bytes([sys_sector[0], data_sector[0]])
+            assert actual == expected, f"expected {expected!r}, got {actual!r}"
+            assert sys_sector == bytes([expected[0]]) * 512
+            assert data_sector == bytes([expected[1]]) * 512
             return
         log = root / "debugcon.bin"
         log.unlink(missing_ok=True)
@@ -138,15 +157,22 @@ with tempfile.TemporaryDirectory(prefix="boxcraft-multidisk-snap-") as tmp_str:
                 if vm.poll() is not None:
                     break
                 time.sleep(0.1)
-            err = vm.stderr.read().decode("utf-8", "replace") if vm.stderr else ""
-            raise AssertionError(f"guest did not emit {expected!r}; stderr={err}")
-        finally:
             vm.terminate()
             try:
-                vm.communicate(timeout=5)
+                _, stderr_bytes = vm.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 vm.kill()
-                vm.communicate()
+                _, stderr_bytes = vm.communicate()
+            err = (stderr_bytes or b"").decode("utf-8", "replace")
+            raise AssertionError(f"guest did not emit {expected!r}; stderr={err}")
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+                try:
+                    vm.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    vm.communicate()
 
     boot_and_observe(b"SD")
 

@@ -132,6 +132,8 @@ pub(super) struct Job {
     start: bool,
     /// A macOS install, which can be cancelled while it downloads and installs.
     macos: bool,
+    /// A snapshot restore, whose committed hardware must refresh the open editor even if listing fails.
+    restore: bool,
 }
 
 impl Job {
@@ -165,6 +167,7 @@ impl Job {
                 .then(|| Arc::new(AtomicBool::new(false)));
         let macos = matches!(request, Request::InstallMacos { .. });
         let start = matches!(request, Request::Start { .. });
+        let restore = matches!(request, Request::Snapshot(SnapshotAction::Restore, _));
         let (sender, result) = mpsc::channel();
         let message = Arc::clone(&phase);
         let stop = cancel.clone();
@@ -179,7 +182,7 @@ impl Job {
             let result = run(&expected, &library, request, update);
             let _ = sender.send(result);
         });
-        Self { machine, phase, cancel, result, start, macos }
+        Self { machine, phase, cancel, result, start, macos, restore }
     }
 
     pub fn show(&self, ui: &mut Ui) {
@@ -671,7 +674,9 @@ impl Desktop {
             };
             let id = job.machine.id;
             let name = job.machine.config.name.clone();
+            let before_config = job.machine.config.clone();
             let started = job.start;
+            let restore = job.restore;
             self.job = None;
             let reload = self.manager.reload();
             self.next_probe = None;
@@ -777,8 +782,9 @@ impl Desktop {
                 && editor.id == Some(id)
             {
                 editor.data_disks = machine.data_disks.clone();
+                editor.data_disk_limit = machine.data_disk_limit();
                 editor.disk_usage = self.manager.disk_usage(id).ok();
-                if restored_hardware {
+                if restored_hardware || (restore && reload.is_ok() && machine.config != before_config) {
                     editor.reload_hardware(&machine.config);
                 }
             }

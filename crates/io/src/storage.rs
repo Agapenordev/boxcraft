@@ -1901,7 +1901,7 @@ mod platform {
         }
         tx::recover(&dir)?;
         if grow_from.is_none() && machine.disk.is_some() {
-            tx::check_restored_hardware(&dir, &machine.config)?;
+            tx::check_restored_hardware(path, &dir, machine.id, &machine.config)?;
         }
         let spec_stamp = stamp(&lock.0)?;
         let spec: Spec = serde_json::from_reader(&lock.0)?;
@@ -2074,6 +2074,12 @@ mod platform {
         if next != *library {
             crate::save(path, library, &next)?;
             *library = next;
+        } else {
+            // Confirm the persisted inventory matches the caller's view before clearing the marker.
+            let _guard = crate::hold(path)?;
+            if crate::load(path)? != *library {
+                return Err(Error::Conflict);
+            }
         }
         fs::remove_file(dir.join(tx::RESTORED_META))?;
         os::sync_dir(&dir)?;
@@ -2531,7 +2537,11 @@ mod platform {
             tx::commit(&lease.dir, &lease.image, &journal)
         })();
         if result.is_err() {
-            tree::failed(&lease.dir, &lease.snapshots, change);
+            // Leave tree reconciliation to journal recovery once the journal is on disk so a
+            // post-commit failure cannot undo a committed rename before roll-forward runs.
+            if !lease.dir.join(tx::SNAPSHOT_TX).exists() {
+                tree::failed(&lease.dir, &lease.snapshots, change);
+            }
             let _ = tx::recover(&lease.dir);
         }
         result

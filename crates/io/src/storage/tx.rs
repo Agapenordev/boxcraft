@@ -240,7 +240,6 @@ fn is_staging_entry(name: &str) -> bool {
 }
 
 fn clean_stray_staging(dir: &Path) -> Result<(), Error> {
-    tree::clear_interrupted_restore(dir);
     let mut removed = false;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -354,22 +353,37 @@ pub(super) fn read_restored_meta(dir: &Path) -> Result<Option<RestoredMeta>, Err
 }
 
 /// Ensure no unapplied hardware settings remain from a restore whose disks already committed.
-/// If the machine definition already carries the restored hardware settings, clean up the marker.
-pub(super) fn check_restored_hardware(dir: &Path, current: &Definition) -> Result<(), Error> {
+/// Only remove the marker once the current persisted inventory also holds the restored settings,
+/// so a stale in-memory definition cannot clear a pending update before conflict checking runs.
+pub(super) fn check_restored_hardware(
+    library_path: &Path,
+    dir: &Path,
+    id: MachineId,
+    current: &Definition,
+) -> Result<(), Error> {
     let Some(restored) = read_restored_meta(dir)? else {
         return Ok(());
     };
-    if SnapshotHardware::from_definition(current) == restored.hardware {
-        let path = dir.join(RESTORED_META);
-        drop(private_file(&path)?);
-        fs::remove_file(&path)?;
-        os::sync_dir(dir)?;
-        return Ok(());
+    if SnapshotHardware::from_definition(current) != restored.hardware {
+        return Err(Error::Disk(format!(
+            "A restore of snapshot “{0}” finished on disk before the machine's settings were updated. Restore “{0}” again to finish.",
+            restored.snapshot
+        )));
     }
-    Err(Error::Disk(format!(
-        "A restore of snapshot “{0}” finished on disk before the machine's settings were updated. Restore “{0}” again to finish.",
-        restored.snapshot
-    )))
+    let persisted = crate::load(library_path)?;
+    let matches_disk = persisted
+        .machines
+        .iter()
+        .find(|m| m.id == id)
+        .is_some_and(|m| SnapshotHardware::from_definition(&m.config) == restored.hardware);
+    if !matches_disk {
+        return Err(Error::Conflict);
+    }
+    let path = dir.join(RESTORED_META);
+    drop(private_file(&path)?);
+    fs::remove_file(&path)?;
+    os::sync_dir(dir)?;
+    Ok(())
 }
 
 /// Recover an interrupted snapshot transaction in `dir`. Must run under the `spec.json` lock.
@@ -427,7 +441,7 @@ pub(super) fn recover(dir: &Path) -> Result<(), Error> {
     tree::after(dir, &journal.after_names, &journal.change(), &journal.plan);
     for subdir in [SNAPSHOT_VARS, SNAPSHOT_META] {
         if ensure_private_subdir(dir, subdir, false)? {
-            let _ = os::sync_dir(&dir.join(subdir));
+            os::sync_dir(&dir.join(subdir))?;
         }
     }
     os::sync_dir(dir)?;
@@ -466,7 +480,8 @@ pub(super) fn commit(dir: &Path, system_target: &Path, journal: &Journal) -> Res
         let _ = recover(dir);
         return Err(err.into());
     }
-    recover(dir).map_err(|e| {
+    // Make the commit-point rename durable before publishing any follow-up targets in `recover`.
+    os::sync_dir(dir).and_then(|()| recover(dir)).map_err(|e| {
         Error::Disk(format!(
             "Snapshot committed to the system disk, and remaining files will finish recovering on the next open ({e})."
         ))
@@ -570,11 +585,34 @@ mod tests {
         assert!(!dir.join(SNAPSHOT_TX).exists());
         assert!(dir.join(RESTORED_META).is_file());
 
-        // Matching definition clears `restored-meta.json`; differing definition fails closed.
+        // A differing definition fails closed; a stale matching definition cannot clear the marker
+        // while persisted inventory still differs; once persisted inventory matches, it clears.
+        let lib_path = temp.path().join("library.json");
+        let machine_id = MachineId::new_v4();
+        let save_def = |def: Definition| {
+            let previous = crate::load(&lib_path).unwrap();
+            let machine = boxcraft_model::Machine {
+                id: machine_id,
+                config: def,
+                disk: None,
+                data_disks: vec![],
+                forwards: vec![],
+                shares: vec![],
+                optical: None,
+                floppy: None,
+            };
+            crate::save(&lib_path, &previous, &boxcraft_model::Library { machines: vec![machine] }).unwrap();
+        };
         let drifted = Definition { cpus: 4, memory_mib: 4096, ..Default::default() };
-        assert!(check_restored_hardware(dir, &drifted).unwrap_err().to_string().contains("Base"));
         let matching = Definition { cpus: 2, memory_mib: 2048, ..Default::default() };
-        check_restored_hardware(dir, &matching).unwrap();
+        save_def(drifted.clone());
+        assert!(
+            check_restored_hardware(&lib_path, dir, machine_id, &drifted).unwrap_err().to_string().contains("Base")
+        );
+        assert!(matches!(check_restored_hardware(&lib_path, dir, machine_id, &matching), Err(Error::Conflict)));
+        assert!(dir.join(RESTORED_META).is_file(), "stale caller must not clear pending marker");
+        save_def(matching.clone());
+        check_restored_hardware(&lib_path, dir, machine_id, &matching).unwrap();
         assert!(!dir.join(RESTORED_META).exists());
     }
 

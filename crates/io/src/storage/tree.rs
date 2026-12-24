@@ -399,15 +399,6 @@ pub fn failed(dir: &Path, disk: &[String], change: &Change) {
     });
 }
 
-/// Clear a `restoring` marker left by a pre-journal interruption without reconciling snapshot names.
-#[cfg(qcow_store)]
-pub(super) fn clear_interrupted_restore(dir: &Path) {
-    let (mut record, _) = load(dir);
-    if record.restoring.take().is_some() {
-        save(dir, &record);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
