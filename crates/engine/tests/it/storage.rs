@@ -247,6 +247,31 @@ fn automatic_snapshots_prune_only_older_automatic_ones() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires qemu-img"]
+fn a_refused_start_leaves_the_automatic_snapshots_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = Manager::open(Some(tmp.path().join("lab.json"))).unwrap();
+    let id = owner
+        .create(Definition { name: "sample".into(), disk_gib: 1, firmware: Firmware::Bios, ..Default::default() })
+        .unwrap();
+    owner.allocate_disk(id).unwrap();
+    owner.set_auto_snapshots(id, 1).unwrap();
+    owner.lease(id).unwrap().auto_snapshot("Auto 2026-01-01 00.00.01", 1).unwrap();
+    let disc = tmp.path().join("saved.iso");
+    fs::write(&disc, vec![0; 65_536]).unwrap();
+    owner.set_optical(id, Some(&disc)).unwrap();
+    fs::remove_file(&disc).unwrap();
+    // The one snapshot kept holds the disk before the last session. Trying again must not replace it.
+    assert!(owner.start(id, None, &Default::default()).err().unwrap().contains("saved.iso"));
+    assert_eq!(owner.snapshots(id).unwrap(), ["Auto 2026-01-01 00.00.01"]);
+    owner.set_optical(id, None).unwrap();
+    let unplugged = boxcraft_engine::Passthrough { usb: Some("usb:255:255".into()), ..Default::default() };
+    assert!(owner.start(id, None, &unplugged).is_err());
+    assert_eq!(owner.snapshots(id).unwrap(), ["Auto 2026-01-01 00.00.01"]);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires qemu-img"]
 fn removing_with_files_deletes_only_owned_data_and_refuses_what_is_not_boxcrafts() {
     use boxcraft_engine::{DiskRemoval, SnapshotAction};
     use std::os::unix::fs::symlink;

@@ -909,11 +909,7 @@ mod qemu {
             if resume && (optical.is_some() || !devices.is_empty() || setup.is_some() || passphrase.is_some()) {
                 return Err("This machine is suspended. Start it from its disk with nothing added to resume it, or discard its saved state first.".into());
             }
-            // A snapshot taken now would change the disk under the saved memory.
-            if setup.is_none() && !resume {
-                self.auto_snapshot(id);
-            }
-            let lease = self.lease(id)?;
+            let mut lease = self.lease(id)?;
             if lease.encrypted != passphrase.is_some() {
                 return Err(if lease.encrypted {
                     "This disk is encrypted. Enter its passphrase to start the machine."
@@ -945,24 +941,34 @@ mod qemu {
                     disc.display()
                 ));
             }
-            let begin = if resume { managed::resume } else { managed::start };
-            let result = begin(Boot {
+            let (dir, image, data, efi) =
+                (lease.dir.clone(), lease.image.clone(), lease.data.clone(), lease.efi.clone());
+            let plan = Boot {
                 id,
                 config,
-                dir: &lease.dir,
-                image: &lease.image,
+                dir: &dir,
+                image: &image,
                 key: passphrase,
-                data: &lease.data,
+                data: &data,
                 forwards: &machine.forwards,
                 shares: &machine.shares,
-                efi: lease.efi.as_ref(),
+                efi: efi.as_ref(),
                 devices,
                 optical: optical.or(saved.as_deref()),
                 installer,
                 disc_prompt,
                 floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
                 setup,
-            });
+            };
+            // Each automatic snapshot replaces the oldest one, so a start that is refused takes none. After a
+            // suspend it would change the disk under the saved memory.
+            if plan.setup.is_none() && !resume && config.auto_snapshots > 0 && managed::check(&plan).is_ok() {
+                drop(lease);
+                self.auto_snapshot(id);
+                lease = self.lease(id)?;
+            }
+            let begin = if resume { managed::resume } else { managed::start };
+            let result = begin(plan);
             if result.is_ok() {
                 // The guest started with its new variables file. The one a Secure Boot change set aside can go.
                 lease.forget_replaced_variables();
