@@ -115,6 +115,8 @@ enum Outcome {
         tree: SnapshotTree,
         restored: bool,
     },
+    /// A snapshot restore committed on disk and in the library, but refreshing the snapshot tree failed.
+    RestoreCommittedListFailed(String),
     /// What was written and where.
     Exported(String),
     /// A finished request, in words.
@@ -132,8 +134,6 @@ pub(super) struct Job {
     start: bool,
     /// A macOS install, which can be cancelled while it downloads and installs.
     macos: bool,
-    /// A snapshot restore, whose committed hardware must refresh the open editor even if listing fails.
-    restore: bool,
 }
 
 impl Job {
@@ -167,7 +167,6 @@ impl Job {
                 .then(|| Arc::new(AtomicBool::new(false)));
         let macos = matches!(request, Request::InstallMacos { .. });
         let start = matches!(request, Request::Start { .. });
-        let restore = matches!(request, Request::Snapshot(SnapshotAction::Restore, _));
         let (sender, result) = mpsc::channel();
         let message = Arc::clone(&phase);
         let stop = cancel.clone();
@@ -182,7 +181,7 @@ impl Job {
             let result = run(&expected, &library, request, update);
             let _ = sender.send(result);
         });
-        Self { machine, phase, cancel, result, start, macos, restore }
+        Self { machine, phase, cancel, result, start, macos }
     }
 
     pub fn show(&self, ui: &mut Ui) {
@@ -378,9 +377,12 @@ fn run(
         Request::List => manager.snapshot_tree(id).map(|tree| Outcome::Snapshots { tree, restored: false }),
         Request::Snapshot(operation, name) => {
             manager.snapshot(id, &name, operation)?;
-            manager
-                .snapshot_tree(id)
-                .map(|tree| Outcome::Snapshots { tree, restored: operation == SnapshotAction::Restore })
+            let restored = operation == SnapshotAction::Restore;
+            match manager.snapshot_tree(id) {
+                Ok(tree) => Ok(Outcome::Snapshots { tree, restored }),
+                Err(error) if restored => Ok(Outcome::RestoreCommittedListFailed(error)),
+                Err(error) => Err(error),
+            }
         }
         Request::Rename(from, to) => {
             manager.rename_snapshot(id, &from, &to)?;
@@ -674,9 +676,7 @@ impl Desktop {
             };
             let id = job.machine.id;
             let name = job.machine.config.name.clone();
-            let before_config = job.machine.config.clone();
             let started = job.start;
-            let restore = job.restore;
             self.job = None;
             let reload = self.manager.reload();
             self.next_probe = None;
@@ -748,6 +748,10 @@ impl Desktop {
                     self.page = Some(Page::Snapshots(Snapshots { tree, ..Default::default() }));
                     String::new()
                 }
+                Ok(Outcome::RestoreCommittedListFailed(error)) => {
+                    restored_hardware = true;
+                    format!("Snapshot restored, but reading the snapshot list failed: {error}")
+                }
                 Ok(Outcome::Suspended) => {
                     self.meter = Default::default();
                     self.suspended.insert(id);
@@ -784,7 +788,7 @@ impl Desktop {
                 editor.data_disks = machine.data_disks.clone();
                 editor.data_disk_limit = machine.data_disk_limit();
                 editor.disk_usage = self.manager.disk_usage(id).ok();
-                if restored_hardware || (restore && reload.is_ok() && machine.config != before_config) {
+                if restored_hardware {
                     editor.reload_hardware(&machine.config);
                 }
             }

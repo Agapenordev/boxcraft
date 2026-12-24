@@ -408,7 +408,9 @@ pub(super) fn recover(dir: &Path) -> Result<(), Error> {
         return clean_stray_staging(dir);
     }
 
-    // Commit point was reached: roll forward all remaining prepared files and cleanup.
+    // Commit point was reached: make the system-disk rename durable before publishing any
+    // follow-up targets, then roll forward all remaining prepared files and cleanup.
+    os::sync_dir(dir)?;
     for subdir in [SNAPSHOT_VARS, SNAPSHOT_META] {
         let prefix = format!("{subdir}/");
         let needs_create = journal.replacements.iter().any(|(_, dst)| dst.starts_with(&prefix));
@@ -480,8 +482,7 @@ pub(super) fn commit(dir: &Path, system_target: &Path, journal: &Journal) -> Res
         let _ = recover(dir);
         return Err(err.into());
     }
-    // Make the commit-point rename durable before publishing any follow-up targets in `recover`.
-    os::sync_dir(dir).and_then(|()| recover(dir)).map_err(|e| {
+    recover(dir).map_err(|e| {
         Error::Disk(format!(
             "Snapshot committed to the system disk, and remaining files will finish recovering on the next open ({e})."
         ))
