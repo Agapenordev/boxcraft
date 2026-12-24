@@ -712,6 +712,7 @@ dependencies = [
  "craft-pcap",
  "craft-tar",
  "craft-testkit",
+ "craft-update",
  "craft-xml",
  "craft-zip",
  "directories",
