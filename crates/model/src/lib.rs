@@ -232,11 +232,11 @@ impl NetworkCard {
 pub fn agent_by_default(guest: &str) -> bool {
     let guest = guest.to_lowercase();
     let old_windows = guest.split_once("windows").is_some_and(|(_, release)| {
-        // Whole numbers, without what follows a dot, so 3.11 is a 3. The first that names a release decides:
-        // a service pack, an update such as 24H2 or a build number may follow it.
+        // The whole number each word starts with, so 3.11 is a 3, 2012R2 a 2012 and 23H2 no 2. The first that
+        // names a release decides: a service pack, an update such as 24H2 or a build number may follow it.
         let old_release = release
-            .split(|c: char| !c.is_ascii_digit() && c != '.')
-            .filter_map(|number| number.split('.').next()?.parse::<u32>().ok())
+            .split(|c: char| !c.is_alphanumeric() && c != '.')
+            .filter_map(|word| word.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok())
             .find_map(|number| match number {
                 10..=12 | 2016..=2099 => Some(false),
                 0..=9 | 2000..=2015 => Some(true),
@@ -1667,6 +1667,9 @@ mod tests {
             ("Windows Server", true),
             ("Windows Server 2016", true),
             ("Windows Server 2022", true),
+            // An update is not a release, also when its number is split by a letter.
+            ("Windows Server, version 23H2", true),
+            ("Windows Server 20H2", true),
             ("Windows XP", false),
             ("Windows XP 64-bit", false),
             ("Windows 7 SP1 build 7601", false),
@@ -1677,6 +1680,7 @@ mod tests {
             ("Windows NT 4.0 Server", false),
             ("Windows 2000 Server", false),
             ("Windows Server 2003", false),
+            ("Windows Server 2012R2", false),
             ("ReactOS", false),
             ("FreeDOS", false),
             ("MS-DOS", false),
