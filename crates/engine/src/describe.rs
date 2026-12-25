@@ -142,6 +142,16 @@ impl Here {
 }
 
 /// What a QEMU guest of this machine does with the setting `key`, asked of the code that builds QEMU's arguments.
+fn nested_here(nested_supported: bool, requested: Option<bool>) -> Here {
+    if nested_supported {
+        Here::Used
+    } else if requested == Some(true) {
+        Here::Refused
+    } else {
+        Here::Unused
+    }
+}
+
 #[cfg(qemu_host)]
 fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
     use boxcraft_host::managed::{DiskBus, LinuxOnly, network_card, processor_read};
@@ -165,6 +175,8 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         "config.disk_controller" => return given(DiskBus::of(c).label(), c.disk_controller.label()),
         "config.network_card" => return given(network_card(c).1, c.network_card.label()),
         _ if linux => return Here::Used,
+        "config.display" if c.display.is_3d() => return Here::Refused,
+        "config.network" if c.network == boxcraft_model::Network::Bridged => return Here::Refused,
         _ => {}
     }
     let holds = |feature: &&LinuxOnly| {
@@ -180,9 +192,11 @@ fn qemu_reads(machine: &Machine, linux: bool, key: &str) -> Here {
         };
     }
     let (model, nested, sockets) = processor_read(c);
+    if key == "config.processor.nested" {
+        return nested_here(nested, c.processor.nested);
+    }
     let unused = match key {
         "config.processor.model" => !model,
-        "config.processor.nested" => !nested,
         "config.processor.sockets" | "config.processor.threads" => !sockets,
         // The desktop starts marked machines on Linux only.
         "config.autostart" => true,
@@ -918,9 +932,30 @@ mod tests {
             // The clipboard members belong to the one feature, which a Mac's QEMU also gives.
             let clipboard = if cfg!(target_os = "macos") { Here::Used } else { Here::Refused };
             assert_eq!(here(&shared, Runner::Qemu, "config.clipboard.to_host"), clipboard);
-            // NAT is read. Only the Internal network is missing.
+            // NAT is read. Internal and Bridged are refused on non-Linux QEMU hosts.
             assert_eq!(here(&pc, Runner::Qemu, "config.network"), Here::Used);
             assert_eq!(here(&machine(json!({"network": "internal"})), Runner::Qemu, "config.network"), Here::Refused);
+            assert_eq!(
+                here(&machine(json!({"network": "bridged", "bridge": "en0"})), Runner::Qemu, "config.network"),
+                Here::Refused
+            );
+        }
+        // On non-Linux QEMU runners, 3D display adapters, Bridged networking, and exposed nested virtualization
+        // are refused at start and must be reported as refused regardless of the test host OS.
+        #[cfg(qemu_host)]
+        {
+            assert_eq!(qemu_reads(&machine(json!({"display": "virgl"})), false, "config.display"), Here::Refused);
+            assert_eq!(qemu_reads(&machine(json!({"display": "venus"})), false, "config.display"), Here::Refused);
+            assert_eq!(qemu_reads(&machine(json!({"display": "virtio"})), false, "config.display"), Here::Used);
+            assert_eq!(
+                qemu_reads(&machine(json!({"network": "bridged", "bridge": "en0"})), false, "config.network"),
+                Here::Refused
+            );
+            assert_eq!(nested_here(false, Some(true)), Here::Refused);
+            assert_eq!(nested_here(false, Some(false)), Here::Unused);
+            assert_eq!(nested_here(false, None), Here::Unused);
+            assert_eq!(nested_here(true, Some(true)), Here::Used);
+            assert_eq!(nested_here(true, None), Here::Used);
         }
         assert!(Here::Refused.note().is_some() && Here::Instead("x").note().is_some() && Here::Used.note().is_none());
     }
