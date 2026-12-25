@@ -153,6 +153,24 @@ fn locked(path: PathBuf) -> Result<tempfile::NamedTempFile> {
     Ok(tempfile::NamedTempFile::from_parts(file, tempfile::TempPath::try_from_path(path)?))
 }
 
+/// Whether the file at `path` belongs to a download that is running now: its lock, or the bytes it has so
+/// far. False for what an interrupted download left behind.
+pub fn is_downloading(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
+    let lock = if name.ends_with(LOCK_SUFFIX) || name.ends_with(PARTIAL_SUFFIX) {
+        path.to_path_buf()
+    } else if let Some((image, size)) = name.strip_suffix(".part").and_then(|rest| rest.rsplit_once('.'))
+        && size.parse::<u64>().is_ok()
+    {
+        path.with_file_name(format!("{image}{LOCK_SUFFIX}"))
+    } else {
+        return false;
+    };
+    // Opening anything but a regular file could wait, or follow a link.
+    lock.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && File::open(lock).is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
 /// The system Downloads folder, or the library's media directory on hosts with no such folder.
 pub fn download_directory(fallback: &Path) -> PathBuf {
     directories::UserDirs::new()
