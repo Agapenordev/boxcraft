@@ -1,6 +1,32 @@
 //! Settings a start from disk refuses on this host, refused already when they are saved.
 use super::{Definition, MachineId, Manager};
 
+pub(crate) fn tpm_non_qemu_error(engine: crate::DiskEngine) -> String {
+    match engine {
+        crate::DiskEngine::Apple => {
+            "Apple's Virtualization framework does not provide a TPM. Turn the TPM off, or use a QEMU disk on an Arm64 machine."
+                .into()
+        }
+        _ => "BoxCraft provides a TPM for QEMU disks on Linux x86-64 and Arm64 on Apple silicon only. Turn the TPM off to use this disk."
+            .into(),
+    }
+}
+
+fn tpm_refusal(
+    saved: Option<&Definition>,
+    next: &Definition,
+    engine: Option<crate::DiskEngine>,
+) -> Option<(&'static str, String)> {
+    if next.tpm
+        && !saved.is_some_and(|config| config.tpm)
+        && let Some(engine) = engine
+        && engine != crate::DiskEngine::Qemu
+    {
+        return Some(("tpm", tpm_non_qemu_error(engine)));
+    }
+    None
+}
+
 impl Manager {
     /// The first setting of `next` that a start from this machine's disk refuses here and that `saved` did not
     /// already have: the member of the definition it is about and the reason `start` gives. A definition saved on
@@ -17,6 +43,9 @@ impl Manager {
             && id.and_then(|id| self.disk_engine(id)).is_some_and(|engine| engine != crate::DiskEngine::Qemu)
         {
             return Some(("watchdog", super::storage::WATCHDOG_QEMU.into()));
+        }
+        if let Some(refused) = tpm_refusal(saved, next, id.and_then(|id| self.disk_engine(id))) {
+            return Some(refused);
         }
         let before = saved.map(unsupported).unwrap_or_default();
         let added = unsupported(next).into_iter().find(|refusal| !before.contains(refusal))?;
@@ -107,5 +136,35 @@ mod tests {
             vec![crate::DataDisk { id: crate::MachineId::new_v4(), gib: 1 }];
         let refused = manager.lease(id).unwrap_err();
         assert!(refused.contains("data disks") && refused.contains("runs this machine's disk"), "{refused}");
+        // Turning TPM on for a non-QEMU disk (Apple Virtualization or Hyper-V) is refused on edit.
+        let tpm_refused = manager.unstartable(Some(id), Some(&config), &Definition { tpm: true, ..config.clone() });
+        assert!(matches!(tpm_refused, Some(("tpm", ref msg)) if msg.contains("TPM")), "{tpm_refused:?}");
+        // Existing TPM machines keep other edits working.
+        let with_tpm = Definition { tpm: true, ..config.clone() };
+        assert!(
+            manager
+                .unstartable(Some(id), Some(&with_tpm), &Definition { name: "Renamed".into(), ..with_tpm.clone() })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn non_qemu_tpm_errors_name_apple_virtualization_accurately() {
+        let base = Definition { name: "Arm".into(), ..Default::default() };
+        let with_tpm = Definition { tpm: true, ..base.clone() };
+        let renamed = Definition { name: "Renamed".into(), ..with_tpm.clone() };
+
+        let apple = super::tpm_refusal(Some(&base), &with_tpm, Some(crate::DiskEngine::Apple)).unwrap();
+        assert_eq!(apple.0, "tpm");
+        assert!(apple.1.contains("Apple's Virtualization framework") && apple.1.contains("QEMU disk"), "{}", apple.1);
+
+        let hyperv = super::tpm_refusal(Some(&base), &with_tpm, Some(crate::DiskEngine::HyperV)).unwrap();
+        assert_eq!(hyperv.0, "tpm");
+        assert!(hyperv.1.contains("QEMU disks") && !hyperv.1.contains("Linux x86-64 hosts only"), "{}", hyperv.1);
+
+        assert!(super::tpm_refusal(Some(&with_tpm), &renamed, Some(crate::DiskEngine::Apple)).is_none());
+        assert!(super::tpm_refusal(Some(&base), &with_tpm, Some(crate::DiskEngine::Qemu)).is_none());
+        assert!(super::tpm_refusal(Some(&base), &with_tpm, None).is_none());
+        assert!(super::tpm_refusal(Some(&base), &base, Some(crate::DiskEngine::Apple)).is_none());
     }
 }
