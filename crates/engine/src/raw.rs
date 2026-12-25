@@ -116,7 +116,7 @@ fn kind(reader: &str) -> &str {
     match first {
         "u8" | "u16" | "u32" | "u64" => "a whole number",
         "integer" => "a number",
-        "floating" => "a fraction",
+        "floating" => "a number with a decimal point",
         "string" => "text in quotes",
         "boolean" => "true or false",
         "null" | "unit" => "nothing",
@@ -374,7 +374,12 @@ mod tests {
                 vec![cpus.as_str(), "70000 is out of range for cpus"],
             ),
             ("\"cpus\": 1", "\"cpus\": {}", Some("config.cpus"), vec!["a group in braces"]),
-            ("\"cpus\": 1", "\"cpus\": 1.5", Some("config.cpus"), vec!["a whole number, not a fraction"]),
+            (
+                "\"cpus\": 1",
+                "\"cpus\": 1.0",
+                Some("config.cpus"),
+                vec!["a whole number, not a number with a decimal point"],
+            ),
             (
                 "\"nat\"",
                 "\"wifi\"",
