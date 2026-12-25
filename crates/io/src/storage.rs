@@ -940,14 +940,15 @@ mod platform {
             stage
         } else {
             free_space(&lease.dir, fs::metadata(&lease.image)?.len().saturating_add(GIB))?;
-            let stage = tempfile::Builder::new().prefix("encrypting-").tempfile_in(&lease.dir)?;
+            let (stage, file) = os::StagedFile::create(&lease.dir, tx::TX_ENCRYPT)?;
+            drop(file);
             let mut cmd = tool("convert");
             cmd.args(["-f", "qcow2", "-O", "qcow2"]);
             if new.is_some() {
                 cmd.args(["-o", "encrypt.format=luks,encrypt.key-secret=new"]);
             }
             feed(cmd.arg(&source).arg(stage.path()), old.or(new))?;
-            stage.into_temp_path()
+            stage
         };
         os::flush(&stage)?;
         let staged = if new.is_some() { keyed(&stage, "new")? } else { plain(&stage)? };
@@ -958,7 +959,7 @@ mod platform {
             return Err(Error::Disk("Unexpected result. Original disk preserved.".into()));
         }
         recheck(&lease)?;
-        stage.persist(&lease.image).map_err(|e| e.error)?;
+        stage.replace(&lease.image)?;
         os::sync_dir(&lease.dir)?;
         Ok(())
     }
@@ -2288,22 +2289,22 @@ mod platform {
                 .ok_or_else(|| Error::Disk(firmware::missing(target)))?;
             let kept = |mode| lease.dir.join(KEPT_VARS.iter().find(|(m, _)| *m == mode).expect("every mode").1);
             let size = firmware::image(&pair.vars)?.1;
-            let stage = tempfile::Builder::new().prefix("vars-").tempfile_in(&lease.dir)?.into_temp_path();
-            fs::remove_file(&stage)?;
+            let stage = os::StagedFile::prepare(&lease.dir, tx::TX_VARS_STAGE)?;
             // The file this machine last ran with under the wanted setting, when it is still here.
             match private_file(&kept(target)) {
-                Ok(file) if file.metadata()?.len() == size => write_vars(&kept(target), &stage, true)?,
-                _ => write_vars(&pair.vars, &stage, false)?,
+                Ok(file) if file.metadata()?.len() == size => write_vars(&kept(target), stage.path(), true)?,
+                _ => write_vars(&pair.vars, stage.path(), false)?,
             }
             recheck(&lease)?;
             // A file already kept for the current setting is from a run that stopped after replacing
             // the variables: it is the one worth keeping.
             let old = kept(lease.secure_boot);
             if !old.try_exists()? {
-                let aside = tempfile::Builder::new().prefix("vars-").tempfile_in(&lease.dir)?;
-                std::io::copy(&mut private_file(vars)?, &mut aside.as_file())?;
-                aside.as_file().sync_all()?;
-                aside.persist(&old).map_err(|e| e.error)?;
+                let (aside, mut file) = os::StagedFile::create(&lease.dir, tx::TX_VARS_ASIDE)?;
+                std::io::copy(&mut private_file(vars)?, &mut file)?;
+                file.sync_all()?;
+                drop(file);
+                aside.replace(&old)?;
             }
             for other in KEPT_VARS.iter().map(|(_, name)| lease.dir.join(name)).filter(|path| *path != old) {
                 match fs::remove_file(other) {
@@ -2311,7 +2312,7 @@ mod platform {
                     _ => {}
                 }
             }
-            stage.persist(vars).map_err(|e| e.error)?;
+            stage.replace(vars)?;
             let spec = Spec {
                 version: 1,
                 machine: id,
@@ -2319,12 +2320,13 @@ mod platform {
                 code: Some(pair.code.to_string_lossy().into_owned()),
                 secure_boot: target,
             };
-            let mut journal = tempfile::Builder::new().prefix("spec-").tempfile_in(&lease.dir)?;
-            journal.write_all(&serde_json::to_vec_pretty(&spec)?)?;
-            journal.as_file().sync_all()?;
+            let (journal, mut file) = os::StagedFile::create(&lease.dir, tx::TX_SPEC)?;
+            file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
+            file.sync_all()?;
             // The lease locks the old spec.json inode. Lock its replacement before it takes the name.
-            let _relock = crate::Locked::try_new(journal.as_file().try_clone()?)?;
-            os::replace(journal.into_temp_path(), &lease.dir.join(SPEC))?;
+            let _relock = crate::Locked::try_new(file.try_clone()?)?;
+            drop(file);
+            journal.replace(&lease.dir.join(SPEC))?;
             os::sync_dir(&lease.dir)?;
             Ok(())
         })
@@ -2721,19 +2723,20 @@ mod platform {
         let result = commit_volume(path, previous, next, || {
             let lease = lease_or_grow(path, &before, None)?;
             free_space(&lease.dir, GIB)?;
-            let stage = tempfile::Builder::new().prefix("allocating-").tempfile_in(&lease.dir)?.into_temp_path();
+            let (stage, file) = os::StagedFile::create(&lease.dir, tx::TX_ALLOC_DATA)?;
+            drop(file);
             run(boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg)
                 .args(["create", "-q", "-f", "qcow2"])
-                .arg(&stage)
+                .arg(stage.path())
                 .arg(format!("{}G", new.gib)))?;
-            private_file(&stage)?;
-            os::restrict(&stage)?;
-            if !inspect(&stage, &Disk { id: new.id, gib: new.gib, ..lease.disk.clone() })?.is_empty() {
+            private_file(stage.path())?;
+            os::restrict(stage.path())?;
+            if !inspect(stage.path(), &Disk { id: new.id, gib: new.gib, ..lease.disk.clone() })?.is_empty() {
                 return Err(Error::Disk("Unexpected snapshots on the new disk".into()));
             }
             recheck(&lease)?;
             let image = super::data_image(&lease.dir, new.id);
-            stage.persist_noclobber(&image).map_err(|e| e.error)?;
+            stage.publish_new(&image)?;
             created = Some(image);
             os::sync_dir(&lease.dir)?;
             Ok(())
@@ -2787,14 +2790,15 @@ mod platform {
                 code: lease.efi.as_ref().map(|(code, _)| code.to_string_lossy().into_owned()),
                 secure_boot: lease.secure_boot,
             };
-            let mut journal = tempfile::Builder::new().prefix("spec-").tempfile_in(&lease.dir)?;
-            journal.write_all(&serde_json::to_vec_pretty(&spec)?)?;
-            journal.as_file().sync_all()?;
+            let (journal, mut file) = os::StagedFile::create(&lease.dir, tx::TX_SPEC)?;
+            file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
+            file.sync_all()?;
             // The lease locks the old spec.json inode. Lock its replacement before it takes the name.
-            let _relock = crate::Locked::try_new(journal.as_file().try_clone()?)?;
-            os::replace(journal.into_temp_path(), &lease.dir.join(SPEC))?;
+            let _relock = crate::Locked::try_new(file.try_clone()?)?;
+            drop(file);
+            journal.replace(&lease.dir.join(SPEC))?;
             published = true;
-            stage.persist(&lease.image).map_err(|e| e.error)?;
+            stage.replace(&lease.image)?;
             os::sync_dir(&lease.dir)?;
             Ok(())
         });
@@ -2807,19 +2811,25 @@ mod platform {
         }
     }
 
-    /// A private copy of an image to edit. It is closed, because qemu-img on Windows cannot open a
-    /// file this process still holds open for writing, and it is deleted unless it replaces the image.
-    fn stage_image_from(dir: &Path, image: &Path, expected_stamp: &FileStamp) -> Result<tempfile::TempPath, Error> {
+    /// A private copy of an image to edit at the known filename `staged_name`. It is closed, because
+    /// qemu-img on Windows cannot open a file this process still holds open for writing, and it is
+    /// deleted unless it replaces the target (or swept on the next open if the process is killed).
+    fn stage_image_from(
+        dir: &Path,
+        image: &Path,
+        expected_stamp: &FileStamp,
+        staged_name: &str,
+    ) -> Result<os::StagedFile, Error> {
         free_space(dir, GIB)?;
         let src = private_file(image)?;
         if stamp(&src)? != *expected_stamp {
             return Err(Error::Disk("Disk changed before snapshot preparation. Reload and retry.".into()));
         }
-        os::stage_image(dir, &src)
+        os::stage_image_as(dir, &src, staged_name)
     }
 
-    fn stage_snapshot(lease: &DiskLease) -> Result<tempfile::TempPath, Error> {
-        stage_image_from(&lease.dir, &lease.image, &lease.stamp)
+    fn stage_snapshot(lease: &DiskLease) -> Result<os::StagedFile, Error> {
+        stage_image_from(&lease.dir, &lease.image, &lease.stamp, tx::TX_STAGE_SYSTEM)
     }
 
     fn validate_restore_meta(lease: &DiskLease, name: &str) -> Result<Option<tx::RestoredMeta>, Error> {
@@ -3026,10 +3036,11 @@ mod platform {
 
     /// Copy `from` to a deterministic staging file `staged` inside `dir` and flush it.
     fn stage_file_copy(dir: &Path, from: &Path, staged: &str) -> Result<(), Error> {
-        let stage = tempfile::Builder::new().prefix("tx-copy-").tempfile_in(dir)?;
-        os::copy_image(dir, &private_file(from)?, stage.as_file())?;
-        stage.as_file().sync_all()?;
-        os::replace(stage.into_temp_path(), &dir.join(staged))?;
+        let (stage, file) = os::StagedFile::create(dir, tx::TX_COPY_TMP)?;
+        os::copy_image(dir, &private_file(from)?, &file)?;
+        file.sync_all()?;
+        drop(file);
+        stage.replace(&dir.join(staged))?;
         Ok(())
     }
 
@@ -3070,7 +3081,7 @@ mod platform {
                     continue;
                 }
                 let identity = Disk { id: extra.id, gib: extra.gib, ..lease.disk.clone() };
-                let stage_data = stage_image_from(&lease.dir, path, expected_stamp)?;
+                let stage_data = stage_image_from(&lease.dir, path, expected_stamp, &tx::tx_stage_data_name(extra.id))?;
                 if inspect(&stage_data, &identity)? != *have {
                     return Err(Error::Disk("Data disk snapshot list changed. Original disks preserved.".into()));
                 }
@@ -3090,13 +3101,13 @@ mod platform {
 
             recheck(lease)?;
 
-            os::replace(stage_sys, &lease.dir.join(tx::TX_SYSTEM))?;
+            stage_sys.replace(&lease.dir.join(tx::TX_SYSTEM))?;
             let mut replacements = Vec::new();
             let mut deletions = Vec::new();
 
             for (extra_id, stage_data) in staged_data {
                 let staged_name = tx::tx_data_name(extra_id);
-                os::replace(stage_data, &lease.dir.join(&staged_name))?;
+                stage_data.replace(&lease.dir.join(&staged_name))?;
                 replacements.push((staged_name, tx::data_rel_name(extra_id)));
             }
 
@@ -3198,10 +3209,11 @@ mod platform {
     /// holes, since an Arm64 variables file is 64 MiB of mostly nothing.
     fn copy_vars(from: &Path, to: &Path) -> Result<(), Error> {
         let folder = to.parent().ok_or_else(|| Error::Disk("Missing machine folder".into()))?;
-        let stage = tempfile::Builder::new().prefix("vars-").tempfile_in(folder)?;
-        os::copy_image(folder, &private_file(from)?, stage.as_file())?;
-        stage.as_file().sync_all()?;
-        os::replace(stage.into_temp_path(), to)?;
+        let (stage, file) = os::StagedFile::create(folder, tx::TX_VARS_STAGE)?;
+        os::copy_image(folder, &private_file(from)?, &file)?;
+        file.sync_all()?;
+        drop(file);
+        stage.replace(to)?;
         Ok(os::sync_dir(folder)?)
     }
 
@@ -4035,5 +4047,57 @@ mod tests {
         std::io::Write::write_all(&mut corrupt, b"{not valid json").unwrap();
         drop(corrupt);
         assert!(pending_clone(&path, copy_id).is_err());
+    }
+
+    #[cfg(qcow_store)]
+    #[test]
+    fn crash_leftovers_from_snapshot_staging_are_cleaned_and_allow_machine_deletion() {
+        use super::{SnapshotAction, allocate, delete_unlisted, hold_for_removal, lease, os, tx};
+        use std::io::Write;
+        if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+            eprintln!("qemu-img is not installed; disk-tool fixture unavailable");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lab.json");
+        let (before, after, id) = fixture(&path);
+        allocate(&path, &before, &after, id).unwrap();
+        let dir = super::directory(&path, id).unwrap();
+
+        // Simulate a kill at each snapshot staging point: image copy, metadata temp,
+        // snapshots.json atomic temp, journal temp, restored-meta temp, copy temp.
+        let leftovers = [
+            tx::TX_STAGE_SYSTEM,
+            tx::TX_SAVE_META_TMP,
+            ".snapshots.json.9999-0.craft_tmp",
+            tx::TX_JOURNAL_TMP,
+            tx::TX_RESTORED_META_TMP,
+            tx::TX_COPY_TMP,
+        ];
+        for name in leftovers {
+            os::create_new(&dir.join(name)).unwrap().write_all(b"partial").unwrap();
+        }
+        // Even before another snapshot runs, deletion recognizes BoxCraft's own crash leftovers.
+        hold_for_removal(&path, id).unwrap().deletable().unwrap();
+
+        // The next snapshot operation sweeps every leftover under the disk lock.
+        lease(&path, &after.machines[0]).unwrap().snapshot("s2", SnapshotAction::Create).unwrap();
+        for name in leftovers {
+            assert!(!dir.join(name).exists(), "{name} survived next snapshot");
+        }
+
+        // Foreign files still stay untouched and block deleting the machine folder.
+        let foreign = dir.join("snapshot-unfinished");
+        os::create_new(&foreign).unwrap().write_all(b"user-file").unwrap();
+        assert!(hold_for_removal(&path, id).unwrap().deletable().is_err());
+        lease(&path, &after.machines[0]).unwrap().snapshot("s3", SnapshotAction::Create).unwrap();
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"user-file");
+        std::fs::remove_file(&foreign).unwrap();
+
+        // Once the foreign file is moved out, removing the machine deletes the folder cleanly.
+        let empty = super::Library::default();
+        crate::save(&path, &after, &empty).unwrap();
+        delete_unlisted(&path, &empty, id).unwrap();
+        assert!(!dir.exists());
     }
 }
