@@ -1025,6 +1025,26 @@ impl Instance {
         })?;
         Ok(data.len() as u64)
     }
+    /// Copies one guest directory (up to 64 MiB, 256 files, depth 16, rejecting symbolic links)
+    /// from a running disk guest to a new host directory through qemu-guest-agent.
+    pub fn fetch_dir(&self, guest_dir: &str, dest: &Path) -> Result<crate::DirectoryTransfer, String> {
+        self.fetch_dir_with_progress(guest_dir, dest, &mut |_, _| true)
+    }
+    /// Copies one guest directory to a new host directory with cumulative byte progress,
+    /// cancellation, durable host file sync, and full cleanup on failure or cancellation.
+    pub fn fetch_dir_with_progress(
+        &self,
+        guest_dir: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<crate::DirectoryTransfer, String> {
+        let base = guest_dir_path(guest_dir)?;
+        if dest.symlink_metadata().is_ok() {
+            return Err("That host path already exists. Choose a new name.".into());
+        }
+        let (_lock, mut stream) = self.agent_channel()?;
+        fetch_directory_with_progress(&mut stream, &base, dest, progress)
+    }
     /// Runs one command as the guest agent's user, usually root, and waits up to a minute for it.
     pub fn guest_exec(&self, command: &[String]) -> Result<crate::GuestExec, String> {
         let (_lock, mut stream) = self.agent_channel()?;
@@ -1348,6 +1368,15 @@ fn fetch_with_progress(
     guest: &str,
     progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<Vec<u8>, String> {
+    fetch_with_progress_limit(stream, guest, SEND_FILE_LIMIT, progress)
+}
+
+fn fetch_with_progress_limit(
+    stream: &mut Monitor,
+    guest: &str,
+    limit: u64,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<Vec<u8>, String> {
     guest_path(guest)?;
     sync(stream)?;
     stream.get_ref().set_read_timeout(Some(Duration::from_secs(30))).map_err(text)?;
@@ -1360,7 +1389,7 @@ fn fetch_with_progress(
         };
         let Some(bytes) = part["buf-b64"].as_str().and_then(unbase64) else { break Err(UNREADABLE.to_owned()) };
         data.extend_from_slice(&bytes);
-        if data.len() as u64 > SEND_FILE_LIMIT {
+        if data.len() as u64 > limit {
             break Err(format!("Files over {} MiB cannot be copied", SEND_FILE_LIMIT >> 20));
         }
         if !progress(data.len() as u64, 0) {
@@ -1374,9 +1403,221 @@ fn fetch_with_progress(
     read.map(|()| data)
 }
 
+/// POSIX `sh` directory walker executed inside the guest with the target path passed as `$1`.
+/// Uses subshell recursion (`walk() ( ... )`) so variables stay local on dash, BusyBox ash,
+/// bash and FreeBSD sh without GNU extensions.
+const GUEST_DIR_WALK_SCRIPT: &str = r#"set -eu
+root=$1
+[ ! -L "$root" ] || { printf 'SYMLINK_ROOT\n' >&2; exit 2; }
+[ -d "$root" ] || { printf 'NOT_A_DIR\n' >&2; exit 3; }
+walk() (
+  dir=$1
+  rel=$2
+  depth=$3
+  [ "$depth" -le 16 ] || { printf 'TOO_DEEP\n' >&2; exit 4; }
+  [ -r "$dir" ] && [ -x "$dir" ] && ls -a -- "$dir" >/dev/null 2>&1 || { printf 'UNREADABLE_DIR\n' >&2; exit 5; }
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=${entry##*/}
+    if [ -n "$rel" ]; then r="$rel/$name"; else r="$name"; fi
+    if [ -L "$entry" ]; then
+      printf 'L\0%s\0' "$r"
+    elif [ -d "$entry" ]; then
+      printf 'D\0%s\0' "$r"
+      walk "$entry" "$r" $((depth + 1))
+    elif [ -f "$entry" ]; then
+      printf 'F\0%s\0' "$r"
+    else
+      printf 'S\0%s\0' "$r"
+    fi
+  done
+)
+walk "$root" "" 0
+"#;
+
+struct RawGuestExec {
+    exit_code: Option<i64>,
+    signal: Option<i64>,
+    stdout: Vec<u8>,
+    stderr: String,
+    truncated: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GuestDirectoryListing {
+    dirs: Vec<String>,
+    files: Vec<String>,
+}
+
+fn validate_guest_relative_path(rel: &str) -> Result<usize, String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.ends_with('/') || rel.contains('\\') || rel.contains(':') {
+        return Err(format!("Refusing unsafe relative path {rel:?} returned by the guest."));
+    }
+    let mut depth = 0usize;
+    for part in rel.split('/') {
+        if part.is_empty() || matches!(part, "." | "..") || part.chars().any(char::is_control) {
+            return Err(format!("Refusing unsafe relative path {rel:?} returned by the guest."));
+        }
+        depth += 1;
+    }
+    Ok(depth)
+}
+
+fn parse_guest_directory_listing(outcome: &RawGuestExec) -> Result<GuestDirectoryListing, String> {
+    if outcome.truncated {
+        return Err("Guest directory listing exceeded the transfer limit.".into());
+    }
+    match outcome.exit_code {
+        Some(0) => {}
+        Some(2) => return Err("Choose a regular guest directory (not a symbolic link) to copy.".into()),
+        Some(3) => return Err("Choose an existing regular directory inside the guest.".into()),
+        Some(4) => return Err(format!("Directory exceeds the maximum nesting depth of {DIR_MAX_DEPTH}.")),
+        Some(5) => return Err("Cannot read a directory inside the guest (permission denied or unreadable).".into()),
+        _ => {
+            let detail = outcome.stderr.trim();
+            return Err(if detail.is_empty() {
+                "Could not read the target directory inside the guest.".to_owned()
+            } else {
+                format!("Could not read the target directory inside the guest: {detail}")
+            });
+        }
+    }
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    if !outcome.stdout.is_empty() {
+        let Some(trimmed) = outcome.stdout.strip_suffix(b"\0") else {
+            return Err("The guest returned a malformed directory listing.".into());
+        };
+        let mut fields = trimmed.split(|&b| b == 0);
+        while let Some(kind_bytes) = fields.next() {
+            let Some(rel_bytes) = fields.next() else {
+                return Err("The guest returned a malformed directory listing.".into());
+            };
+            let rel = std::str::from_utf8(rel_bytes).map_err(|_| {
+                "The guest directory contains a non-UTF-8 file name, which cannot be copied.".to_owned()
+            })?;
+            let depth = validate_guest_relative_path(rel)?;
+            if !seen.insert(rel.to_owned()) {
+                return Err(format!("The guest returned a duplicate directory entry {rel:?}."));
+            }
+            match kind_bytes {
+                b"L" => return Err(format!("Refusing to copy symbolic link {rel:?} from the guest.")),
+                b"S" => return Err(format!("Refusing to copy special file {rel:?} from the guest.")),
+                b"D" => {
+                    if depth > DIR_MAX_DEPTH {
+                        return Err(format!("Directory exceeds the maximum nesting depth of {DIR_MAX_DEPTH}."));
+                    }
+                    if dirs.len() >= DIR_MAX_DIRS {
+                        return Err(format!("Directory exceeds the maximum of {DIR_MAX_DIRS} subdirectories."));
+                    }
+                    dirs.push(rel.to_owned());
+                }
+                b"F" => {
+                    if depth > DIR_MAX_DEPTH + 1 {
+                        return Err(format!("Directory exceeds the maximum nesting depth of {DIR_MAX_DEPTH}."));
+                    }
+                    if files.len() >= DIR_MAX_FILES {
+                        return Err(format!("Directory exceeds the maximum of {DIR_MAX_FILES} files."));
+                    }
+                    files.push(rel.to_owned());
+                }
+                _ => return Err("The guest returned an unknown directory entry type.".into()),
+            }
+        }
+    }
+    dirs.sort();
+    files.sort();
+    let dir_set: std::collections::BTreeSet<&str> = dirs.iter().map(String::as_str).collect();
+    for rel in dirs.iter().chain(&files) {
+        if let Some((parent, _)) = rel.rsplit_once('/')
+            && !dir_set.contains(parent)
+        {
+            return Err(format!("The guest directory listing is missing parent folder {parent:?}."));
+        }
+    }
+    Ok(GuestDirectoryListing { dirs, files })
+}
+
+fn create_private_staging_dir(dest: &Path) -> Result<PathBuf, String> {
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let stage =
+        parent.join(format!(".boxcraft-fetch-{}-{}", std::process::id(), boxcraft_model::MachineId::new_v4().simple()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&stage).map_err(text)?;
+    Ok(stage)
+}
+
+fn fetch_directory_with_progress(
+    stream: &mut Monitor,
+    guest_base: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<crate::DirectoryTransfer, String> {
+    if dest.symlink_metadata().is_ok() {
+        return Err("That host path already exists. Choose a new name.".into());
+    }
+    let cmd = vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        GUEST_DIR_WALK_SCRIPT.to_owned(),
+        "boxcraft-fetch-dir".to_owned(),
+        guest_base.to_owned(),
+    ];
+    let outcome = exec_raw(stream, &cmd, Duration::from_secs(30))?;
+    let listing = parse_guest_directory_listing(&outcome)?;
+    let stage = create_private_staging_dir(dest)?;
+    let result = (|| -> Result<crate::DirectoryTransfer, String> {
+        for rel in &listing.dirs {
+            fs::create_dir(stage.join(rel)).map_err(text)?;
+        }
+        let mut transferred_bytes = 0u64;
+        for rel in &listing.files {
+            let remaining = SEND_FILE_LIMIT.saturating_sub(transferred_bytes);
+            let guest_file = format!("{guest_base}/{rel}");
+            let base_done = transferred_bytes;
+            let data =
+                fetch_with_progress_limit(stream, &guest_file, remaining, &mut |done, _| progress(base_done + done, 0))
+                    .map_err(|err| {
+                        if err.starts_with("Files over") {
+                            format!("Directory contents exceed the {} MiB transfer limit.", SEND_FILE_LIMIT >> 20)
+                        } else {
+                            err
+                        }
+                    })?;
+            let host_file = stage.join(rel);
+            let mut file = File::options().write(true).create_new(true).open(&host_file).map_err(text)?;
+            file.write_all(&data).and_then(|()| file.sync_all()).map_err(text)?;
+            transferred_bytes += data.len() as u64;
+        }
+        if listing.files.is_empty() && !progress(0, 0) {
+            return Err(TRANSFER_CANCELLED.to_owned());
+        }
+        if dest.symlink_metadata().is_ok() {
+            return Err("That host path already exists. Choose a new name.".into());
+        }
+        fs::rename(&stage, dest).map_err(text)?;
+        Ok(crate::DirectoryTransfer {
+            files: listing.files.len(),
+            directories: 1 + listing.dirs.len(),
+            bytes: transferred_bytes,
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
 const EXEC_OUTPUT_LIMIT: usize = 1024 * 1024;
 
-fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crate::GuestExec, String> {
+fn exec_raw(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<RawGuestExec, String> {
     let [path, args @ ..] = command else { return Err("Enter the command to run in the guest".into()) };
     sync(stream)?;
     let started = agent(stream, "guest-exec", json!({"path":path,"arg":args,"capture-output":true}))?;
@@ -1387,16 +1628,17 @@ fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crat
         let status = agent_limited(stream, "guest-exec-status", json!({"pid":pid}), 48 * 1024 * 1024)?;
         if status["exited"] == true {
             let mut truncated = status["out-truncated"] == true || status["err-truncated"] == true;
-            let mut output = |key: &str| {
+            let mut take_bytes = |key: &str| {
                 let mut bytes = status[key].as_str().and_then(unbase64).unwrap_or_default();
                 if bytes.len() > EXEC_OUTPUT_LIMIT {
                     bytes.truncate(EXEC_OUTPUT_LIMIT);
                     truncated = true;
                 }
-                String::from_utf8_lossy(&bytes).into_owned()
+                bytes
             };
-            let (stdout, stderr) = (output("out-data"), output("err-data"));
-            return Ok(crate::GuestExec {
+            let stdout = take_bytes("out-data");
+            let stderr = String::from_utf8_lossy(&take_bytes("err-data")).into_owned();
+            return Ok(RawGuestExec {
                 exit_code: status["exitcode"].as_i64(),
                 signal: status["signal"].as_i64(),
                 stdout,
@@ -1412,6 +1654,17 @@ fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crat
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn exec(stream: &mut Monitor, command: &[String], wait: Duration) -> Result<crate::GuestExec, String> {
+    let raw = exec_raw(stream, command, wait)?;
+    Ok(crate::GuestExec {
+        exit_code: raw.exit_code,
+        signal: raw.signal,
+        stdout: String::from_utf8_lossy(&raw.stdout).into_owned(),
+        stderr: raw.stderr,
+        truncated: raw.truncated,
+    })
 }
 
 #[cfg(test)]
@@ -1795,6 +2048,14 @@ fn guest_paths_reject_traversal_and_directory_transfers_enforce_symlinks_progres
             .unwrap_err()
             .contains("not running")
     );
+    assert!(stopped.fetch_dir("/tmp/../bad", &dir.path().join("fetched")).unwrap_err().contains(".."));
+    assert!(stopped.fetch_dir("/tmp/ok", &root).unwrap_err().contains("already exists"));
+    assert!(
+        stopped
+            .fetch_dir_with_progress("/tmp/ok", &dir.path().join("fetched"), &mut |_, _| true)
+            .unwrap_err()
+            .contains("not running")
+    );
 
     // Cancellation stops transfer immediately and closes the open guest handle without flushing.
     let (host_sock, guest_sock) = UnixStream::pair().unwrap();
@@ -1831,6 +2092,240 @@ fn guest_paths_reject_traversal_and_directory_transfers_enforce_symlinks_progres
     let ops = fake_cancel.join().unwrap();
     assert!(ops.iter().filter(|op| op.as_str() == "guest-file-close").count() == 2, "{ops:?}");
     assert!(!ops.iter().any(|op| op == "guest-file-flush"), "{ops:?}");
+}
+
+#[test]
+fn fetch_directory_validates_guest_listings_walks_posix_trees_and_cleans_up_on_cancel() {
+    let ok = |stdout: &[u8]| RawGuestExec {
+        exit_code: Some(0),
+        signal: None,
+        stdout: stdout.to_vec(),
+        stderr: String::new(),
+        truncated: false,
+    };
+
+    // Valid nested listing parses cleanly.
+    let parsed = parse_guest_directory_listing(&ok(b"D\0sub\0F\0a.txt\0F\0sub/b.txt\0")).unwrap();
+    assert_eq!(
+        parsed,
+        GuestDirectoryListing { dirs: vec!["sub".into()], files: vec!["a.txt".into(), "sub/b.txt".into()] }
+    );
+    assert_eq!(parse_guest_directory_listing(&ok(b"")).unwrap(), GuestDirectoryListing { dirs: vec![], files: vec![] });
+
+    // Truncated, non-zero exit codes, non-UTF-8 names, malformed records, traversal, symlinks, special files, duplicates and missing parents are rejected.
+    assert!(
+        parse_guest_directory_listing(&RawGuestExec { truncated: true, ..ok(b"") })
+            .unwrap_err()
+            .contains("transfer limit")
+    );
+    for (code, stderr, expect) in [
+        (2, "SYMLINK_ROOT\n", "symbolic link"),
+        (3, "NOT_A_DIR\n", "existing regular directory"),
+        (4, "TOO_DEEP\n", "nesting depth"),
+        (5, "UNREADABLE_DIR\n", "permission denied"),
+        (1, "other error\n", "other error"),
+        (1, "", "Could not read"),
+    ] {
+        let err =
+            parse_guest_directory_listing(&RawGuestExec { exit_code: Some(code), stderr: stderr.into(), ..ok(b"") })
+                .unwrap_err();
+        assert!(err.contains(expect), "{code}: {err}");
+    }
+    for (bad, expect) in [
+        (&b"F\0no-trailing-nul"[..], "malformed"),
+        (&b"F\0"[..], "malformed"),
+        (&b"F\0bad\xff\0"[..], "non-UTF-8"),
+        (&b"X\0a.txt\0"[..], "unknown"),
+        (&b"L\0escape\0"[..], "symbolic link"),
+        (&b"S\0fifo\0"[..], "special file"),
+        (&b"F\0../escape\0"[..], "unsafe relative path"),
+        (&b"F\0/abs\0"[..], "unsafe relative path"),
+        (&b"F\0a\\b\0"[..], "unsafe relative path"),
+        (&b"F\0C:ads\0"[..], "unsafe relative path"),
+        (&b"F\0bad\nname\0"[..], "unsafe relative path"),
+        (&b"F\0a.txt\0F\0a.txt\0"[..], "duplicate"),
+        (&b"F\0missing/b.txt\0"[..], "missing parent"),
+    ] {
+        let err = parse_guest_directory_listing(&ok(bad)).unwrap_err();
+        assert!(err.contains(expect), "{bad:?}: {err}");
+    }
+    let mut too_many_files = Vec::new();
+    for i in 0..=DIR_MAX_FILES {
+        too_many_files.extend_from_slice(format!("F\0f{i}.txt\0").as_bytes());
+    }
+    assert!(parse_guest_directory_listing(&ok(&too_many_files)).unwrap_err().contains("files"));
+    let mut too_many_dirs = Vec::new();
+    for i in 0..=DIR_MAX_DIRS {
+        too_many_dirs.extend_from_slice(format!("D\0d{i}\0").as_bytes());
+    }
+    assert!(parse_guest_directory_listing(&ok(&too_many_dirs)).unwrap_err().contains("subdirectories"));
+
+    // Verify the actual POSIX `sh` walk script locally against a real temp tree (including dotfiles, unreadable dirs & symlinks).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("a.txt"), b"hello").unwrap();
+        fs::write(src.join(".hidden"), b"dot").unwrap();
+        fs::write(src.join("nested/b.txt"), b"world").unwrap();
+        let out = Command::new("/bin/sh")
+            .args(["-c", GUEST_DIR_WALK_SCRIPT, "boxcraft-fetch-dir"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let listing = parse_guest_directory_listing(&RawGuestExec {
+            exit_code: out.status.code().map(i64::from),
+            signal: None,
+            stdout: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            truncated: false,
+        })
+        .unwrap();
+        assert_eq!(listing.dirs, ["nested"]);
+        assert_eq!(listing.files, [".hidden", "a.txt", "nested/b.txt"]);
+
+        // An unreadable subdirectory must fail loudly instead of silently looking empty.
+        let locked = src.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = fs::read_dir(&locked).is_err();
+        if enforced {
+            let out_locked = Command::new("/bin/sh")
+                .args(["-c", GUEST_DIR_WALK_SCRIPT, "boxcraft-fetch-dir"])
+                .arg(&src)
+                .output()
+                .unwrap();
+            assert_eq!(out_locked.status.code(), Some(5));
+            let err = parse_guest_directory_listing(&RawGuestExec {
+                exit_code: out_locked.status.code().map(i64::from),
+                signal: None,
+                stdout: out_locked.stdout,
+                stderr: String::from_utf8_lossy(&out_locked.stderr).into_owned(),
+                truncated: false,
+            })
+            .unwrap_err();
+            assert!(err.contains("permission denied"), "{err}");
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir(&locked).unwrap();
+
+        std::os::unix::fs::symlink(src.join("a.txt"), src.join("link")).unwrap();
+        let out_sym = Command::new("/bin/sh")
+            .args(["-c", GUEST_DIR_WALK_SCRIPT, "boxcraft-fetch-dir"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(out_sym.status.success());
+        let err = parse_guest_directory_listing(&RawGuestExec {
+            exit_code: out_sym.status.code().map(i64::from),
+            signal: None,
+            stdout: out_sym.stdout,
+            stderr: String::from_utf8_lossy(&out_sym.stderr).into_owned(),
+            truncated: false,
+        })
+        .unwrap_err();
+        assert!(err.contains("symbolic link"), "{err}");
+    }
+
+    // Mock guest-agent end-to-end fetch-dir: stages privately before publishing, writes nested files
+    // durably, invokes progress for directory-only trees, and removes staging cleanly on cancel.
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("out");
+    let (host_sock, guest_sock) = UnixStream::pair().unwrap();
+    host_sock.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let (mut host, mut guest) = (BufReader::new(host_sock), BufReader::new(guest_sock));
+    let fake = std::thread::spawn(move || {
+        let mut opened = Vec::new();
+        let mut current = String::new();
+        let mut listing_call = 0usize;
+        while let Ok(call) = read_message(&mut guest) {
+            let (name, args) = (call["execute"].as_str().unwrap(), &call["arguments"]);
+            let answer = match name {
+                "guest-sync" => json!({"return": args["id"]}),
+                "guest-exec" => {
+                    listing_call += 1;
+                    json!({"return": {"pid": 42}})
+                }
+                "guest-exec-status" => {
+                    let payload: &[u8] =
+                        if listing_call == 3 { b"D\0empty-sub\0" } else { b"D\0sub\0F\0a.txt\0F\0sub/b.txt\0" };
+                    json!({
+                        "return": {
+                            "exited": true,
+                            "exitcode": 0,
+                            "out-data": base64(payload)
+                        }
+                    })
+                }
+                "guest-file-open" => {
+                    current = args["path"].as_str().unwrap().to_owned();
+                    opened.push(current.clone());
+                    json!({"return": 21})
+                }
+                "guest-file-read" => {
+                    let payload: &[u8] = if current.ends_with("a.txt") { b"hello" } else { b"world!" };
+                    json!({"return": {"count": payload.len(), "buf-b64": base64(payload), "eof": true}})
+                }
+                _ => json!({"return": {}}),
+            };
+            writeln!(guest.get_mut(), "{answer}").unwrap();
+        }
+        opened
+    });
+    let mut progress = Vec::new();
+    let summary = fetch_directory_with_progress(&mut host, "/var/data", &dest, &mut |done, total| {
+        progress.push((done, total));
+        true
+    })
+    .unwrap();
+    assert_eq!(summary, crate::DirectoryTransfer { files: 2, directories: 2, bytes: 11 });
+    assert_eq!(progress, [(5, 0), (11, 0)]);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"hello");
+    assert_eq!(fs::read(dest.join("sub/b.txt")).unwrap(), b"world!");
+
+    // Refuses to overwrite an existing destination directory.
+    assert!(
+        fetch_directory_with_progress(&mut host, "/var/data", &dest, &mut |_, _| true)
+            .unwrap_err()
+            .contains("already exists")
+    );
+
+    // Cancelling after the first file removes staging cleanly and never publishes the destination.
+    let cancelled_dest = temp.path().join("cancelled");
+    let mut chunks = 0usize;
+    let err = fetch_directory_with_progress(&mut host, "/var/data", &cancelled_dest, &mut |_, _| {
+        chunks += 1;
+        chunks < 2
+    })
+    .unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+    assert!(!cancelled_dest.exists(), "partial directory must not be published on cancel");
+
+    // Cancelling a directory-only tree (no files) still invokes progress(0, 0) and cleans up staging.
+    let dir_only_dest = temp.path().join("dir-only-cancelled");
+    let mut dir_only_progress = Vec::new();
+    let err = fetch_directory_with_progress(&mut host, "/var/empty", &dir_only_dest, &mut |done, total| {
+        dir_only_progress.push((done, total));
+        false
+    })
+    .unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+    assert_eq!(dir_only_progress, [(0, 0)]);
+    assert!(!dir_only_dest.exists());
+
+    // No `.boxcraft-fetch-*` staging directories remain behind.
+    let entries: Vec<_> = fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, ["out"]);
+    drop(host);
+    let opened = fake.join().unwrap();
+    assert_eq!(opened, ["/var/data/a.txt", "/var/data/sub/b.txt", "/var/data/a.txt", "/var/data/sub/b.txt"]);
 }
 
 #[test]
