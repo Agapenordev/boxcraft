@@ -1194,7 +1194,9 @@ mod tests {
             assert!(refused.contains("download") && path.exists(), "{refused}");
         }
         assert!(item(&listed, &other).deletable(), "nothing downloads this one");
-        // Once the download has stopped, what it left can go.
+        // Once the download has stopped, what it left can go. Unlocked first, because a process that another test
+        // starts can hold a copy of the open files for a moment.
+        held.iter().for_each(|file| file.unlock().unwrap());
         drop(held);
         for name in ["alpine.iso.4096.part", "own.iso.boxcraft-partial"] {
             manager.remove_media_file(name, &[]).unwrap();

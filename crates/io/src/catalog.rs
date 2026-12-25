@@ -143,7 +143,16 @@ fn locked(path: PathBuf) -> Result<tempfile::NamedTempFile> {
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0x7);
     let file = options.open(&path)?;
-    match file.try_lock() {
+    let mut taken = file.try_lock();
+    // `is_downloading` asks for the lock for an instant, which is no other download.
+    for _ in 0..10 {
+        if !matches!(taken, Err(fs::TryLockError::WouldBlock)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        taken = file.try_lock();
+    }
+    match taken {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Err("This image is already downloading".into()),
         // A filesystem without locks still gets the visible, replaced partial file.
@@ -267,6 +276,27 @@ mod tests {
     use super::*;
 
     /// The packaging scripts fetch and check the same disc this catalog pins.
+    #[test]
+    fn listing_the_media_does_not_refuse_a_download_that_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        // What an interrupted download left: the lock file, held by nobody.
+        let left = dir.path().join(format!("a.iso{LOCK_SUFFIX}"));
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    is_downloading(&left);
+                }
+            });
+            let refused = (0..300).find_map(|_| {
+                File::create(&left).unwrap();
+                claim(dir.path(), "a.iso").err()
+            });
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(refused.is_none(), "{refused:?}");
+        });
+    }
+
     #[test]
     fn the_packaging_scripts_pin_the_catalog_driver_disc() {
         let disc = super::virtio_win();
