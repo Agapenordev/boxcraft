@@ -1841,7 +1841,11 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             let mut manager = open()?;
             let current = manager.get(id)?.clone();
             // A disk's variables file belongs to its firmware build, so that change is its own step.
-            let secure_boot = options.secure_boot.filter(|_| current.disk.is_some());
+            let mut secure_boot = options.secure_boot.filter(|_| current.disk.is_some());
+            if !replace_variables && let Some(mode) = secure_boot.take() {
+                // Unconfirmed, this refuses before anything else is saved, or has nothing to replace.
+                manager.set_secure_boot(id, mode, false)?;
+            }
             let mut config = options.apply(current.config.clone(), name);
             if secure_boot.is_some() {
                 config.secure_boot = current.config.secure_boot;

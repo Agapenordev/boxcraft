@@ -424,6 +424,26 @@ fn firmware_boot_menu_can_be_saved_and_reset_without_baking_in_the_default() {
     assert!(json(&["edit", id, "--boot-menu", "default"])["config"].get("boot_menu").is_none());
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn an_edit_refused_for_secure_boot_saves_none_of_its_other_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("lab.json");
+    let cli = |args: &[&str]| boxcraft().arg("--library").arg(&library).args(args).output().unwrap();
+    let made = cli(&["create", "Lab", "--architecture", "x86_64", "--firmware", "uefi"]);
+    let made: Value = serde_json::from_slice(&made.stdout).unwrap();
+    let id = made["id"].as_str().unwrap();
+    // The entry of a disk is enough: neither QEMU nor its files are needed to be refused.
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&library).unwrap()).unwrap();
+    saved["library"]["machines"][0]["disk"] =
+        serde_json::json!({"id": id, "gib": made["config"]["disk_gib"], "architecture": "x86_64", "firmware": "uefi"});
+    std::fs::write(&library, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let refused = cli(&["edit", id, "--notes", "Added", "--secure-boot", "capable"]);
+    assert!(!refused.status.success());
+    let listed: Value = serde_json::from_slice(&cli(&["list"]).stdout).unwrap();
+    assert!(listed[0]["config"]["notes"].is_null(), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
 #[test]
 fn guest_reset_policy_is_saved_by_create_and_edit_without_changing_the_default() {
     let dir = tempfile::tempdir().unwrap();
