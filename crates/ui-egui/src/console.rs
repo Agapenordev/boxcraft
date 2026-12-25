@@ -287,6 +287,7 @@ impl Running {
     /// window. True when the window was full screen for it.
     pub fn park(&mut self) -> bool {
         self.release();
+        self.stop_typing();
         self.cancel_clipboard_work();
         self.clipboard_shown = false;
         self.serial.close();
@@ -350,6 +351,7 @@ impl Running {
     }
     fn hide(&mut self, ctx: &Context) {
         self.release();
+        self.stop_typing();
         // Let go of the serial socket while the console is away, so another program can have it.
         self.serial.close();
         if self.fullscreen {
@@ -1103,7 +1105,7 @@ impl Running {
     }
     /// Drop the keys not yet sent. Shift may be down between two of them.
     fn stop_typing(&mut self) {
-        if self.typing.take().is_some_and(|typing| typing.sent.is_some()) {
+        if cancel_typing(&mut self.typing) {
             self.send(Control::Key(SHIFT, false));
             self.info = "Typing stopped.".into();
         }
@@ -1118,16 +1120,13 @@ impl Running {
         ctx: &Context,
     ) {
         match choice {
-            Choice::TypeText => match host_clipboard().read_text() {
-                Ok(text) => {
-                    self.clipboard_gate.observe(Observed::Text(text.clone()));
-                    match Typing::new(&text.unwrap_or_default()) {
-                        Ok(typing) => self.typing = Some(typing),
-                        Err(e) => self.info = e,
-                    }
+            Choice::TypeText => {
+                self.release();
+                match start_typing_from_clipboard(&self.clipboard_gate, host_clipboard().read_text()) {
+                    Ok(typing) => self.typing = Some(typing),
+                    Err(e) => self.info = e,
                 }
-                Err(e) => self.info = format!("Cannot read the host clipboard ({e})"),
-            },
+            }
             Choice::Memory(percent) => {
                 let (sender, done) = mpsc::channel();
                 let (library, id, ctx) = (library.to_owned(), self.id, ctx.clone());
@@ -1323,9 +1322,9 @@ impl Running {
             paste: self.session.clipboard().to_guest,
             copy: self.session.clipboard().to_host,
             copied: self.guest_text.is_some(),
-            // Keys reach any guest that reads its keyboard. Checked in real guests on Hyper-V only.
+            // Keys reach any guest that reads its keyboard across Linux, macOS and Windows.
             hold_pointer: self.guest_relative.map(|guest| (self.relative(), !guest)),
-            type_text: cfg!(target_os = "windows") && self.session.console().is_some() && !self.session.installing(),
+            type_text: type_text_available(self.session.console().is_some(), self.session.installing()),
             monitor: self.monitor,
             terminal: serial.then_some(self.serial.shown),
         };
@@ -1883,6 +1882,7 @@ fn host_clipboard_limited() -> craft_platform::clipboard::Clipboard {
 /// console has its own gate, so nothing here can leak into it.
 impl Drop for Running {
     fn drop(&mut self) {
+        self.stop_typing();
         self.cancel_clipboard_work();
     }
 }
@@ -2905,6 +2905,54 @@ fn keysym(key: Key) -> Option<u32> {
             name.as_bytes()[0].to_ascii_lowercase() as u32
         }
     })
+}
+
+fn type_text_available(has_console: bool, installing: bool) -> bool {
+    has_console && !installing
+}
+
+fn cancel_typing(typing: &mut Option<Typing>) -> bool {
+    typing.take().is_some_and(|active| active.sent.is_some())
+}
+
+fn start_typing_from_clipboard<E: std::fmt::Display>(
+    gate: &ClipboardGate,
+    read: Result<Option<String>, E>,
+) -> Result<Typing, String> {
+    match read {
+        Ok(text) => {
+            gate.observe(Observed::Text(text.clone()));
+            Typing::new(&text.unwrap_or_default())
+        }
+        Err(e) => Err(format!("Cannot read the host clipboard ({e})")),
+    }
+}
+
+#[test]
+fn type_clipboard_helpers_validate_start_availability_and_cancellation() {
+    assert!(type_text_available(true, false));
+    assert!(!type_text_available(false, false));
+    assert!(!type_text_available(true, true));
+    assert!(!type_text_available(false, true));
+
+    let gate = ClipboardGate::new();
+    // Multi-line text waits for confirmation (`sent == None`), so cancelling before confirmation needs no Shift release.
+    let pending = start_typing_from_clipboard::<&str>(&gate, Ok(Some("line 1\nline 2".into()))).unwrap();
+    let mut active = Some(pending);
+    assert!(!cancel_typing(&mut active), "unconfirmed multi-line typing needs no Shift release");
+    assert!(active.is_none());
+
+    // Short single-line text starts right away (`sent == Some(_)`), so cancelling signals Shift release.
+    let started = start_typing_from_clipboard::<&str>(&gate, Ok(Some("Hello!".into()))).unwrap();
+    let mut active = Some(started);
+    assert!(cancel_typing(&mut active), "active typing signals Shift release on cancel");
+    assert!(active.is_none());
+    assert!(!cancel_typing(&mut active));
+
+    let empty = start_typing_from_clipboard::<&str>(&gate, Ok(None)).err().unwrap();
+    assert!(!empty.is_empty());
+    let failed = start_typing_from_clipboard(&gate, Err("clipboard locked")).err().unwrap();
+    assert!(failed.contains("Cannot read the host clipboard (clipboard locked)"));
 }
 
 #[test]
