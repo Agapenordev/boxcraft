@@ -4710,13 +4710,29 @@ fn taken_port(error: &str, forwards: &[Forward]) -> Option<String> {
 #[test]
 fn check_forward_ports_rejects_busy_tcp_and_udp_loopback_ports() {
     use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+    // Sibling tests in this binary spawn child processes (`fork` + `exec`) in parallel; a child
+    // forked while our listener was open can briefly hold a duplicate fd until `exec` closes it.
+    let wait_free = |rule: Forward| {
+        let mut last = Ok(());
+        for _ in 0..50 {
+            match check_forward_ports(&[rule]) {
+                Ok(()) => return,
+                Err(err) => {
+                    last = Err(err);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        last.unwrap();
+    };
+
     let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let tcp_port = tcp.local_addr().unwrap().port();
     let tcp_rule = Forward { protocol: boxcraft_model::Transport::Tcp, host_port: tcp_port, guest_port: 22 };
     let err = check_forward_ports(&[tcp_rule]).unwrap_err();
     assert!(err.contains(&format!("TCP port {tcp_port}")) && err.contains("already in use"), "{err}");
     drop(tcp);
-    check_forward_ports(&[tcp_rule]).unwrap();
+    wait_free(tcp_rule);
 
     let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let udp_port = udp.local_addr().unwrap().port();
@@ -4724,7 +4740,7 @@ fn check_forward_ports_rejects_busy_tcp_and_udp_loopback_ports() {
     let err = check_forward_ports(&[udp_rule]).unwrap_err();
     assert!(err.contains(&format!("UDP port {udp_port}")) && err.contains("already in use"), "{err}");
     drop(udp);
-    check_forward_ports(&[udp_rule]).unwrap();
+    wait_free(udp_rule);
 }
 
 /// Build the QEMU `-netdev` argument for a library-defined virtual network.
