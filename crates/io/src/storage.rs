@@ -370,6 +370,7 @@ fn only_exact_timestamp_names_count_as_automatic() {
     }
 }
 
+#[derive(Debug)]
 pub struct VirtualBoxMetadata {
     pub name: String,
     /// Only the Arm platform identifies a specific architecture; x86 bitness still needs a choice.
@@ -520,7 +521,7 @@ pub use platform::{
 };
 pub use platform::{
     allocate, apply_restored_hardware, copy_disk, copy_disk_with_mode, deletable_unlisted, delete_unlisted, directory,
-    engine, folder_disk, hold_for_removal, import_disk, lease, open_raw_appliance, open_standalone_disk,
+    engine, folder_disk, hold_for_removal, import_disk, lease, open_libvirt, open_raw_appliance, open_standalone_disk,
     open_virtualbox, open_vmware, pending_clone, purge_snapshot_meta,
 };
 #[cfg(not(qcow_store))]
@@ -572,6 +573,9 @@ mod platform {
         unsupported()
     }
     pub fn open_vmware(_: &Path) -> Result<(super::RawAppliance, super::VirtualBoxMetadata), Error> {
+        unsupported()
+    }
+    pub fn open_libvirt(_: &Path) -> Result<(Vec<super::RawAppliance>, super::VirtualBoxMetadata), Error> {
         unsupported()
     }
     pub fn open_standalone_disk(_: &Path) -> Result<super::RawAppliance, Error> {
@@ -1249,6 +1253,54 @@ mod platform {
         Ok((read_standalone(Path::new(&vm.file), medium)?, vm.settings))
     }
 
+    /// Read one cold libvirt/QEMU domain XML file and validate each referenced local disk file
+    /// owned by this user without links, decoding in process by declared driver format.
+    pub fn open_libvirt(path: &Path) -> Result<(Vec<RawAppliance>, super::VirtualBoxMetadata), Error> {
+        const CHOOSE: Error = Error::Appliance("Choose a local libvirt domain .xml file");
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xml")) {
+            return Err(CHOOSE);
+        }
+        let mut descriptor = source_file(path)?;
+        if !os::owned(&descriptor.metadata()?) {
+            return Err(Error::Appliance("Choose a regular libvirt domain XML file you own, without links"));
+        }
+        let source = stamp(&descriptor)?;
+        let vm = crate::appliance::libvirt::read(&mut descriptor)?;
+        if source != stamp(&descriptor)? {
+            return Err(Error::Appliance("Libvirt domain XML changed during import"));
+        }
+        let disks = vm
+            .disks
+            .iter()
+            .map(|spec| {
+                let medium = source_file(&spec.path).map_err(|error| match error {
+                    Error::File(io)
+                        if matches!(
+                            io.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        Error::Disk(format!(
+                            "Cannot read libvirt disk {}: {io}. If the disk moved, update its path in a copy of the XML. In a Flatpak sandbox, import the standalone disk file directly or use a non-Flatpak build.",
+                            spec.path.display()
+                        ))
+                    }
+                    other => other,
+                })?;
+                if !os::owned(&medium.metadata()?) {
+                    return Err(Error::Appliance("Choose regular libvirt disk files you own, without links"));
+                }
+                read_disk_with_format(spec.format.as_str(), medium)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        for (index, disk) in disks.iter().enumerate() {
+            if disks[..index].iter().any(|other| disk.source_stamp.same_file(&other.source_stamp)) {
+                return Err(Error::Appliance("Multiple libvirt disk entries reference the same source file"));
+            }
+        }
+        Ok((disks, vm.settings))
+    }
+
     pub fn open_standalone_disk(path: &Path) -> Result<RawAppliance, Error> {
         read_standalone(path, source_file(path)?)
     }
@@ -1379,9 +1431,13 @@ mod platform {
         })
     }
 
-    fn read_standalone(path: &Path, mut file: File) -> Result<RawAppliance, Error> {
-        let source_stamp = stamp(&file)?;
+    fn read_standalone(path: &Path, file: File) -> Result<RawAppliance, Error> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+        read_disk_with_format(extension, file)
+    }
+
+    fn read_disk_with_format(extension: &str, mut file: File) -> Result<RawAppliance, Error> {
+        let source_stamp = stamp(&file)?;
         // A standalone raw file records no configuration and needs no decoder. Only the existing
         // raw copy path can give its bytes to qemu-img, always with an explicit input format.
         if extension.eq_ignore_ascii_case("img") || extension.eq_ignore_ascii_case("raw") {
