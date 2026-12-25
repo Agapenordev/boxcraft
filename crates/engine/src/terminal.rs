@@ -20,9 +20,9 @@ enum Escape {
     Start,
     /// Inside `ESC [`, with the parameter bytes so far.
     Csi(String),
-    /// Inside a control string (`ESC ]`, `ESC P` and the like), up to BEL or the ESC of `ESC \`.
-    Text,
-    /// After an ESC that takes one more byte, such as a character set choice.
+    /// Inside a control string (`ESC ]`, `ESC P` and the like), up to the ESC of `ESC \`. BEL ends some too.
+    Text { bell: bool },
+    /// After an ESC that takes more bytes, such as a character set choice.
     Skip,
 }
 
@@ -96,7 +96,7 @@ impl Screen {
             return;
         }
         // Other control characters act as usual in the middle of a sequence, but not of a string.
-        if c.is_control() && self.escape != Escape::Text {
+        if c.is_control() && !matches!(self.escape, Escape::Text { .. }) {
             return self.plain(c);
         }
         match std::mem::replace(&mut self.escape, Escape::None) {
@@ -104,15 +104,19 @@ impl Screen {
             Escape::Start => {
                 self.escape = match c {
                     '[' => Escape::Csi(String::new()),
-                    ']' | 'P' | 'X' | '^' | '_' => Escape::Text,
+                    ']' | 'P' | 'X' | '^' | '_' => Escape::Text { bell: c == ']' },
                     ' '..='/' => Escape::Skip,
                     _ => Escape::None,
                 }
             }
-            Escape::Skip => {}
-            Escape::Text => {
-                if c != '\u{7}' {
-                    self.escape = Escape::Text;
+            Escape::Skip => {
+                if (' '..='/').contains(&c) {
+                    self.escape = Escape::Skip;
+                }
+            }
+            Escape::Text { bell } => {
+                if !(bell && c == '\u{7}') {
+                    self.escape = Escape::Text { bell };
                 }
             }
             Escape::Csi(mut params) => {
@@ -275,6 +279,10 @@ fn control_strings_are_dropped_whole_and_an_unfinished_one_does_not_hide_what_fo
     }
     // An escape sequence with an intermediate byte takes one more.
     assert_eq!(shown(b"a\x1b Fb"), "ab");
+    assert_eq!(shown(b"a\x1b$(Bb"), "ab");
+    // BEL ends a title. In the other strings it is content.
+    assert_eq!(shown(b"a\x1b]0;title\x07b"), "ab");
+    assert_eq!(shown(b"a\x1bPx\x07y\x1b\\b"), "ab");
     // A title cut off by a reset ends at the next sequence, and a cancelled one at the cancel.
     assert_eq!(shown(b"a\x1b]0;tit\x1b[0mb"), "ab");
     assert_eq!(shown(b"a\x1b]0;tit\x18b"), "ab");
