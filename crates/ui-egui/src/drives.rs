@@ -494,6 +494,58 @@ fn a_background_start_says_how_to_see_the_guest_again() {
     assert_ne!(background_started(true, true), background_started(false, true));
 }
 
+fn should_prompt_background_remote_display(
+    host_supported: bool,
+    reconnect: bool,
+    selected: bool,
+    has_remote_display: bool,
+) -> bool {
+    host_supported && reconnect && selected && has_remote_display
+}
+
+#[test]
+fn background_start_prompts_remote_display_password_on_linux_and_apple_silicon() {
+    use boxcraft_engine::Definition;
+
+    assert!(should_prompt_background_remote_display(true, true, true, true));
+    assert!(!should_prompt_background_remote_display(false, true, true, true));
+    assert!(!should_prompt_background_remote_display(true, false, true, true));
+    assert!(!should_prompt_background_remote_display(true, true, false, true));
+    assert!(!should_prompt_background_remote_display(true, true, true, false));
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = Manager::open(Some(dir.path().join("library.json"))).unwrap();
+    let id = manager
+        .create(Definition {
+            name: "Remote".into(),
+            cpus: 1,
+            memory_mib: 512,
+            remote_display: Some(boxcraft_engine::RemoteDisplay { port: 5901, address: None }),
+            ..Default::default()
+        })
+        .unwrap();
+    let machine = manager.get(id).unwrap().clone();
+    let ctx = Context::default();
+    let mut desktop = Desktop::new(&ctx, manager, None);
+    desktop.select(Some(id));
+    let (tx, result) = mpsc::channel();
+    tx.send(Ok(Outcome::Background { resumed: false, clock: String::new() })).unwrap();
+    desktop.job = Some(Job {
+        machine,
+        phase: Default::default(),
+        cancel: None,
+        result,
+        start: true,
+        macos: false,
+        describe: false,
+    });
+    let mut output = ctx.run_ui(Default::default(), |ui| desktop.poll_storage(ui.ctx()));
+    output.textures_delta.clear();
+    assert!(desktop.job.is_none());
+    assert!(!desktop.message.is_empty());
+    assert!(desktop.page.is_none());
+}
+
 impl Desktop {
     pub(super) fn busy(&self) -> bool {
         self.editor.is_some()
@@ -798,13 +850,16 @@ impl Desktop {
                     self.background.insert(id);
                     let reconnect = self.manager.can_reconnect(id);
                     // A saved remote display stays closed until its password is given for this session.
-                    if PERSISTENT_HOST
-                        && reconnect
-                        && self.selection == Some(id)
-                        && let Ok(machine) = self.manager.get(id)
-                        && machine.config.remote_display.is_some()
+                    let (host, sel) = (PERSISTENT_HOST || APPLE_MANAGED_HOST, self.selection == Some(id));
+                    if let Ok(m) = self.manager.get(id)
+                        && should_prompt_background_remote_display(
+                            host,
+                            reconnect,
+                            sel,
+                            m.config.remote_display.is_some(),
+                        )
                     {
-                        self.page = Some(Page::RemoteDisplay(crate::remote_display::Page::new(machine, true, None)));
+                        self.page = Some(Page::RemoteDisplay(crate::remote_display::Page::new(m, true, None)));
                     }
                     format!("{} {clock}", background_started(resumed, reconnect)).trim_end().to_owned()
                 }
