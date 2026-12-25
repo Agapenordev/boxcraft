@@ -439,6 +439,18 @@ pub fn describe_for(machine: &Machine, runner: Runner) -> Vec<Setting> {
             true,
         ),
         row(
+            "config.idle_pause_minutes",
+            "Pause when idle",
+            match c.idle_pause_minutes {
+                None => "Off".into(),
+                Some(1) => "1 minute".into(),
+                Some(m) => format!("{m} minutes"),
+            },
+            "Pauses a running persistent guest in the desktop after this much console inactivity and wakes it automatically on use. Off by default and never forces power off.",
+            General,
+            false,
+        ),
+        row(
             "config.clock",
             "Hardware clock",
             c.clock.label().into(),
@@ -815,8 +827,11 @@ mod tests {
             "processor": {"sockets": 2, "threads": 2, "nested": true, "model": "baseline"}, "cpu_priority": "low", "cpu_affinity": [0, 1], "sound": true, "balloon": true,
             "overcommit": true, "network_delay_ms": 20, "remote_display": {"port": 5901, "address": "0.0.0.0"},
             "notes": "n", "group": "g", "favorite": true, "autostart": true, "clock": "local",
-            "keep_running_on_close": true, "host_sleep": "pause", "network_card": "pcnet", "guest_agent": false, "network": "nat",
+            "keep_running_on_close": true, "host_sleep": "pause", "idle_pause_minutes": 15, "network_card": "pcnet", "guest_agent": false, "network": "nat",
         }));
+        let one_min = machine(json!({"idle_pause_minutes": 1}));
+        let one_row = describe(&one_min).into_iter().find(|r| r.key == "config.idle_pause_minutes").unwrap();
+        assert_eq!(one_row.value, "1 minute");
         let plain = machine(json!({}));
         let (full_rows, plain_rows) = (describe(&full), describe(&plain));
         let mut paths = Vec::new();
