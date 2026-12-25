@@ -156,10 +156,16 @@ fn expected(md: &fs::Metadata, socket: bool, _: &Path) -> io::Result<bool> {
 }
 
 fn lock(dir: &Path, name: &str) -> Result<File, String> {
+    lock_with(dir, name, true)
+}
+
+fn lock_with(dir: &Path, name: &str, create: bool) -> Result<File, String> {
     let mut options = File::options();
-    options.write(true).create(true).truncate(false);
+    options.write(true).create(create).truncate(false);
     #[cfg(unix)]
-    options.mode(0o600);
+    if create {
+        options.mode(0o600);
+    }
     let file = options.open(checked_path(dir, name, false).map_err(text)?).map_err(text)?;
     // A periodic activity sample should not make a simultaneous power request fail.
     // Only wait for the short command channel, never the interactive console.
@@ -748,8 +754,20 @@ impl Instance {
         Ok(())
     }
     pub fn activity(&self) -> Result<crate::Activity, String> {
-        let _lock = lock(&self.dir, "command.lock")?;
-        let mut stream = self.monitor("commands").map_err(|e| self.unanswered(e))?;
+        self.activity_inner(true, true)
+    }
+    /// Read live activity counters only while this session is running and serving its command
+    /// socket with an existing command lock, without creating files or writing log lines.
+    pub fn peek_activity(&self) -> Result<crate::Activity, String> {
+        if !self.running() || !self.dir.join("commands").exists() {
+            return Err("Machine is not running".into());
+        }
+        self.activity_inner(false, false)
+    }
+    fn activity_inner(&self, create_lock: bool, log_errors: bool) -> Result<crate::Activity, String> {
+        let _lock = lock_with(&self.dir, "command.lock", create_lock)?;
+        let mut stream =
+            self.monitor("commands").map_err(|e| if log_errors { self.unanswered(e) } else { channel(e) })?;
         let mut query = |name| request(&mut stream, name).map_err(channel);
         let status = query("query-status")?;
         let cpus = query("query-cpus-fast")?;
@@ -2920,6 +2938,7 @@ fn a_tpm_is_attached_to_disk_boots_only_and_its_state_folder_must_be_private() {
 /// Take the startup lease, check the session entries QEMU will replace and record the new identity.
 fn register(run: &Instance) -> Result<File, String> {
     let guard = lock(&run.dir, "startup.lock")?;
+    let _command = lock(&run.dir, "command.lock")?;
     for name in ["display", SECOND_DISPLAY, "commands", "monitor", "agent", TPM_SOCKET, serial::SOCKET] {
         checked_path(&run.dir, name, true).map_err(text)?;
     }
