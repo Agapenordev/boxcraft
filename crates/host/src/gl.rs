@@ -512,12 +512,22 @@ pub(crate) fn args(config: &Definition, ready: &Readiness3d) -> Result<Option<Gl
     if arm && !ready.capabilities.pci_gl {
         return Err(refusal("this QEMU has no virtio-gpu-gl-pci adapter for an Arm64 guest."));
     }
-    let mut device = String::from(if arm { "virtio-gpu-gl-pci" } else { "virtio-vga-gl" });
     // Vulkan always shares host memory with the guest. OpenGL does when the host allows it, which lifts the
-    // guest's OpenGL from 4.3 to 4.6.
+    // guest's OpenGL from 4.3 to 4.6. Without blob resources, QEMU's `max_hostmem` only bounds 2D allocations
+    // and does not bound virglrenderer 3D resources, so refuse an explicit budget rather than overclaiming it.
     let blob = vulkan || ready.blob;
+    if config.vram_mib.is_some() && !blob {
+        return Err(refusal(
+            "a custom video memory budget for VirtIO 3D (OpenGL) requires QEMU blob resource support, which this QEMU or kernel does not provide. Set Video memory to Automatic.",
+        ));
+    }
+    let mut device = String::from(if arm { "virtio-gpu-gl-pci" } else { "virtio-vga-gl" });
+    if let Some(mib) = config.vram_mib {
+        device.push_str(&format!(",max_hostmem={mib}M"));
+    }
     if blob {
-        device.push_str(&format!(",blob=true,hostmem={HOSTMEM}"));
+        let hostmem = config.vram_mib.map_or_else(|| HOSTMEM.to_owned(), |mib| format!("{mib}M"));
+        device.push_str(&format!(",blob=true,hostmem={hostmem}"));
     }
     if vulkan {
         device.push_str(",venus=true");
@@ -530,6 +540,7 @@ pub(crate) fn args(config: &Definition, ready: &Readiness3d) -> Result<Option<Gl
         (None, Some(driver)) => format!(", {driver}"),
         (None, None) => String::new(),
     };
+    let budget = config.vram_mib.map_or_else(String::new, |mib| format!(", {mib} MiB hostmem budget"));
     let api = match (vulkan, blob) {
         (true, _) => "OpenGL 4.6 and Vulkan",
         (false, true) => "OpenGL up to 4.6",
@@ -540,7 +551,7 @@ pub(crate) fn args(config: &Definition, ready: &Readiness3d) -> Result<Option<Gl
         // The node path is checked by the model to be /dev/dri/renderD and digits, so it holds no comma.
         display: format!("egl-headless,rendernode={}", node.path),
         memory,
-        renderer: format!("{api} on {}{card}", node.path),
+        renderer: format!("{api} on {}{card}{budget}", node.path),
     }))
 }
 
@@ -932,5 +943,27 @@ mod tests {
         let missing = dir.path().join("no-such-qemu");
         let err = probe_egl_node(&missing, "/dev/dri/renderD128").unwrap_err();
         assert!(err.contains("failed to launch QEMU probe"), "{err}");
+    }
+
+    #[test]
+    fn vram_budget_bounds_3d_max_hostmem_and_blob_hostmem() {
+        let ready = evaluate(facts(DEVICES, DISPLAYS, PROPERTIES, "6.14"));
+        let mut cfg = gl(DisplayAdapter::Venus);
+        cfg.vram_mib = Some(512);
+        let built = args(&cfg, &ready).unwrap().unwrap();
+        assert_eq!(built.device, "virtio-vga-gl,max_hostmem=512M,blob=true,hostmem=512M,venus=true");
+        assert!(built.renderer.contains("512 MiB hostmem budget"), "{}", built.renderer);
+
+        // Without blob support, an explicit OpenGL VRAM budget is refused honestly rather than overclaiming enforcement.
+        let no_blob = evaluate(facts(DEVICES, DISPLAYS, "", "6.14"));
+        let mut virgl = gl(DisplayAdapter::Virgl);
+        virgl.vram_mib = Some(256);
+        let refused = args(&virgl, &no_blob).unwrap_err();
+        assert!(refused.contains("blob resource support"), "{refused}");
+        // Leaving VRAM Automatic on a non-blob OpenGL host still starts normally.
+        virgl.vram_mib = None;
+        let default_virgl = args(&virgl, &no_blob).unwrap().unwrap();
+        assert_eq!(default_virgl.device, "virtio-vga-gl");
+        assert!(default_virgl.memory.is_none());
     }
 }
