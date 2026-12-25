@@ -11,6 +11,8 @@ mod disk_export;
 mod folder;
 #[cfg(qcow_store)]
 mod os;
+#[cfg(qcow_store)]
+mod snapshot_preview;
 pub mod tree;
 #[cfg(qcow_store)]
 mod tx;
