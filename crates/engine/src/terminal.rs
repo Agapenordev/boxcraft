@@ -151,6 +151,10 @@ impl Screen {
         if params.starts_with(['?', '>', '<', '=']) {
             return;
         }
+        // A byte such as a space before the end makes it another sequence, none of which this screen has.
+        if params.ends_with(|c| (' '..='/').contains(&c)) {
+            return;
+        }
         let first = params.split(';').next().and_then(|n| n.parse::<usize>().ok());
         let count = first.unwrap_or(1).max(1);
         let column = self.column;
@@ -265,6 +269,9 @@ fn text_typed_inside_a_line_moves_the_rest_along() {
     assert_eq!(screen.text(), "kest> rocat");
     // Erasing characters blanks them and leaves the rest where it is.
     screen.feed(b"\r\x1b[4X");
+    assert_eq!(screen.text(), "    > rocat");
+    // With a space before the end it is another sequence, which scrolls the screen sideways.
+    screen.feed(b"\x1b[2 @");
     assert_eq!(screen.text(), "    > rocat");
     // A count the guest chooses never makes the line longer than a line may be.
     screen.feed(b"\x1b[18446744073709551615@\x1b[18446744073709551615X");
