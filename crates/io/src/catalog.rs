@@ -142,23 +142,22 @@ fn locked(path: PathBuf) -> Result<tempfile::NamedTempFile> {
     // Allow the rename and removal of an open file, as the platform's own temporary files do.
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0x7);
-    let file = options.open(&path)?;
-    let mut taken = file.try_lock();
-    // `is_downloading` asks for the lock for an instant, which is no other download.
-    for _ in 0..10 {
-        if !matches!(taken, Err(fs::TryLockError::WouldBlock)) {
-            break;
+    let mut tries = 0;
+    let file = loop {
+        // Opened again for each try: a download that ended meanwhile has renamed or removed its file.
+        let file = options.open(&path)?;
+        match file.try_lock() {
+            Ok(()) => break file,
+            // `is_downloading` asks for the lock for an instant, which is no other download.
+            Err(fs::TryLockError::WouldBlock) if tries < 10 => tries += 1,
+            Err(fs::TryLockError::WouldBlock) => return Err("This image is already downloading".into()),
+            // A filesystem without locks still gets the visible, replaced partial file.
+            Err(fs::TryLockError::Error(err)) if err.kind() == io::ErrorKind::Unsupported => break file,
+            Err(fs::TryLockError::Error(err)) => return Err(err.into()),
         }
+        drop(file);
         std::thread::sleep(std::time::Duration::from_millis(20));
-        taken = file.try_lock();
-    }
-    match taken {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err("This image is already downloading".into()),
-        // A filesystem without locks still gets the visible, replaced partial file.
-        Err(fs::TryLockError::Error(err)) if err.kind() == io::ErrorKind::Unsupported => {}
-        Err(fs::TryLockError::Error(err)) => return Err(err.into()),
-    }
+    };
     Ok(tempfile::NamedTempFile::from_parts(file, tempfile::TempPath::try_from_path(path)?))
 }
 
@@ -275,7 +274,6 @@ fn fetch(image: &Image, dir: &Path, progress: &mut Progress<'_>) -> Result<PathB
 mod tests {
     use super::*;
 
-    /// The packaging scripts fetch and check the same disc this catalog pins.
     #[test]
     fn listing_the_media_does_not_refuse_a_download_that_starts() {
         let dir = tempfile::tempdir().unwrap();
@@ -297,6 +295,23 @@ mod tests {
         });
     }
 
+    #[test]
+    fn waiting_for_a_download_that_finishes_leaves_its_image_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = partial(dir.path(), "a.iso").unwrap();
+        first.as_file().try_clone().unwrap().write_all(b"finished").unwrap();
+        let image = dir.path().join("a.iso");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                drop(first.persist(&image).unwrap());
+            });
+            let _ = partial(dir.path(), "a.iso");
+        });
+        assert_eq!(fs::read(&image).unwrap(), b"finished");
+    }
+
+    /// The packaging scripts fetch and check the same disc this catalog pins.
     #[test]
     fn the_packaging_scripts_pin_the_catalog_driver_disc() {
         let disc = super::virtio_win();
