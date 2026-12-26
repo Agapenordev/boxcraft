@@ -37,10 +37,6 @@ impl SessionCleanup {
     fn new(library: Option<PathBuf>) -> Self {
         Self { library, downloads: Default::default(), lives: Default::default() }
     }
-
-    fn take_lives(&self) -> Vec<(MachineId, LiveSession)> {
-        std::mem::take(&mut *self.lives.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
-    }
 }
 
 #[cfg(unix)]
@@ -231,7 +227,9 @@ impl SessionCleanup {
     /// End what lives only as long as the session: downloads, which leave no partial file, and live guests.
     fn finish(&self) {
         self.downloads.cancel();
-        for (id, mut session) in self.take_lives() {
+        // Held until every guest has ended: a signal that arrives meanwhile waits here, and only then ends the process.
+        let mut lives = self.lives.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (id, mut session) in lives.drain(..) {
             if matches!(session.try_wait(), Ok(None)) {
                 let _ = session.force_stop();
                 for _ in 0..100 {
