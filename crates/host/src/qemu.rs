@@ -225,7 +225,10 @@ pub(crate) fn attach(
             // One reader per monitor. Only the shown monitor's frames reach the console.
             let watch = |head: usize, stream: &mut UnixStream, guest_text: bool| -> io::Result<Arc<Mutex<()>>> {
                 let (width, height) = handshake(stream, guest_text)?;
-                heads.set_size(head, width, height);
+                // The reader below refuses any other size and says so. The guest starts all the same.
+                if fits(width, height) {
+                    heads.set_size(head, width, height);
+                }
                 // QEMU reports a second output to the guest as unplugged until a viewer asks it for a size.
                 // An output nobody has asked yet still has the size QEMU starts every output with.
                 if head > 0 && (width, height) == (640, 480) {
@@ -532,7 +535,6 @@ fn handshake(s: &mut UnixStream, clipboard: bool) -> io::Result<(usize, usize)> 
     s.write_all(&[1])?;
     let w = word(s)?;
     let h = word(s)?;
-    check(fits(w, h))?;
     bytes::<16>(s)?;
     skip_string(s)?;
     s.write_all(&[0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0])?;
@@ -740,21 +742,26 @@ fn reject_excessive_or_empty_displays() {
 }
 
 #[test]
-fn a_display_that_starts_with_an_unsupported_size_is_refused_before_the_size_is_used() {
+fn a_display_that_starts_with_an_unsupported_size_is_refused_and_the_guest_still_starts() {
+    let wait = Some(Duration::from_secs(5));
+    let (viewer, mut peer) = UnixStream::pair().unwrap();
+    let (input, monitor) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(wait).unwrap();
+    monitor.set_read_timeout(wait).unwrap();
     // What QEMU sends up to its display's size, the pixel format and an empty name.
-    let greet = |width: u16, height: u16| {
-        let (mut viewer, mut peer) = UnixStream::pair().unwrap();
-        viewer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut hello = b"RFB 003.008\n\x01\x01\0\0\0\0".to_vec();
-        hello.extend([width.to_be_bytes(), height.to_be_bytes()].concat());
-        hello.extend([0; 20]);
-        peer.write_all(&hello).unwrap();
-        handshake(&mut viewer, false)
-    };
-    assert_eq!(greet(1280, 800).unwrap(), (1280, 800));
-    for (width, height) in [(u16::MAX, u16::MAX), (u16::MAX, 1), (0, 800)] {
-        assert!(greet(width, height).is_err(), "{width} × {height}");
-    }
+    let size = [u16::MAX.to_be_bytes(), 1u16.to_be_bytes()].concat();
+    peer.write_all(&[b"RFB 003.008\n\x01\x01\0\0\0\0".as_slice(), &size, &[0; 20]].concat()).unwrap();
+    let console = attach(input, io::empty(), move || Ok(viewer), None, (), None, Clipboard::default());
+    let mut sent = BufReader::new(monitor).lines().map(|line| line.unwrap());
+    assert!(sent.next().unwrap().contains("qmp_capabilities"));
+    assert!(sent.next().unwrap().contains("cont"));
+    let refused = |notice| matches!(notice, Notice::Error(e) if e.contains("Unsupported"));
+    assert!(refused(console.events.recv_timeout(Duration::from_secs(5)).unwrap()));
+    // The size is not used either: a position is passed on as it is, not moved inside a picture one pixel high.
+    console.send(Control::Pointer(5, 6, 0)).unwrap();
+    // The version, the two choices, the pixel format and the encodings come first.
+    bytes::<54>(&mut peer).unwrap();
+    assert_eq!(bytes::<6>(&mut peer).unwrap(), [5, 0, 0, 5, 0, 6]);
 }
 
 #[test]
