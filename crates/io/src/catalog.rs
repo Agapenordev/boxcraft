@@ -130,20 +130,22 @@ fn claim(dir: &Path, name: &str) -> Result<tempfile::NamedTempFile> {
 
 /// Open `path`, creating it, and lock it, or refuse when another transfer holds it.
 fn locked(path: PathBuf) -> Result<tempfile::NamedTempFile> {
-    match path.symlink_metadata() {
-        Ok(metadata) if !metadata.is_file() => {
-            return Err(format!("{} is in the way of the download. Move it and try again.", path.display()).into());
-        }
-        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
-        _ => {}
-    }
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     // Allow the rename and removal of an open file, as the platform's own temporary files do.
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0x7);
     let mut tries = 0;
     let file = loop {
+        match path.symlink_metadata() {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(format!("{} is in the way of the download. Move it and try again.", path.display()).into());
+            }
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
         // Opened again for each try: a download that ended meanwhile has renamed or removed its file.
         let file = options.open(&path)?;
         match file.try_lock() {
