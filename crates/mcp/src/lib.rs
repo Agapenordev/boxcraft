@@ -1044,7 +1044,7 @@ fn start_machine_reports_windows_qemu_session_lifetime_and_merges_notices() {
 }
 
 fn installers() -> Value {
-    json!({"installers":catalog::IMAGES})
+    json!({"installers": catalog::IMAGES, "rolling_installers": catalog::ROLLING_INSTALLERS})
 }
 
 fn image(frame: Frame) -> Result<Value, Box<dyn std::error::Error>> {

@@ -460,6 +460,11 @@ fn catalog_and_plan_distinguish_guided_recipes_from_manual_and_foreign_media() {
             assert!(hint.contains("Arm64"), "{id}: {hint}");
         }
     }
+    let kde = rows.iter().find(|row| row["id"] == "kde-nightly").expect("kde-nightly rolling entry");
+    assert_eq!(kde["rolling"], true);
+    assert_eq!(kde["guided_recipe"], false);
+    assert_eq!(kde["guided_here"], false);
+    assert!(kde.get("filename").is_none());
 }
 
 #[test]

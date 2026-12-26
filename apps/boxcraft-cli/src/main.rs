@@ -654,7 +654,7 @@ enum Command {
     /// the Guest Service Interface, into C:\Windows\System32\HostDriverStore\FileRepository. Restart the
     /// guest afterwards. Windows hosts only; nothing runs in the guest and nothing is installed on the host.
     GpuDrivers { id: MachineId },
-    /// List pinned images without contacting the network.
+    /// List catalog images without contacting the network.
     Catalog {
         /// List HTTPS installer references from the bundled osinfo-db.
         #[arg(long, conflicts_with = "osinfo_dir")]
@@ -1466,8 +1466,11 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             json!(boxcraft_engine::osinfo::bundled()?)
         }
         Command::Catalog { osinfo_dir: None, .. } => {
-            use boxcraft_engine::{catalog::IMAGES, guided::RECIPES};
-            let entries = IMAGES.iter().map(|image| {
+            use boxcraft_engine::{
+                catalog::{IMAGES, ROLLING_INSTALLERS},
+                guided::RECIPES,
+            };
+            let pinned = IMAGES.iter().map(|image| {
                 let recipe = RECIPES.iter().find(|recipe| {
                     recipe.media().is_some_and(|media| media.id == image.id) && recipe.arch == image.arch
                 });
@@ -1476,7 +1479,14 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
                 data["guided_here"] = json!(recipe.is_some_and(|recipe| recipe.host_refusal().is_none()));
                 data
             });
-            json!(entries.collect::<Vec<_>>())
+            let rolling = ROLLING_INSTALLERS.iter().map(|image| {
+                let mut data = json!(image);
+                data["rolling"] = json!(true);
+                data["guided_recipe"] = json!(false);
+                data["guided_here"] = json!(false);
+                data
+            });
+            json!(pinned.chain(rolling).collect::<Vec<_>>())
         }
         Command::Catalog { osinfo_dir: Some(dir), .. } => json!(boxcraft_engine::osinfo::browse(&dir)?),
         Command::MacosImage { ipsw } => {
