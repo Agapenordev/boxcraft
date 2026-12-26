@@ -107,11 +107,14 @@ impl Screen {
                 }
             }
             Escape::Csi(mut params) => {
+                // A sequence too long to be a real one is still read to its end, then dropped.
+                let fits = params.len() < 32;
                 if ('\u{40}'..='\u{7e}').contains(&c) {
-                    self.csi(&params, c);
+                    if fits {
+                        self.csi(&params, c);
+                    }
                 } else {
-                    // A sequence too long to be a real one is still read to its end, then dropped.
-                    if params.len() < 32 {
+                    if fits {
                         params.push(c);
                     }
                     self.escape = Escape::Csi(params);
@@ -272,6 +275,9 @@ fn text_typed_inside_a_line_moves_the_rest_along() {
     assert_eq!(screen.text(), "    > rocat");
     // With a space before the end it is another sequence, which scrolls the screen sideways.
     screen.feed(b"\x1b[2 @");
+    assert_eq!(screen.text(), "    > rocat");
+    // One too long to be real is dropped whole, not read without its end.
+    screen.feed(&[b"\x1b[".as_slice(), &[b'0'; 32], b" @"].concat());
     assert_eq!(screen.text(), "    > rocat");
     // A count the guest chooses never makes the line longer than a line may be.
     screen.feed(b"\x1b[18446744073709551615@\x1b[18446744073709551615X");
