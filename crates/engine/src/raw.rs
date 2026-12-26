@@ -116,7 +116,8 @@ fn kind(reader: &str) -> &str {
     let first = reader.trim_start_matches("a ").split([' ', '`']).next().unwrap_or_default();
     match first {
         "u8" | "u16" | "u32" | "u64" => "a whole number",
-        "integer" | "floating" => "a number",
+        "integer" => "a number",
+        "floating" => "a number with a decimal point or an exponent",
         "string" => "text in quotes",
         "boolean" => "true or false",
         "null" | "unit" => "nothing",
@@ -374,6 +375,13 @@ mod tests {
                 vec![cpus.as_str(), "70000 is out of range for cpus"],
             ),
             ("\"cpus\": 1", "\"cpus\": {}", Some("config.cpus"), vec!["a group in braces"]),
+            (
+                "\"cpus\": 1",
+                "\"cpus\": 1.0",
+                Some("config.cpus"),
+                vec!["a whole number, not a number with a decimal point"],
+            ),
+            ("\"cpus\": 1", "\"cpus\": 1e0", Some("config.cpus"), vec!["a decimal point or an exponent"]),
             (
                 "\"nat\"",
                 "\"wifi\"",
