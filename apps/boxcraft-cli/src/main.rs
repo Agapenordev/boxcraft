@@ -976,6 +976,9 @@ struct Options {
     /// (PulseAudio or PipeWire on Linux, CoreAudio on macOS). Playback-only unless `--microphone true` is also set.
     #[arg(long)]
     sound: Option<bool>,
+    /// default or ac97. AC97 is a legacy card for an x86 or x86-64 QEMU disk guest when sound is on.
+    #[arg(long)]
+    sound_model: Option<boxcraft_engine::SoundModel>,
     /// true or false. Share the host microphone with a QEMU disk guest (Linux and macOS, requires `--sound true`).
     /// Off by default; turn off and restart the guest to revoke access.
     #[arg(long)]
@@ -1189,6 +1192,7 @@ impl Options {
             },
             serial: self.serial.unwrap_or(current.serial),
             sound: self.sound.unwrap_or(current.sound),
+            sound_model: self.sound_model.unwrap_or(current.sound_model),
             microphone: match self.microphone {
                 Some(value) => value,
                 None if !self.sound.unwrap_or(current.sound) => false,

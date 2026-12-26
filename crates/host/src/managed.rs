@@ -2461,6 +2461,9 @@ pub fn preflight(cfg: &Definition, guided: bool) -> Result<(), String> {
         bridged(cfg)?;
     }
     cfg.validate().map_err(text)?;
+    if !guided {
+        ac97_supported(cfg)?;
+    }
     // Guided setup's answers name the PC's SATA or IDE disk, and Windows Setup has no driver for the others.
     let bus = DiskBus::of(cfg);
     if guided
@@ -2548,6 +2551,48 @@ fn a_guest_larger_than_available_host_memory_is_refused_unless_allowed() {
 // PipeWire hosts serve the same PulseAudio socket through pipewire-pulse.
 const SOUND_PLAYBACK: [&str; 4] = ["-device", "intel-hda", "-device", "hda-output,audiodev=sound"];
 const SOUND_DUPLEX: [&str; 4] = ["-device", "intel-hda", "-device", "hda-micro,audiodev=sound"];
+
+/// AC97 is a PCI device on the QEMU PC boards; the Arm board does not offer it.
+pub fn ac97_supported(cfg: &Definition) -> Result<(), String> {
+    if cfg.wants_ac97() && cfg.architecture.resolved() == Architecture::Aarch64 {
+        return Err("AC97 needs an x86 or x86-64 QEMU disk guest. Choose Default in Settings → Sound → Sound model, or turn Sound off.".into());
+    }
+    Ok(())
+}
+
+/// AC97 has input pins, but host capture stays off (`in.voices=0`) unless `microphone` is opted in.
+fn sound_devices(cfg: &Definition, guided: bool) -> Result<&'static [&'static str], String> {
+    if !cfg.sound || guided {
+        return Ok(&[]);
+    }
+    ac97_supported(cfg)?;
+    Ok(if cfg.wants_ac97() {
+        &["-device", "AC97,audiodev=sound"]
+    } else if cfg.microphone {
+        &SOUND_DUPLEX
+    } else {
+        &SOUND_PLAYBACK
+    })
+}
+
+#[test]
+fn only_an_enabled_pc_disk_sound_choice_adds_ac97() {
+    use boxcraft_model::SoundModel;
+    let mut pc = Definition { sound: true, architecture: Architecture::X86_64, ..Default::default() };
+    assert_eq!(sound_devices(&pc, false).unwrap(), SOUND_PLAYBACK);
+    pc.microphone = true;
+    assert_eq!(sound_devices(&pc, false).unwrap(), SOUND_DUPLEX);
+    pc.sound_model = SoundModel::Ac97;
+    for arch in [Architecture::X86, Architecture::X86_64] {
+        pc.architecture = arch;
+        assert_eq!(sound_devices(&pc, false).unwrap(), ["-device", "AC97,audiodev=sound"]);
+    }
+    pc.architecture = Architecture::Aarch64;
+    assert!(sound_devices(&pc, false).unwrap_err().contains("x86 or x86-64"));
+    assert!(sound_devices(&pc, true).unwrap().is_empty());
+    pc.sound = false;
+    assert!(sound_devices(&pc, false).unwrap().is_empty());
+}
 
 /// QEMU's PulseAudio backend. Unless it is told the server, QEMU refuses to start when
 /// `$XDG_RUNTIME_DIR/pulse/pid` is missing, as it is in a Flatpak sandbox, so `PULSE_SERVER` is passed on.
@@ -3240,8 +3285,8 @@ fn cpu_placement_checks_online_cpus_and_wraps_commands_without_losing_env_or_cwd
 
 /// The saved settings a start from a QEMU disk refuses on this host, each with the member of the definition
 /// it is about and the reason. `create`, `edit` and the raw configuration refuse them with the same reason
-/// before they are saved, and every start refuses them again. Empty on Linux x86-64, where QEMU has them
-/// all. What a start finds missing on the host, such as swtpm, is not here: installing it fixes the start.
+/// before they are saved, and every start refuses them again. What a start finds missing on the host,
+/// such as swtpm, is not here: installing it fixes the start.
 pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
     let mut refused = Vec::new();
     if cfg.watchdog && cfg.architecture.resolved() == Architecture::Aarch64 {
@@ -3251,6 +3296,9 @@ pub fn unsupported(cfg: &Definition) -> Vec<(&'static str, String)> {
         && let Err(why) = crate::tpm_offered(cfg.architecture)
     {
         refused.push(("tpm", why));
+    }
+    if let Err(why) = ac97_supported(cfg) {
+        refused.push(("sound_model", why));
     }
     if cfg!(target_os = "linux") {
         return refused;
@@ -3834,11 +3882,9 @@ fn command_with_backing(
     if wants_tpm(plan) {
         cmd.args(tpm_args(arm));
     }
-    if cfg.sound && plan.setup.is_none() {
-        let devices = if cfg.microphone { SOUND_DUPLEX } else { SOUND_PLAYBACK };
-        cmd.arg("-audiodev")
-            .arg(sound_arg(std::env::var("PULSE_SERVER").ok().as_deref(), cfg.microphone))
-            .args(devices);
+    let sound = sound_devices(cfg, plan.setup.is_some())?;
+    if !sound.is_empty() {
+        cmd.arg("-audiodev").arg(sound_arg(std::env::var("PULSE_SERVER").ok().as_deref(), cfg.microphone)).args(sound);
     }
     if run.balloon {
         cmd.args(BALLOON);
