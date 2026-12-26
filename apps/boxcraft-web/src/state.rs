@@ -579,7 +579,9 @@ impl AppState {
             }
             live.input_armed = true;
             live.last_input_error = None;
-            return None;
+            // Keys an interrupted request left held are released before any new input.
+            let release = std::mem::take(&mut live.needs_release_on_reconnect);
+            return if release { self.queue_input(RemoteInput::ReleaseKeys) } else { None };
         }
         if !live.input_armed {
             return None;
@@ -761,17 +763,20 @@ impl AppState {
                 live.reconnect_attempts = 0;
                 live.reconnecting_reason = None;
                 reconnected = true;
-                should_release = std::mem::take(&mut live.needs_release_on_reconnect);
             }
+            // Also without a reconnect: an input request can fail while the frames keep arriving.
+            should_release = std::mem::take(&mut live.needs_release_on_reconnect);
         }
         if reconnected {
             self.notice =
                 Some("Live console reconnected. Re-enable guest input to send keyboard or pointer events.".into());
-            if should_release {
-                return self.queue_input(RemoteInput::ReleaseKeys);
-            }
+        } else if should_release {
+            self.notice = Some(
+                "Guest input was interrupted, so held keys are being released. Re-enable guest input to continue."
+                    .into(),
+            );
         }
-        None
+        if should_release { self.queue_input(RemoteInput::ReleaseKeys) } else { None }
     }
 
     pub fn apply(&mut self, event: Incoming) -> Option<Outgoing> {
@@ -1949,6 +1954,32 @@ mod tests {
         assert!(!live.input_armed);
         assert!(live.pending_inputs.is_empty());
         assert!(live.needs_release_on_reconnect);
+
+        // The screen kept arriving, so there is nothing to reconnect: the next frame releases the keys.
+        assert!(state.tick_live(12.0).is_some());
+        let release = state.apply(Incoming::Preview {
+            generation,
+            id,
+            live_session: Some(session),
+            now_secs: 12.1,
+            result: Ok(GuestPreview::from_rgba_if_changed(id, 4, 4, &[128; 64], Some(hash)).unwrap()),
+        });
+        assert!(matches!(release, Some(Outgoing::Input { input: RemoteInput::ReleaseKeys, .. })));
+        assert!(!state.live.as_ref().unwrap().input_armed && state.notice.as_deref().unwrap().contains("Re-enable"));
+
+        // Input enabled again before that frame releases the keys first, and only once.
+        assert!(state.apply(Incoming::Input { generation, id, result: Ok(()) }).is_none());
+        assert!(state.set_input_armed(true).is_none());
+        assert!(state.queue_input(RemoteInput::Key { key: "a".into(), confirm: false }).is_some());
+        let dropped = Err(RpcError::Transport("network dropped".into()));
+        assert!(state.apply(Incoming::Input { generation, id, result: dropped }).is_none());
+        let release = state.set_input_armed(true);
+        assert!(matches!(release, Some(Outgoing::Input { input: RemoteInput::ReleaseKeys, .. })));
+        assert!(state.queue_input(RemoteInput::Key { key: "b".into(), confirm: false }).is_none());
+        let next = state.apply(Incoming::Input { generation, id, result: Ok(()) });
+        assert!(matches!(next, Some(Outgoing::Input { input: RemoteInput::Key { key, .. }, .. }) if key == "b"));
+        assert!(!state.live.as_ref().unwrap().needs_release_on_reconnect);
+        assert!(state.apply(Incoming::Input { generation, id, result: Ok(()) }).is_none());
 
         // Exhausting MAX_RECONNECT_ATTEMPTS stops the live console cleanly.
         let mut t = 20.0;
