@@ -48,6 +48,7 @@ pub fn rule_setting(invalid: &Invalid) -> Option<&'static str> {
         Invalid::CpuAffinity => "config.cpu_affinity",
         Invalid::Memory => "config.memory_mib",
         Invalid::Disk => "config.disk_gib",
+        Invalid::DiskSerial => "config.disk_serial",
         Invalid::AutoSnapshots => "config.auto_snapshots",
         Invalid::NetworkDelay => "config.network_delay_ms",
         Invalid::Bridge => "config.bridge",
