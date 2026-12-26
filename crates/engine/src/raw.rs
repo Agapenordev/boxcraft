@@ -116,7 +116,7 @@ fn kind(reader: &str) -> &str {
     match first {
         "u8" | "u16" | "u32" | "u64" => "a whole number",
         "integer" => "a number",
-        "floating" => "a number with a decimal point",
+        "floating" => "a number with a decimal point or an exponent",
         "string" => "text in quotes",
         "boolean" => "true or false",
         "null" | "unit" => "nothing",
@@ -380,6 +380,7 @@ mod tests {
                 Some("config.cpus"),
                 vec!["a whole number, not a number with a decimal point"],
             ),
+            ("\"cpus\": 1", "\"cpus\": 1e0", Some("config.cpus"), vec!["a decimal point or an exponent"]),
             (
                 "\"nat\"",
                 "\"wifi\"",
