@@ -666,6 +666,9 @@ enum Command {
     /// Hyper-V virtual switches on Windows. Each one that cannot be used says why and what an administrator
     /// would change. Reads only: BoxCraft never creates a bridge, tap or switch, or edits network configuration.
     Bridges,
+    /// List QEMU x86-64 CPU models reported by `query-cpu-definitions`, which ones this host can run,
+    /// the resolved migratable `host-model`, and host-supported CPU security flaw mitigation flags.
+    CpuModels,
     /// List Linux USB and display devices and reasons for blocked assignments.
     Devices,
     /// List PCI functions, drivers and IOMMU group numbers on Linux. Reads only.
@@ -922,9 +925,13 @@ struct Options {
     /// Logical host CPU list to pin QEMU and its vCPU threads to on Linux (e.g. 0-3,6), or auto to clear.
     #[arg(long, value_name = "CPUS")]
     cpu_affinity: Option<CpuAffinityArg>,
-    /// CPU model for QEMU: host (default) or baseline (Nehalem). Under x86-64 emulation, host means QEMU's maximum.
+    /// CPU model for QEMU: host (default), host-model (copy host CPU, migratable), baseline (Nehalem),
+    /// or a named model reported by `cpu-models`. Under x86-64 emulation, host means QEMU's maximum.
     #[arg(long)]
     cpu_model: Option<boxcraft_engine::CpuModel>,
+    /// true or false. Add available host x86 CPU security flaw mitigation flags (such as spec-ctrl, ssbd, md-clear).
+    #[arg(long)]
+    cpu_mitigations: Option<bool>,
     /// true or false. Expose or hide the host's virtualization extension in a QEMU guest on Linux.
     /// Unset, host passthrough exposes it when the host kernel allows nesting and baseline does not.
     #[arg(long)]
@@ -1061,6 +1068,10 @@ struct Options {
     /// Arm64 guests have VirtIO block, or NVMe for Windows, whatever is saved.
     #[arg(long)]
     disk_controller: Option<boxcraft_engine::DiskController>,
+    /// Chipset / machine type for an x86-64 QEMU disk guest: auto (default), q35, or pc (i440FX).
+    /// Q35 refuses IDE; i440FX refuses SATA and Secure Boot.
+    #[arg(long)]
+    machine_type: Option<boxcraft_engine::MachineType>,
     /// The QEMU system disk serial, up to 20 ASCII letters, digits, dots, underscores or hyphens.
     /// An empty value restores the controller default.
     #[arg(long)]
@@ -1214,6 +1225,7 @@ impl Options {
                 threads: self.threads.unwrap_or(current.processor.threads),
                 nested: self.nested.or(current.processor.nested),
                 model: self.cpu_model.unwrap_or(current.processor.model),
+                mitigations: self.cpu_mitigations.unwrap_or(current.processor.mitigations),
             },
             cpu_priority: self.cpu_priority.unwrap_or(current.cpu_priority),
             cpu_affinity: match self.cpu_affinity {
@@ -1258,6 +1270,7 @@ impl Options {
             boot_order: self.boot_order.unwrap_or(current.boot_order),
             network_card: self.network_card.unwrap_or(current.network_card),
             disk_controller: self.disk_controller.unwrap_or(current.disk_controller),
+            machine_type: self.machine_type.unwrap_or(current.machine_type),
             disk_serial: self.disk_serial.unwrap_or(current.disk_serial),
             guest_agent: self.guest_agent.or(current.guest_agent),
             rng: self.rng.unwrap_or(current.rng),
@@ -2254,6 +2267,7 @@ fn run(cli: Cli) -> Result<Option<Value>, Box<dyn std::error::Error>> {
             }
         }
         Command::Bridges => json!(boxcraft_engine::bridging()),
+        Command::CpuModels => json!(boxcraft_engine::cpu_models()),
         Command::Devices => json!(boxcraft_engine::devices()),
         Command::PciDevices => json!(boxcraft_engine::pci_devices()?),
         Command::GpuReadiness { steps: false } => json!(boxcraft_engine::gpu_readiness()),

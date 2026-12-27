@@ -2,7 +2,9 @@
 //! definition as JSON is under Advanced. The engine describes, validates and saves it.
 use super::*;
 use crate::drives::Response;
-use boxcraft_engine::{Here, Place, Refusal, Runner, Setting, describe_for};
+use boxcraft_engine::{
+    CpuModel, Here, HostCpuReport, Place, Refusal, Runner, Setting, cached_cpu_models, describe_for_with_cpu_report,
+};
 use craft_ui::text::SelectableText;
 
 pub(super) struct Raw {
@@ -23,6 +25,9 @@ pub(super) struct Raw {
     qemu: Option<Result<String, String>>,
     /// What runs this machine here, found once: it decides which settings this computer reads.
     runner: Runner,
+    /// Cached or background-probed host CPU model report; never blocks the UI thread.
+    cpu_report: Option<HostCpuReport>,
+    cpu_probe: Option<std::sync::mpsc::Receiver<HostCpuReport>>,
 }
 
 /// The groups in page order, with the Settings button of those that have one.
@@ -153,7 +158,36 @@ impl Raw {
             advanced: false,
             qemu,
             runner: manager.runner(id),
+            cpu_report: cached_cpu_models(),
+            cpu_probe: None,
         })
+    }
+
+    fn poll_cpu_report(&mut self, ctx: &egui::Context, needs_probe: bool) {
+        if let Some(rx) = &self.cpu_probe {
+            match rx.try_recv() {
+                Ok(report) => {
+                    self.cpu_report = Some(report);
+                    self.cpu_probe = None;
+                    if self.draft.is_some() {
+                        self.checked.clear();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.cpu_probe = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if needs_probe && self.cpu_report.is_none() && self.cpu_probe.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = ctx.clone();
+            self.cpu_probe = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(boxcraft_engine::cpu_models());
+                wake.request_repaint();
+            });
+        }
     }
 
     /// Ask the engine about the edited JSON, once per edit and never per frame.
@@ -165,14 +199,18 @@ impl Raw {
         self.error.clear();
         (self.draft, self.refusal) = match manager.check_raw_config(id, &self.text) {
             _ if self.text == self.saved => (None, None),
-            Ok(edited) => (Some(describe_for(&edited, self.runner)), None),
+            Ok(edited) => (Some(describe_for_with_cpu_report(&edited, self.runner, self.cpu_report.as_ref())), None),
             Err(refusal) => (None, Some(refusal)),
         };
     }
 
     pub fn show(&mut self, ui: &mut Ui, manager: &Manager, machine: &Machine) -> Response {
+        let needs_probe = self.advanced
+            || machine.config.processor.mitigations
+            || matches!(machine.config.processor.model, CpuModel::HostModel | CpuModel::Named(_));
+        self.poll_cpu_report(ui.ctx(), needs_probe);
         self.check(manager, machine.id);
-        let saved = describe_for(machine, self.runner);
+        let saved = describe_for_with_cpu_report(machine, self.runner, self.cpu_report.as_ref());
         let shown = self.draft.as_ref().unwrap_or(&saved);
         let changed = changes(&saved, shown);
         let edited = self.text != self.saved;
@@ -347,7 +385,7 @@ impl Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boxcraft_engine::Definition;
+    use boxcraft_engine::{Definition, describe_for};
 
     #[test]
     fn preview_quotes_arguments_that_a_shell_would_split() {
