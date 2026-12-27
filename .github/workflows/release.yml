@@ -75,9 +75,9 @@ jobs:
       stage-flatpak-oci: true
       app-name: boxcraft
       app-title: BoxCraft
-      # Desktop, CLI and server binaries in one package per platform. No web build, and no
-      # Arch or riscv64 package yet: no provider runs guests there.
-      has-web: false
+      # The web ZIP contains the remote client. Guests run on a BoxCraft server.
+      has-web: true
+      # No Arch or riscv64 package yet because no provider runs guests there.
       has-arch: false
       has-riscv64: false
       # FreeBSD x86_64 and aarch64 tarballs and pkg(8) packages from packaging/freebsd/package.sh,
