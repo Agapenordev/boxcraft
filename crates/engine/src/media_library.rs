@@ -401,12 +401,23 @@ impl Manager {
         }
     }
 
-    /// The discs and floppies machines point at: the ones saved on this computer, the ones `session`
-    /// names (what a desktop window holds for its machines), and what a running or suspended guest
-    /// was started with.
-    fn discs_in_use(&self, session: &[(MachineId, PathBuf)], notes: &mut Vec<String>) -> Vec<(PathBuf, MediaUse)> {
+    /// The discs, floppies, saved kernels and linked raw disks machines point at: the ones saved on
+    /// this computer, the ones `session` names (what a desktop window holds for its machines), linked
+    /// raw sources of active machines and kept overlays, and what a running or suspended guest was
+    /// started with. Any failure to read reference metadata is recorded in `unreadable` as well as
+    /// `notes` so media deletion fails closed.
+    fn discs_in_use(
+        &self,
+        session: &[(MachineId, PathBuf)],
+        notes: &mut Vec<String>,
+        unreadable: &mut Vec<String>,
+    ) -> Vec<(PathBuf, MediaUse)> {
+        let mut note_unreadable = |message: String| {
+            notes.push(message.clone());
+            unreadable.push(message);
+        };
         let media::SavedMedia { optical, floppy } = media::saved(&self.path).unwrap_or_else(|error| {
-            notes.push(format!("The saved discs could not be read. {error}"));
+            note_unreadable(format!("The saved discs could not be read. {error}"));
             Default::default()
         });
         let mut uses = Vec::new();
@@ -425,11 +436,21 @@ impl Manager {
             add(id, saved.image, "saved floppy", state(id));
         }
         let saved_kernels = media::all_kernels(&self.path).unwrap_or_else(|error| {
-            notes.push(format!("The saved boot kernels could not be read. {error}"));
+            note_unreadable(format!("The saved boot kernels could not be read. {error}"));
             Default::default()
         });
         for (id, path) in saved_kernels {
             add(id, path, "saved kernel", state(id));
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        for machine in self.machines().iter().filter(|machine| machine.disk.is_some()) {
+            match storage::linked_source_required(&self.path, machine.id) {
+                Ok(Some(path)) => add(machine.id, path, "linked raw disk", state(machine.id)),
+                Ok(None) => {}
+                Err(error) => {
+                    note_unreadable(format!("The disk identity of {} could not be read. {error}", machine.config.name))
+                }
+            }
         }
         for (id, path) in session {
             add(*id, path.clone(), "chosen disc", state(*id));
@@ -455,16 +476,42 @@ impl Manager {
                 }
             }
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        match self.kept_disks() {
+            Ok(kept) => {
+                for folder in kept.into_iter().filter(|folder| !folder.partly_deleted) {
+                    match storage::linked_source(&self.path, folder.id) {
+                        Ok(Some(path)) => {
+                            let name = folder.name.unwrap_or_else(|| folder.id.to_string());
+                            uses.push((path, MediaUse { id: folder.id, name, state: "kept", role: "linked raw disk" }));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let name = folder.name.unwrap_or_else(|| folder.id.to_string());
+                            note_unreadable(format!("The kept disk identity of {name} could not be read. {error}"));
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                note_unreadable(format!("Disks without a machine could not be checked for linked sources. {error}"));
+            }
+        }
         uses
     }
 
     /// Everything this library keeps on disk or points at. `session` adds discs chosen in a desktop
     /// window that are saved nowhere, so they count as used.
     pub fn media_inventory(&self, session: &[(MachineId, PathBuf)]) -> MediaInventory {
+        self.media_inventory_checked(session).0
+    }
+
+    fn media_inventory_checked(&self, session: &[(MachineId, PathBuf)]) -> (MediaInventory, Vec<String>) {
         let mut notes = Vec::new();
+        let mut unreadable_uses = Vec::new();
         let mut items = Vec::new();
         let (media_folder, machines_folder) = (self.media_folder(), self.machines_folder());
-        let mut uses = self.discs_in_use(session, &mut notes);
+        let mut uses = self.discs_in_use(session, &mut notes, &mut unreadable_uses);
 
         // Disks of the machines in the library.
         for machine in self.machines() {
@@ -577,6 +624,16 @@ impl Manager {
             });
         }
         items.extend(outside);
+        if let Some(problem) = unreadable_uses.first() {
+            for item in items.iter_mut().filter(|item| {
+                item.place == MediaPlace::Library
+                    && !item.kind.is_disk()
+                    && item.trashed.is_none()
+                    && item.kept_because.is_none()
+            }) {
+                item.kept_because = Some(format!("Cannot confirm whether this file is in use: {problem}"));
+            }
+        }
 
         // Folders are read in no particular order. Disks first, then discs, each by name.
         items.sort_by_key(|item| (item.kind as u8, item.name.to_lowercase(), item.path.clone()));
@@ -592,7 +649,7 @@ impl Manager {
                 totals.reclaimable_bytes += bytes;
             }
         }
-        MediaInventory { media_folder, machines_folder, items, totals, notes }
+        (MediaInventory { media_folder, machines_folder, items, totals, notes }, unreadable_uses)
     }
 
     /// The machine folders no definition points at, as `kept_disks` finds them, and those whose deletion
@@ -725,6 +782,14 @@ impl Manager {
             } else if let Some(user) = used_by.first() {
                 let others = if used_by.len() > 1 { " and others" } else { "" };
                 Some(match user.state {
+                    "off" if user.role == "linked raw disk" => format!(
+                        "Used by {}{others} as its linked raw disk. Remove that machine and delete its overlay first.",
+                        user.name
+                    ),
+                    "kept" => format!(
+                        "Used by kept disk {}{others} as its {}. Delete that kept disk first.",
+                        user.name, user.role
+                    ),
                     "off" => format!("Used by {}{others} as its {}. Clear it there first.", user.name, user.role),
                     "suspended" => format!(
                         "Used by {}{others}, which is suspended. Resume it and shut it down, or discard its saved state, first.",
@@ -777,7 +842,7 @@ impl Manager {
         let path = folder.join(name);
         // Another client may have attached this disc since this one loaded the library.
         let fresh = Manager::open(Some(self.path.clone())).map_err(|e| e.to_string())?;
-        let inventory = fresh.media_inventory(session);
+        let (inventory, unreadable_uses) = fresh.media_inventory_checked(session);
         let item = inventory
             .items
             .iter()
@@ -785,6 +850,9 @@ impl Manager {
             .ok_or_else(|| format!("There is no file named {name} in {}. {nothing}", folder.display()))?;
         if let Some(reason) = &item.kept_because {
             return Err(format!("{reason} {nothing}"));
+        }
+        if let Some(problem) = unreadable_uses.first() {
+            return Err(format!("Cannot confirm whether {name} is still in use: {problem} {nothing}"));
         }
         // The listing is a moment old. Look again at what the name is now.
         let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}. {nothing}", path.display()))?;
@@ -1347,5 +1415,40 @@ mod tests {
         media::set_kernel(manager.path(), id, None).unwrap();
         manager.remove_media_file("vmlinuz", &[]).unwrap();
         assert!(!kernel.exists());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn linked_raw_disk_in_media_folder_is_protected_while_attached_and_while_kept() {
+        if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+            eprintln!("qemu-img is not installed; skipping linked raw disk media protection test");
+            return;
+        }
+        let (_tmp, mut manager) = library();
+        let raw = media(&manager, "legacy.raw", 2 * 512);
+        let id = manager.link_raw_disk(&raw, Some("Linked".into()), None, &Definition::default()).unwrap();
+
+        let inv = manager.media_inventory(&[]);
+        let listed = item(&inv, &raw);
+        assert_eq!(listed.used_by.len(), 1);
+        assert_eq!(listed.used_by[0].role, "linked raw disk");
+        let refused = manager.remove_media_file("legacy.raw", &[]).unwrap_err();
+        assert!(refused.contains("linked raw disk") && refused.contains("Nothing was deleted"), "{refused}");
+        assert!(raw.is_file());
+
+        // Removing the definition keeps the overlay; the linked source must stay protected while the overlay is kept.
+        manager.remove(id).unwrap();
+        let inv = manager.media_inventory(&[]);
+        let listed = item(&inv, &raw);
+        assert_eq!(listed.used_by.len(), 1);
+        assert_eq!(listed.used_by[0].state, "kept");
+        let refused = manager.remove_media_file("legacy.raw", &[]).unwrap_err();
+        assert!(refused.contains("kept disk") && refused.contains("Nothing was deleted"), "{refused}");
+        assert!(raw.is_file());
+
+        // Deleting the kept overlay releases the reference so media cleanup can now delete the file.
+        manager.delete_kept_disk(id).unwrap();
+        manager.remove_media_file("legacy.raw", &[]).unwrap();
+        assert!(!raw.exists());
     }
 }

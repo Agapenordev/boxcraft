@@ -944,6 +944,8 @@ pub(super) fn import_archive(
             disk: new_system_disk.clone(),
             code: pair.map(|(code, _)| code.to_string_lossy().into_owned()),
             secure_boot,
+            #[cfg(target_os = "linux")]
+            linked: None,
         };
         let mut spec_file = os::create_new(&stage.path().join(platform::SPEC))?;
         spec_file.write_all(&serde_json::to_vec_pretty(&spec)?)?;

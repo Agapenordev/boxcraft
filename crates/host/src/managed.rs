@@ -3028,13 +3028,48 @@ pub mod remote;
 pub mod serial;
 pub mod suspend;
 
+#[derive(Clone, Copy)]
+enum Backing<'a> {
+    Disposable {
+        system: &'a Path,
+        data: &'a [PathBuf],
+    },
+    #[cfg(target_os = "linux")]
+    LinkedRaw {
+        /// Path QEMU opens (`/proc/self/fd/0` when launching with inherited stdin, or `canonical` in `preview_linked`).
+        open: &'a Path,
+        /// Canonical host path for Landlock read-only allowance and log redaction.
+        canonical: &'a Path,
+    },
+}
+
 pub fn start(plan: Boot<'_>) -> Result<LiveSession, String> {
-    begin(plan, None, None, false)
+    begin(plan, None, None, false, None)
+}
+
+/// Starts a linked-disk guest using an already-verified read-only file handle passed on QEMU's stdin
+/// (`/proc/self/fd/0`). Passing the handle directly avoids TOCTOU path re-lookups and works under
+/// Linux Landlock and Yama `ptrace_scope` restrictions that forbid reading `/proc/<parent>/fd`.
+#[cfg(target_os = "linux")]
+pub fn start_linked(plan: Boot<'_>, base: std::fs::File, canonical: &Path) -> Result<LiveSession, String> {
+    if plan.key.is_some()
+        || !plan.data.is_empty()
+        || plan.setup.is_some()
+        || plan.efi.is_some()
+        || plan.optical.is_some()
+        || plan.floppy.is_some()
+        || plan.kernel.is_some()
+        || !plan.devices.is_empty()
+        || !plan.config.usb_devices.is_empty()
+    {
+        return Err("A linked disk can only boot on its own".into());
+    }
+    begin(plan, None, Some(Backing::LinkedRaw { open: Path::new("/proc/self/fd/0"), canonical }), false, Some(base))
 }
 
 /// Start an ordinary BIOS disk guest from its existing bridge or tap once.
 pub fn start_pxe(plan: Boot<'_>) -> Result<LiveSession, String> {
-    begin(plan, None, None, true)
+    begin(plan, None, None, true, None)
 }
 
 /// Validate the PXE-specific constraints before the engine takes an automatic snapshot.
@@ -3073,7 +3108,8 @@ pub fn start_disposable<'a>(
     backing_data: &'a [PathBuf],
 ) -> Result<LiveSession, String> {
     let notice = disposable_notice(plan.shares);
-    let mut session = begin(plan, None, Some((backing_image, backing_data)), false)?;
+    let mut session =
+        begin(plan, None, Some(Backing::Disposable { system: backing_image, data: backing_data }), false, None)?;
     session.notice = Some(notice);
     Ok(session)
 }
@@ -3091,21 +3127,30 @@ pub fn resume(plan: Boot<'_>) -> Result<LiveSession, String> {
         disc_prompt: saved.launch.disc_prompt,
         ..plan
     };
-    begin(plan, Some(&saved), None, saved.launch.pxe)
+    begin(plan, Some(&saved), None, saved.launch.pxe, None)
 }
 
 fn begin<'a>(
     plan: Boot<'a>,
     saved: Option<&suspend::Saved>,
-    backing: Option<(&'a Path, &'a [PathBuf])>,
+    backing: Option<Backing<'a>>,
     pxe: bool,
+    stdin_file: Option<std::fs::File>,
 ) -> Result<LiveSession, String> {
     let (dir, cfg) = (plan.dir, plan.config);
     let mut known = vec![plan.image];
     known.extend(plan.data.iter().map(PathBuf::as_path));
-    if let Some((base, base_data)) = backing {
-        known.push(base);
-        known.extend(base_data.iter().map(PathBuf::as_path));
+    match backing {
+        Some(Backing::Disposable { system, data }) => {
+            known.push(system);
+            known.extend(data.iter().map(PathBuf::as_path));
+        }
+        #[cfg(target_os = "linux")]
+        Some(Backing::LinkedRaw { open, canonical }) => {
+            known.push(open);
+            known.push(canonical);
+        }
+        None => {}
     }
     known.extend(plan.optical);
     known.extend(plan.kernel);
@@ -3115,6 +3160,12 @@ fn begin<'a>(
     if let Ok(run) = Instance::load(dir, plan.id) {
         log::note_stop(dir, &run);
     }
+    let backing_note = match backing {
+        Some(Backing::Disposable { .. }) => ", disposable overlay",
+        #[cfg(target_os = "linux")]
+        Some(Backing::LinkedRaw { .. }) => ", linked raw disk",
+        None => "",
+    };
     let summary = format!(
         "Start requested. {} CPUs, {} MiB, {:?} {:?}, {:?} network, {}{}{}.",
         cfg.cpus,
@@ -3132,13 +3183,13 @@ fn begin<'a>(
             Some(_) => ", guided setup",
             None => "",
         },
-        if backing.is_some() { ", disposable overlay" } else { "" }
+        backing_note,
     );
     log::record(dir, &known, &summary);
     if saved.is_some() {
         log::record(dir, &known, "Resuming from the saved state.");
     }
-    let result = launch(plan, &known, saved, backing, pxe);
+    let result = launch(plan, &known, saved, backing, pxe, stdin_file);
     if let Err(error) = &result {
         log::record(dir, &known, &format!("Start failed. {error}"));
     }
@@ -3949,6 +4000,7 @@ impl LinuxOnly {
 }
 
 /// The QEMU invocation for a plan. Building it starts nothing and writes nothing.
+#[cfg(test)]
 fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
     command_with_backing_and_usb(plan, run, None, false, &[])
 }
@@ -3956,7 +4008,7 @@ fn command(plan: &Boot<'_>, run: &Instance) -> Result<Command, String> {
 fn command_with_backing_and_usb(
     plan: &Boot<'_>,
     run: &Instance,
-    backing: Option<(&Path, &[PathBuf])>,
+    backing: Option<Backing<'_>>,
     pxe: bool,
     attached_usb: &[AttachedUsb],
 ) -> Result<Command, String> {
@@ -4087,7 +4139,9 @@ fn command_with_backing_and_usb(
         Ok(json!({"driver":"qcow2","read-only":true,"backing":null,"file":file(base)?}))
     };
     let system_backing = match backing {
-        Some((base, _)) => backing_node(base)?,
+        Some(Backing::Disposable { system, .. }) => backing_node(system)?,
+        #[cfg(target_os = "linux")]
+        Some(Backing::LinkedRaw { open, .. }) => json!({"driver":"raw","read-only":true,"file":file(open)?}),
         None => Value::Null,
     };
     let mut system = json!({"driver":"qcow2","node-name":"system","backing":system_backing,"file":file(plan.image)?});
@@ -4106,15 +4160,15 @@ fn command_with_backing_and_usb(
     if plan.data.len() > slots.len() {
         return Err("This machine has more data disks than free drive slots".into());
     }
-    if let Some((_, base_data)) = backing
+    if let Some(Backing::Disposable { data: base_data, .. }) = backing
         && base_data.len() != plan.data.len()
     {
         return Err("Disposable data disk overlays do not match attached data disks".into());
     }
     for (index, (image, &slot)) in plan.data.iter().zip(slots).enumerate() {
         let data_backing = match backing {
-            Some((_, base_data)) => backing_node(&base_data[index])?,
-            None => Value::Null,
+            Some(Backing::Disposable { data: base_data, .. }) => backing_node(&base_data[index])?,
+            _ => Value::Null,
         };
         cmd.arg("-blockdev")
             .arg(
@@ -4292,8 +4346,19 @@ fn command_with_backing_and_usb(
 /// The arguments `start` would pass for the saved definition, without installer media or
 /// passthrough devices. The session token in `-name` is new on every start, so it is a placeholder.
 pub fn preview(plan: &Boot<'_>) -> Result<Vec<String>, String> {
+    preview_with_backing(plan, None)
+}
+
+/// The arguments `start_linked` would pass for a linked raw disk, using `canonical` in place of the
+/// runtime `/proc/<pid>/fd/<n>` descriptor. Nothing is launched.
+#[cfg(target_os = "linux")]
+pub fn preview_linked(plan: &Boot<'_>, canonical: &Path) -> Result<Vec<String>, String> {
+    preview_with_backing(plan, Some(Backing::LinkedRaw { open: canonical, canonical }))
+}
+
+fn preview_with_backing(plan: &Boot<'_>, backing: Option<Backing<'_>>) -> Result<Vec<String>, String> {
     let run = unstarted(plan);
-    let cmd = command(plan, &run)?;
+    let cmd = command_with_backing_and_usb(plan, &run, backing, false, &[])?;
     let token = run.name();
     Ok(std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
@@ -4343,7 +4408,18 @@ fn unstarted(plan: &Boot<'_>) -> Instance {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(test)]
 fn managed_fs_policy(plan: &Boot<'_>, run: &Instance, cmd: &Command) -> Option<crate::sandbox::FsPolicy> {
+    managed_fs_policy_with_backing(plan, run, cmd, None)
+}
+
+#[cfg(target_os = "linux")]
+fn managed_fs_policy_with_backing(
+    plan: &Boot<'_>,
+    run: &Instance,
+    cmd: &Command,
+    backing: Option<Backing<'_>>,
+) -> Option<crate::sandbox::FsPolicy> {
     let cfg = plan.config;
     let uses_bridge_helper = cmd.get_args().any(|arg| arg.to_str().is_some_and(|text| text.starts_with("bridge,")));
     let tap_bridged = run.network && plan.setup.is_none() && cfg.network == Network::Bridged && !uses_bridge_helper;
@@ -4366,6 +4442,9 @@ fn managed_fs_policy(plan: &Boot<'_>, run: &Instance, cmd: &Command) -> Option<c
     } else if !plan.installer {
         setup_files.extend(plan.kernel);
     }
+    if let Some(Backing::LinkedRaw { canonical, .. }) = backing {
+        setup_files.push(canonical);
+    }
     let data_paths: Vec<&Path> = plan.data.iter().map(PathBuf::as_path).collect();
     Some(crate::sandbox::FsPolicy::for_managed(
         Path::new(cmd.get_program()),
@@ -4384,8 +4463,9 @@ fn launch(
     plan: Boot<'_>,
     known: &[&Path],
     saved: Option<&suspend::Saved>,
-    backing: Option<(&Path, &[PathBuf])>,
+    backing: Option<Backing<'_>>,
     pxe: bool,
+    stdin_file: Option<std::fs::File>,
 ) -> Result<LiveSession, String> {
     if pxe {
         check_pxe(&plan)?;
@@ -4422,7 +4502,7 @@ fn launch(
         network: wants_network(cfg, plan.setup.as_ref()),
         clipboard: if plan.setup.is_some() { Clipboard::default() } else { cfg.clipboard },
         live: false,
-        disposable: backing.is_some(),
+        disposable: matches!(backing, Some(Backing::Disposable { .. })),
         // An x86 disk guest on an Apple silicon Mac. Saved with the session, so a client that reconnects says so too.
         emulated: crate::emulates(cfg),
         balloon: cfg.balloon && plan.setup.is_none(),
@@ -4445,7 +4525,7 @@ fn launch(
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     crate::vnc_probe::require(cmd.get_program())?;
     #[cfg(target_os = "linux")]
-    let (cmd, confined) = match managed_fs_policy(&plan, &run, &cmd) {
+    let (cmd, confined) = match managed_fs_policy_with_backing(&plan, &run, &cmd, backing) {
         Some(policy) => (crate::sandbox::wrap_command(cmd, &policy, Some(plan.dir))?, true),
         None => (cmd, false),
     };
@@ -4462,9 +4542,10 @@ fn launch(
     #[cfg(windows)]
     let output = owned(&mut cmd, &run);
     #[cfg(unix)]
-    let output = match plan.key {
-        None => cmd.stdin(Stdio::null()).output(),
-        Some(key) => {
+    let output = match (plan.key, stdin_file) {
+        (None, Some(file)) => cmd.stdin(Stdio::from(file)).output(),
+        (None, None) => cmd.stdin(Stdio::null()).output(),
+        (Some(key), _) => {
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().and_then(|mut child| {
                 if let Some(mut pipe) = child.stdin.take() {
                     // A QEMU that failed early has closed the pipe. Its exit status reports that.
@@ -4476,7 +4557,7 @@ fn launch(
     }
     .map_err(|e| format!("Cannot start QEMU ({e})"));
     #[cfg(windows)]
-    let _ = plan.key;
+    let _ = (plan.key, stdin_file);
     if !output.as_ref().is_ok_and(|output| output.status.success()) {
         // swtpm leaves when its only client does. Without QEMU, be that client.
         drop(socket(plan.dir, TPM_SOCKET));
@@ -6385,7 +6466,14 @@ fn disposable_command_wires_read_only_backing_nodes_and_notice() {
         setup: None,
         virtual_network: None,
     };
-    let cmd = command_with_backing_and_usb(&plan, &run, Some((base_sys, &base_data)), false, &[]).unwrap();
+    let cmd = command_with_backing_and_usb(
+        &plan,
+        &run,
+        Some(Backing::Disposable { system: base_sys, data: &base_data }),
+        false,
+        &[],
+    )
+    .unwrap();
     let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     let blockdevs: Vec<&String> = args.windows(2).filter(|pair| pair[0] == "-blockdev").map(|pair| &pair[1]).collect();
     assert!(blockdevs.iter().any(|b| b.contains("\"node-name\":\"system\"")
@@ -6395,8 +6483,78 @@ fn disposable_command_wires_read_only_backing_nodes_and_notice() {
         && b.contains("\"read-only\":true")
         && b.contains("data-0.qcow2")));
 
-    let err = command_with_backing_and_usb(&plan, &run, Some((base_sys, &[])), false, &[]).unwrap_err();
+    let err = command_with_backing_and_usb(
+        &plan,
+        &run,
+        Some(Backing::Disposable { system: base_sys, data: &[] }),
+        false,
+        &[],
+    )
+    .unwrap_err();
     assert!(err.contains("do not match"), "{err}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linked_raw_command_wires_read_only_backing_and_landlock_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("legacy.raw");
+    std::fs::write(&raw, [0; 512]).unwrap();
+    let overlay = dir.path().join("disk.qcow2");
+    let cfg = Definition {
+        name: "Linked".into(),
+        architecture: Architecture::X86_64,
+        firmware: boxcraft_model::Firmware::Bios,
+        ..Default::default()
+    };
+    let devices = Passthrough::default();
+    let plan = Boot {
+        id: MachineId::new_v4(),
+        config: &cfg,
+        dir: dir.path(),
+        image: &overlay,
+        key: None,
+        data: &[],
+        forwards: &[],
+        shares: &[],
+        efi: None,
+        devices: &devices,
+        optical: None,
+        installer: false,
+        disc_prompt: false,
+        floppy: None,
+        kernel: None,
+        setup: None,
+        virtual_network: None,
+    };
+    let run = unstarted(&plan);
+    let pinned = Path::new("/proc/self/fd/0");
+    let backing = Some(Backing::LinkedRaw { open: pinned, canonical: &raw });
+    let cmd = command_with_backing_and_usb(&plan, &run, backing, false, &[]).unwrap();
+    let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let system = args.windows(2).find(|pair| pair[0] == "-blockdev").map(|pair| &pair[1]).unwrap();
+    assert!(system.contains("\"driver\":\"raw\""), "{system}");
+    assert!(system.contains("\"read-only\":true"), "{system}");
+    assert!(system.contains("/proc/self/fd/0"), "{system}");
+    let policy = managed_fs_policy_with_backing(&plan, &run, &cmd, backing).unwrap();
+    assert!(policy.read_only.contains(&raw.canonicalize().unwrap()), "{:?}", policy.read_only);
+    let preview = preview_linked(&plan, &raw).unwrap().join(" ");
+    assert!(preview.contains("\"driver\":\"raw\"") && preview.contains("legacy.raw"), "{preview}");
+    // Linked start refuses saved kernel and saved USB passthrough.
+    let with_kernel = Boot { kernel: Some(&raw), setup: None, ..plan };
+    let handle = std::fs::File::open(&raw).unwrap();
+    assert!(start_linked(with_kernel, handle, &raw).err().expect("refused").contains("boot on its own"));
+    let mut with_usb_cfg = cfg.clone();
+    with_usb_cfg.usb_devices.push(boxcraft_model::UsbDevice {
+        vendor: "1234".into(),
+        product: "5678".into(),
+        bus: None,
+        port: None,
+        label: "Key".into(),
+    });
+    let with_usb = Boot { config: &with_usb_cfg, setup: None, ..plan };
+    let handle = std::fs::File::open(&raw).unwrap();
+    assert!(start_linked(with_usb, handle, &raw).err().expect("refused").contains("boot on its own"));
 }
 
 #[cfg(target_arch = "x86_64")]

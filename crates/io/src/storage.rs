@@ -536,6 +536,11 @@ pub use native::apple_disk_busy;
 pub use native::disk_busy;
 #[cfg(qcow_store)]
 pub use platform::free_space;
+#[cfg(all(qcow_store, target_os = "linux"))]
+pub use platform::{
+    LinkedBase, LinkedHold, LinkedStart, hold_linked_for_edit, import_linked_disk, linked_disk, linked_source,
+    linked_source_required, linked_start,
+};
 #[cfg(qcow_store)]
 pub use platform::{
     add_data_disk, allocate_encrypted, clean_disposable, grow, is_encrypted, prepare_disposable, recrypt,
@@ -719,6 +724,12 @@ mod platform {
 
     const GIB: u64 = 1024 * 1024 * 1024;
     pub(super) const IMAGE: &str = "disk.qcow2";
+    // A plain QEMU tool must fail if given the overlay without BoxCraft's explicit block graph.
+    #[cfg(target_os = "linux")]
+    const LINKED_MARKER: &str = "boxcraft-linked-base.invalid";
+    #[cfg(target_os = "linux")]
+    const LINKED_OPERATION: &str = "This machine uses an external disk read-only. Copy the original into a regular BoxCraft machine to use disk editing, snapshots or export.";
+    const MAX_SPEC_BYTES: usize = 4096;
     pub(super) const SPEC: &str = "spec.json";
     pub(super) const PENDING_CLONE: &str = "clone.pending.json";
     // A pending clone holds a complete machine, including up to 2,000 Unicode notes characters.
@@ -750,6 +761,193 @@ mod platform {
         // build that predates the setting refuses a disk it could not start correctly.
         #[serde(default, skip_serializing_if = "SecureBoot::is_off")]
         pub secure_boot: SecureBoot,
+        #[cfg(target_os = "linux")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(super) linked: Option<LinkedSource>,
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct LinkedSource {
+        path: PathBuf,
+        stamp: FileStamp,
+    }
+
+    /// A local raw disk opened read-only; retain its open file until QEMU has opened its own handle.
+    #[cfg(target_os = "linux")]
+    pub struct LinkedBase {
+        reference: LinkedSource,
+        file: std::sync::Arc<File>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl LinkedBase {
+        pub fn open(path: &Path) -> Result<Self, Error> {
+            let file = source_file(path)?;
+            let canonical = path.canonicalize()?;
+            if canonical.components().any(|part| part.as_os_str().as_encoded_bytes().ends_with(b".machines")) {
+                return Err(Error::Disk("Choose a disk outside all BoxCraft machine folders".into()));
+            }
+            let original = read_standalone(&canonical, file)?;
+            if original.decoder.is_some() {
+                return Err(Error::Disk("Only a standalone .img or .raw disk can be linked".into()));
+            }
+            let reference = LinkedSource { path: canonical, stamp: original.source_stamp };
+            let base = Self { reference, file: original.file };
+            base.recheck()?;
+            Ok(base)
+        }
+
+        fn recheck(&self) -> Result<(), Error> {
+            let stamp_now = stamp(&self.file)?;
+            if stamp_now != self.reference.stamp || stamp_now != stamp(&source_file(&self.reference.path)?)? {
+                return Err(Error::Disk(
+                    "The linked disk was edited or replaced. Use the original, unchanged disk.".into(),
+                ));
+            }
+            Ok(())
+        }
+
+        pub fn bytes(&self) -> u64 {
+            self.reference.stamp.length
+        }
+
+        /// Canonical path of the original raw disk on this host.
+        pub fn path(&self) -> &Path {
+            &self.reference.path
+        }
+
+        /// Clone the already-checked read-only handle so QEMU inherits it on stdin (`/proc/self/fd/0`)
+        /// without a second path lookup or cross-process `/proc/<parent>/fd` access blocked by Landlock/Yama.
+        pub fn open_handle(&self) -> Result<File, Error> {
+            Ok(self.file.try_clone()?)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub struct LinkedStart {
+        pub dir: PathBuf,
+        pub image: PathBuf,
+        pub base: LinkedBase,
+        _lock: crate::Locked,
+    }
+
+    /// Exclusive hold on a linked machine's `spec.json` while saving non-disk settings edits.
+    #[cfg(target_os = "linux")]
+    pub struct LinkedHold {
+        _lock: crate::Locked,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_spec(file: &File, id: MachineId) -> Result<Spec, Error> {
+        let spec: Spec = serde_json::from_reader(file.take((MAX_SPEC_BYTES + 1) as u64))?;
+        if file.metadata()?.len() > MAX_SPEC_BYTES as u64 || spec.version != 1 || spec.machine != id {
+            return Err(Error::Disk("Disk identity does not match its folder".into()));
+        }
+        Ok(spec)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linked_disk(path: &Path, id: MachineId) -> Result<bool, Error> {
+        let spec = private_file(&directory(path, id)?.join(SPEC))?;
+        Ok(read_spec(&spec, id)?.linked.is_some())
+    }
+
+    /// Canonical source path recorded for a linked disk folder, or `None` for non-linked or non-QEMU folders.
+    #[cfg(target_os = "linux")]
+    pub fn linked_source(path: &Path, id: MachineId) -> Result<Option<PathBuf>, Error> {
+        let spec = match private_file(&directory(path, id)?.join(SPEC)) {
+            Err(Error::File(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            file => file?,
+        };
+        Ok(read_spec(&spec, id)?.linked.map(|source| source.path))
+    }
+
+    /// Canonical source path for a registered Linux x86-64 disk machine, failing if `spec.json` is missing.
+    #[cfg(target_os = "linux")]
+    pub fn linked_source_required(path: &Path, id: MachineId) -> Result<Option<PathBuf>, Error> {
+        let spec = private_file(&directory(path, id)?.join(SPEC))?;
+        Ok(read_spec(&spec, id)?.linked.map(|source| source.path))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn validate_linked_spec(spec: &Spec, machine: &Machine) -> Result<LinkedSource, Error> {
+        let reference = spec.linked.clone().ok_or_else(|| Error::Disk("No linked disk is attached".into()))?;
+        machine.validate_disk()?;
+        if Some(&spec.disk) != machine.disk.as_ref()
+            || spec.disk.firmware != Firmware::Bios
+            || !spec.secure_boot.is_off()
+            || !machine.config.secure_boot.is_off()
+            || !machine.data_disks.is_empty()
+            || spec.code.is_some()
+        {
+            return Err(Error::Disk("Linked disk identity or hardware settings do not match".into()));
+        }
+        Ok(reference)
+    }
+
+    /// Acquire the exclusive lock on a linked machine's `spec.json` for non-disk settings edits
+    /// (such as network, CPU, memory, serial, shares, or port forwards).
+    #[cfg(target_os = "linux")]
+    pub fn hold_linked_for_edit(path: &Path, machine: &Machine) -> Result<LinkedHold, Error> {
+        let dir = directory(path, machine.id)?;
+        let lock = crate::Locked::try_new(private_file(&dir.join(SPEC))?).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                Error::Disk("This disk is already in use".into())
+            } else {
+                Error::File(e)
+            }
+        })?;
+        let spec = read_spec(lock.file(), machine.id)?;
+        validate_linked_spec(&spec, machine)?;
+        Ok(LinkedHold { _lock: lock })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linked_start(path: &Path, machine: &Machine) -> Result<LinkedStart, Error> {
+        let dir = directory(path, machine.id)?;
+        let lock = crate::Locked::try_new(private_file(&dir.join(SPEC))?).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                Error::Disk("This disk is already in use".into())
+            } else {
+                Error::File(e)
+            }
+        })?;
+        let spec = read_spec(lock.file(), machine.id)?;
+        let reference = validate_linked_spec(&spec, machine)?;
+        let file = std::sync::Arc::new(source_file(&reference.path)?);
+        let base = LinkedBase { reference, file };
+        base.recheck()?;
+        let image = dir.join(IMAGE);
+        check_linked_overlay(&image, &spec.disk)?;
+        Ok(LinkedStart { dir, image, base, _lock: lock })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_linked_overlay(image: &Path, disk: &Disk) -> Result<(), Error> {
+        let mut file = private_file(image)?;
+        let mut header = [0; 104];
+        file.read_exact(&mut header)?;
+        let offset = u64::from_be_bytes(header[8..16].try_into().expect("backing offset"));
+        let len = u32::from_be_bytes(header[16..20].try_into().expect("backing length")) as usize;
+        if &header[..8] != b"QFI\xfb\x00\x00\x00\x03"
+            || !(104..=65536).contains(&offset)
+            || len != LINKED_MARKER.len()
+            || header[24..32] != (u64::from(disk.gib) * GIB).to_be_bytes()
+            || header[32..36] != [0; 4]
+            || header[60..72] != [0; 12]
+            || header[72..80] != [0; 8]
+        {
+            return Err(Error::Disk("Unexpected linked disk overlay header".into()));
+        }
+        file.seek(IoSeekFrom::Start(offset))?;
+        let mut marker = vec![0; LINKED_MARKER.len()];
+        file.read_exact(&mut marker)?;
+        if marker != LINKED_MARKER.as_bytes() {
+            return Err(Error::Disk("Unexpected linked disk backing reference".into()));
+        }
+        Ok(())
     }
 
     pub fn directory(path: &Path, id: MachineId) -> Result<PathBuf, Error> {
@@ -1578,9 +1776,22 @@ mod platform {
             mode: super::CloneMode,
         },
         Raw(Box<RawAppliance>),
+        #[cfg(target_os = "linux")]
+        Linked(LinkedBase),
         /// An empty disk encrypted with this passphrase.
         #[cfg(target_os = "linux")]
         Keyed(&'a str),
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn import_linked_disk(
+        path: &Path,
+        previous: &Library,
+        next: &Library,
+        id: MachineId,
+        base: LinkedBase,
+    ) -> Result<(), Error> {
+        publish(path, previous, next, id, Source::Linked(base), Vec::new())
     }
 
     pub fn import_disk(
@@ -1877,6 +2088,20 @@ mod platform {
         write_tree: bool,
     ) -> Result<(), Error> {
         let mut cmd = boxcraft_model::tools::command(boxcraft_model::tools::Tool::QemuImg);
+        #[cfg(target_os = "linux")]
+        if let Source::Linked(base) = source {
+            if u64::from(disk.gib) != base.bytes().div_ceil(GIB) || disk.firmware != Firmware::Bios {
+                return Err(Error::Disk("Linked raw disks require matching capacity and BIOS firmware".into()));
+            }
+            base.recheck()?;
+            free_space(parent, GIB)?;
+            run(cmd
+                .args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b", LINKED_MARKER, "-u"])
+                .arg(image)
+                .arg(format!("{}G", disk.gib)))?;
+            os::restrict(image)?;
+            return check_linked_overlay(image, disk);
+        }
         if let Source::Clone { lease, mode } = source {
             match mode {
                 super::CloneMode::CurrentState => clone_current_qcow2(
@@ -2406,9 +2631,20 @@ mod platform {
                 disk,
                 code: pair.map(|(code, _)| code.to_string_lossy().into_owned()),
                 secure_boot,
+                #[cfg(target_os = "linux")]
+                linked: match &source {
+                    Source::Linked(base) => Some(base.reference.clone()),
+                    _ => None,
+                },
             };
+            let spec_bytes = serde_json::to_vec_pretty(&spec)?;
+            if spec_bytes.len() > MAX_SPEC_BYTES {
+                return Err(Error::Disk(format!(
+                    "Disk identity metadata exceeds the {MAX_SPEC_BYTES}-byte limit. Use a shorter path for the linked disk."
+                )));
+            }
             let mut file = os::create_new(&stage.path().join(SPEC))?;
-            file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
+            file.write_all(&spec_bytes)?;
             file.sync_all()?;
             // Windows does not rename a folder while a file in it is open.
             drop(file);
@@ -2429,6 +2665,10 @@ mod platform {
                 marker.write_all(&bytes)?;
                 marker.sync_all()?;
             }
+            #[cfg(target_os = "linux")]
+            if let Source::Linked(base) = &source {
+                base.recheck()?;
+            }
             // Earlier disks must remain unchanged while later disks are copied.
             for source in std::iter::once(&source).chain(extra_sources.iter()) {
                 if let Source::Raw(raw) = source
@@ -2446,9 +2686,19 @@ mod platform {
         });
         if published {
             if let Err(error) = result {
-                return Err(Error::Disk(format!(
-                    "{error} Disk files kept for {id}. Reload the library. If the disk is missing, use disk {id} --recover."
-                )));
+                #[cfg(target_os = "linux")]
+                let linked = matches!(source, Source::Linked(_));
+                #[cfg(not(target_os = "linux"))]
+                let linked = false;
+                let recovery = if linked {
+                    format!(
+                        "Reload the library. If the machine is missing, restore the kept overlay with kept-disks --restore {id} --name {:?}.",
+                        machine.config.name
+                    )
+                } else {
+                    format!("Reload the library. If the disk is missing, use disk {id} --recover.")
+                };
+                return Err(Error::Disk(format!("{error} Disk files kept for {id}. {recovery}")));
             }
             if pending_registration {
                 // A crash here leaves a harmless marker. Clear it at the next
@@ -2540,6 +2790,8 @@ mod platform {
                 disk: lease.disk.clone(),
                 code: Some(pair.code.to_string_lossy().into_owned()),
                 secure_boot: target,
+                #[cfg(target_os = "linux")]
+                linked: None,
             };
             let (journal, mut file) = os::StagedFile::create(&lease.dir, tx::TX_SPEC)?;
             file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
@@ -2647,6 +2899,10 @@ mod platform {
         }
         let spec_stamp = stamp(&lock.0)?;
         let spec: Spec = serde_json::from_reader(&lock.0)?;
+        #[cfg(target_os = "linux")]
+        if spec.linked.is_some() {
+            return Err(Error::Disk(LINKED_OPERATION.into()));
+        }
         let known =
             |disk: &Disk| *disk == spec.disk || grow_from.is_some_and(|gib| Disk { gib, ..disk.clone() } == spec.disk);
         if spec.version != 1 || spec.machine != machine.id {
@@ -3061,6 +3317,8 @@ mod platform {
                 disk: target.clone(),
                 code: lease.efi.as_ref().map(|(code, _)| code.to_string_lossy().into_owned()),
                 secure_boot: lease.secure_boot,
+                #[cfg(target_os = "linux")]
+                linked: None,
             };
             let (journal, mut file) = os::StagedFile::create(&lease.dir, tx::TX_SPEC)?;
             file.write_all(&serde_json::to_vec_pretty(&spec)?)?;
@@ -3666,6 +3924,131 @@ mod platform {
             fs::remove_file(dir.join("display")).unwrap();
             fs::write(dir.join("display"), b"not a socket").unwrap();
             refused("display");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn linked_raw_disk_refuses_ordinary_leases_mutation_and_replacement() {
+            use super::{
+                LinkedBase, delete_unlisted, grow, hold_linked_for_edit, import_linked_disk, lease, linked_source,
+                linked_start,
+            };
+            if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+                eprintln!("qemu-img is not installed; disk-tool fixture unavailable");
+                return;
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let library = temp.path().join("lab.json");
+            let (before, after, id) = super::super::tests::fixture(&library);
+            let original = temp.path().join("original.raw");
+            let data = [0x35; 2 * 512];
+            fs::write(&original, data).unwrap();
+            import_linked_disk(&library, &before, &after, id, LinkedBase::open(&original).unwrap()).unwrap();
+            let machine = &after.machines[0];
+            assert_eq!(linked_source(&library, id).unwrap(), Some(original.canonicalize().unwrap()));
+            assert_eq!(linked_source(&library, MachineId::new_v4()).unwrap(), None);
+            let edit_hold = hold_linked_for_edit(&library, machine).unwrap();
+            assert!(linked_start(&library, machine).is_err(), "cannot start while an edit holds spec.json");
+            assert!(hold_linked_for_edit(&library, machine).is_err(), "a second edit cannot lock spec.json");
+            drop(edit_hold);
+            let open = linked_start(&library, machine).unwrap();
+            assert_eq!(open.base.path(), original.canonicalize().unwrap());
+            use std::io::Read;
+            let mut handle = open.base.open_handle().unwrap();
+            let mut bytes = Vec::new();
+            handle.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, data);
+            assert!(linked_start(&library, machine).is_err(), "a second process may not start the same overlay");
+            assert!(hold_linked_for_edit(&library, machine).is_err(), "cannot edit while linked start holds lock");
+            drop(open);
+            assert!(lease(&library, machine).unwrap_err().to_string().contains("read-only"));
+            let mut larger = after.clone();
+            larger.machines[0].config.disk_gib = 2;
+            larger.machines[0].disk.as_mut().unwrap().gib = 2;
+            assert!(grow(&library, &after, &larger, id).unwrap_err().to_string().contains("read-only"));
+            assert_eq!(crate::load(&library).unwrap(), after);
+            // Replacing a path with the exact same bytes is still a different file.
+            let retained = temp.path().join("retained.raw");
+            fs::rename(&original, &retained).unwrap();
+            fs::write(&original, data).unwrap();
+            assert!(linked_start(&library, machine).is_err());
+            let empty = super::Library::default();
+            crate::save(&library, &after, &empty).unwrap();
+            let deleted = delete_unlisted(&library, &empty, id).unwrap();
+            assert!(!deleted.path.exists());
+            assert_eq!(fs::read(&original).unwrap(), data);
+            assert_eq!(fs::read(&retained).unwrap(), data);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn linked_import_rejects_oversized_spec_before_publish_and_gives_valid_recovery_hint() {
+            use super::{LinkedBase, directory, import_linked_disk};
+            if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+                eprintln!("qemu-img is not installed; disk-tool fixture unavailable");
+                return;
+            }
+            let temp = tempfile::tempdir().unwrap();
+            // Build a valid path below Linux's 4096-byte PATH_MAX (~3850 bytes) whose serialized
+            // `Spec` JSON exceeds MAX_SPEC_BYTES (4096).
+            let mut deep = temp.path().to_path_buf();
+            let seg = "a".repeat(200);
+            while deep.as_os_str().len() + 220 < 3950 {
+                deep.push(&seg);
+            }
+            fs::create_dir_all(&deep).unwrap();
+            let raw = deep.join("oversized.raw");
+            fs::write(&raw, [0; 512]).unwrap();
+            let library = temp.path().join("oversized.json");
+            let (before, after, id) = super::super::tests::fixture(&library);
+            let err = import_linked_disk(&library, &before, &after, id, LinkedBase::open(&raw).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("4096-byte limit"), "{err}");
+            assert!(!directory(&library, id).unwrap().exists(), "no directory published on oversized spec");
+            assert_eq!(crate::load(&library).unwrap(), before, "inventory left unchanged");
+            // Make the library's parent directory read-only while `.machines` stays writable so
+            // publication succeeds and the inventory write fails afterward; verify the recovery hint.
+            use std::os::unix::fs::PermissionsExt;
+            let parent = temp.path().join("locked");
+            fs::create_dir(&parent).unwrap();
+            let library = parent.join("conflict.json");
+            let (before, after, id) = super::super::tests::fixture(&library);
+            let machines = super::directory(&library, id).unwrap().parent().unwrap().to_path_buf();
+            fs::create_dir(&machines).unwrap();
+            fs::set_permissions(&machines, fs::Permissions::from_mode(0o700)).unwrap();
+            let raw = temp.path().join("conflict.raw");
+            fs::write(&raw, [0; 512]).unwrap();
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+            let enforced = fs::OpenOptions::new().write(true).create_new(true).open(parent.join(".probe")).is_err();
+            let _ = fs::remove_file(parent.join(".probe"));
+            let result = import_linked_disk(&library, &before, &after, id, LinkedBase::open(&raw).unwrap());
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+            if enforced {
+                let err = result.expect_err("read-only library parent must fail inventory write").to_string();
+                assert!(err.contains(&format!("kept-disks --restore {id} --name")), "{err}");
+                assert!(!err.contains("--recover"), "{err}");
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn linked_base_never_accepts_a_library_disk_or_an_external_alias() {
+            use std::os::unix::fs::symlink;
+            let temp = tempfile::tempdir().unwrap();
+            let original = temp.path().join("some.raw");
+            fs::write(&original, [0; 512]).unwrap();
+            let symlink_path = temp.path().join("alias.raw");
+            symlink(&original, &symlink_path).unwrap();
+            assert!(super::LinkedBase::open(&symlink_path).is_err());
+            let inside = temp.path().join("lab.json.machines");
+            fs::create_dir(&inside).unwrap();
+            let managed = inside.join("disk.raw");
+            fs::write(&managed, [0; 512]).unwrap();
+            assert!(super::LinkedBase::open(&managed).is_err());
+            let hardlink_path = temp.path().join("hard.raw");
+            fs::hard_link(&original, &hardlink_path).unwrap();
+            assert!(super::LinkedBase::open(&original).is_err());
         }
 
         #[test]

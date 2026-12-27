@@ -399,6 +399,30 @@ fn folder_bytes(dir: &Path, deeper: u8) -> u64 {
         .sum()
 }
 
+/// Exclusive hold taken by [`Manager::edit_guard`] for non-disk settings edits on both ordinary and
+/// linked-raw disks. Operations that mutate, snapshot, clone, or export disk images still require a
+/// full [`DiskLease`].
+pub(super) struct EditGuard {
+    _lease: Option<Box<DiskLease>>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    _linked: Option<storage::LinkedHold>,
+}
+
+impl EditGuard {
+    fn lease(lease: DiskLease) -> Self {
+        Self {
+            _lease: Some(Box::new(lease)),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            _linked: None,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn linked(hold: storage::LinkedHold) -> Self {
+        Self { _lease: None, _linked: Some(hold) }
+    }
+}
+
 impl Manager {
     /// The folder a machine's files are in, if there is one. A definition without a disk has none.
     pub(super) fn kept(&self, id: MachineId) -> Option<KeptDisk> {
@@ -509,13 +533,32 @@ impl Manager {
         }
         // The disk is checked against this definition and held until the library names it. A disk
         // another program has open is refused here.
-        let lease = storage::lease_for_restore(&self.path, &machine).map_err(|e| e.to_string())?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let linked = storage::linked_disk(&self.path, id).map_err(|e| e.to_string())?;
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let linked = false;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let linked_guard = if linked {
+            notes.push("This machine still depends on its original raw disk. Leave it in place and unchanged.".into());
+            Some(storage::linked_start(&self.path, &machine).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let lease = if linked {
+            None
+        } else {
+            Some(storage::lease_for_restore(&self.path, &machine).map_err(|e| e.to_string())?)
+        };
         let restored = RestoredDisk { id, name: machine.config.name.clone(), saved_definition, notes };
         let mut next = self.library.clone();
         next.machines.push(machine.clone());
         self.commit(next).map_err(|e| e.to_string())?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        drop(linked_guard);
         drop(lease);
-        let _ = storage::finish_kept_restore(&self.path, &machine);
+        if !linked {
+            let _ = storage::finish_kept_restore(&self.path, &machine);
+        }
         // The library holds the definition again. Only remove definition.json when one was loaded.
         if saved_definition {
             let _ = std::fs::remove_file(folder.path.join(KEPT_DEFINITION));
@@ -603,6 +646,16 @@ impl Manager {
         Ok((dir, bytes))
     }
 
+    pub(crate) fn has_linked_disk(&self, id: MachineId) -> Result<bool, String> {
+        let machine = self.get(id).map_err(|e| e.to_string())?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if machine.disk.is_some() {
+            return storage::linked_disk(&self.path, id).map_err(|e| e.to_string());
+        }
+        let _ = machine;
+        Ok(false)
+    }
+
     /// The disc kept in this machine's optical drive on this computer. It is host-local state
     /// beside the library, never part of the inventory, and is checked again at each start.
     pub fn optical(&self, id: MachineId) -> Result<Option<PathBuf>, String> {
@@ -650,6 +703,9 @@ impl Manager {
             return Err("Shut down the machine and discard any saved state before changing its boot kernel.".into());
         }
         if kernel.is_some() {
+            if self.has_linked_disk(id)? {
+                return Err("A linked disk boots without a saved boot kernel.".into());
+            }
             self.qemu_disk_feature(id, "Direct kernel boot is")?;
             if machine.disk.is_none()
                 || !cfg!(all(target_os = "linux", target_arch = "x86_64"))
@@ -825,6 +881,66 @@ impl Manager {
     ) -> Result<MachineId, String> {
         let raw = storage::open_standalone_disk(path).map_err(|err| err.to_string())?;
         self.register_import(vec![raw], name, architecture, firmware, None, guest)
+    }
+
+    /// Register a read-only local raw disk with a separate managed overlay, without copying its sectors.
+    pub fn link_raw_disk(
+        &mut self,
+        path: &Path,
+        name: Option<String>,
+        guest: Option<String>,
+        defaults: &super::Definition,
+    ) -> Result<MachineId, String> {
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (path, name, guest, defaults);
+            Err("Linking a raw disk needs QEMU on Linux x86-64".into())
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            use super::{Architecture, Definition, Firmware, Machine};
+            let base = storage::LinkedBase::open(path).map_err(|e| e.to_string())?;
+            let id = MachineId::new_v4();
+            let name = name.unwrap_or_else(|| "Linked raw disk".to_owned());
+            if self.has_name(&name) {
+                return Err(name_taken(&name, &self.free_name(&name)));
+            }
+            let config = Definition {
+                name,
+                guest: guest.unwrap_or_else(|| "Linked raw disk".to_owned()),
+                architecture: Architecture::X86_64,
+                firmware: Firmware::Bios,
+                disk_gib: u32::try_from(base.bytes().div_ceil(1 << 30)).map_err(|e| e.to_string())?,
+                network: boxcraft_model::Network::Disconnected,
+                cpus: defaults.cpus,
+                memory_mib: defaults.memory_mib,
+                serial: defaults.serial,
+                ..Definition::default()
+            };
+            config.validate().map_err(|e| e.to_string())?;
+            boxcraft_host::cpus_fit(&config)?;
+            boxcraft_host::memory_exists(&config)?;
+            qemu_import(&config)?;
+            let disk = Disk {
+                id: MachineId::new_v4(),
+                gib: config.disk_gib,
+                architecture: config.architecture,
+                firmware: config.firmware,
+            };
+            let mut next = self.library.clone();
+            next.machines.push(Machine {
+                id,
+                config,
+                disk: Some(disk),
+                forwards: Vec::new(),
+                shares: Vec::new(),
+                data_disks: Vec::new(),
+                created: super::now(),
+            });
+            storage::import_linked_disk(&self.path, &self.library, &next, id, base).map_err(|e| e.to_string())?;
+            self.library = next;
+            Ok(id)
+        }
     }
 
     /// Copy the validated disk and settings of a trusted powered-off VirtualBox machine.
@@ -1284,10 +1400,17 @@ impl Manager {
         if self.get(id)?.disk.is_none() {
             return Ok(None);
         }
-        storage::hold_for_removal(&self.path, id).map(Some).map_err(|e| Error::ManagedDisk(e.to_string()))
+        let held = storage::hold_for_removal(&self.path, id).map_err(|e| Error::ManagedDisk(e.to_string()))?;
+        // On Linux x86-64, linked-disk overlays are not probed by qemu-img, so re-check QEMU runtime state
+        // under the spec lock. On macOS, `is_running` probes the Apple disk lock that `held` itself holds.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.is_running(id) {
+            return Err(Error::ManagedDisk("This machine is running. Power it off first.".into()));
+        }
+        Ok(Some(held))
     }
 
-    pub(super) fn edit_guard(&self, id: MachineId) -> Result<Option<DiskLease>, Error> {
+    pub(super) fn edit_guard(&self, id: MachineId) -> Result<Option<EditGuard>, Error> {
         // A live guest started by the CLI holds no disk lease to protect its definition, with or without
         // a disk. Asked before taking the lease, which on some hosts is itself what marks a disk as in use.
         let running = self.is_running(id);
@@ -1300,9 +1423,22 @@ impl Manager {
         if running {
             return Err(refused());
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.has_linked_disk(id).map_err(Error::ManagedDisk)? {
+            let machine = self.get(id)?;
+            let hold =
+                storage::hold_linked_for_edit(&self.path, machine).map_err(|e| Error::ManagedDisk(e.to_string()))?;
+            if self.is_running(id) {
+                return Err(refused());
+            }
+            if boxcraft_io::load(&self.path)? != self.library {
+                return Err(boxcraft_io::Error::Conflict.into());
+            }
+            return Ok(Some(EditGuard::linked(hold)));
+        }
         let lease = self.lease(id).map_err(Error::ManagedDisk)?;
         lease.registered()?;
-        Ok(Some(lease))
+        Ok(Some(EditGuard::lease(lease)))
     }
 
     /// Refuse with `refusal` unless the guest is stopped (`off` or `interrupted`), before any disk tool
@@ -2059,5 +2195,59 @@ mod tests {
         };
         machine = super::portable(machine);
         assert!(machine.config.usb_devices.is_empty());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn linked_raw_disk_allows_settings_edits_preview_and_restore_while_refusing_disk_mutations() {
+        if boxcraft_model::tools::find(boxcraft_model::tools::Tool::QemuImg).is_none() {
+            eprintln!("qemu-img is not installed; skipping linked raw disk engine test");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lab.json");
+        let raw = dir.path().join("legacy.raw");
+        std::fs::write(&raw, [0x42; 2 * 512]).unwrap();
+        let mut manager = crate::Manager::open(Some(path.clone())).unwrap();
+        let id = manager.link_raw_disk(&raw, Some("Linked VM".into()), None, &crate::Definition::default()).unwrap();
+        assert_eq!(manager.get(id).unwrap().config.network, crate::Network::Disconnected);
+
+        // Ordinary settings edits (network, serial, memory) and raw config edits succeed on a linked disk.
+        let mut edited = manager.get(id).unwrap().config.clone();
+        edited.network = crate::Network::Nat;
+        edited.serial = boxcraft_model::Serial::Log;
+        edited.memory_mib = 1024;
+        manager.update(id, edited).unwrap();
+        assert_eq!(manager.get(id).unwrap().config.network, crate::Network::Nat);
+        assert_eq!(manager.get(id).unwrap().config.serial, boxcraft_model::Serial::Log);
+        assert_eq!(manager.get(id).unwrap().config.memory_mib, 1024);
+
+        let raw_json = manager.raw_config(id).unwrap();
+        let mut parsed: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+        parsed["config"]["memory_mib"] = serde_json::json!(1536);
+        manager.set_raw_config(id, &parsed.to_string()).unwrap();
+        assert_eq!(manager.get(id).unwrap().config.memory_mib, 1536);
+
+        // QEMU preview works and shows the read-only raw backing node.
+        let preview = manager.qemu_preview(id).unwrap().join(" ");
+        assert!(preview.contains("\"driver\":\"raw\"") && preview.contains("legacy.raw"), "{preview}");
+
+        // Disk-mutating, snapshot, export, disposable, and direct-kernel features remain refused.
+        assert!(manager.resize_disk(id, 2).unwrap_err().contains("read-only"));
+        assert!(manager.add_data_disk(id, 1).unwrap_err().contains("linked disk"));
+        assert!(manager.snapshots(id).unwrap_err().contains("read-only"));
+        assert!(manager.clone_machine(id, "Copy".into()).unwrap_err().contains("read-only"));
+        assert!(
+            manager.export_disk(id, &dir.path().join("out.vdi"), Default::default()).unwrap_err().contains("read-only")
+        );
+        assert!(manager.set_boot_kernel(id, Some(&raw)).unwrap_err().contains("linked disk"));
+        assert!(manager.start_disposable(id, &Default::default()).err().expect("refused").contains("linked disk"));
+
+        // Removing the definition keeps the overlay and restoring it succeeds with a linked-disk note.
+        manager.remove(id).unwrap();
+        let restored = manager.restore_kept_disk(id, None).unwrap();
+        assert_eq!(restored.id, id);
+        assert!(restored.notes.iter().any(|note| note.contains("original raw disk")), "{:?}", restored.notes);
+        assert_eq!(manager.get(id).unwrap().config.network, crate::Network::Disconnected);
     }
 }

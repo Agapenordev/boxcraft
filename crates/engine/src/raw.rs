@@ -262,6 +262,39 @@ impl Manager {
                 engine.label()
             ));
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.has_linked_disk(id)? {
+            let machine = self.get(id).map_err(|e| e.to_string())?;
+            let linked = boxcraft_io::storage::linked_start(&self.path, machine).map_err(|e| e.to_string())?;
+            if boxcraft_io::load(&self.path).map_err(|e| e.to_string())? != self.library {
+                return Err(boxcraft_io::Error::Conflict.to_string());
+            }
+            let virtual_network = (machine.config.network == crate::Network::Named)
+                .then(|| self.network(&machine.config.virtual_network))
+                .flatten();
+            return boxcraft_host::managed::preview_linked(
+                &boxcraft_host::managed::Boot {
+                    id,
+                    config: &machine.config,
+                    dir: &linked.dir,
+                    image: &linked.image,
+                    key: None,
+                    data: &[],
+                    forwards: &machine.forwards,
+                    shares: &machine.shares,
+                    efi: None,
+                    devices: &Default::default(),
+                    optical: None,
+                    installer: false,
+                    disc_prompt: false,
+                    floppy: None,
+                    kernel: None,
+                    setup: None,
+                    virtual_network,
+                },
+                linked.base.path(),
+            );
+        }
         let lease = self.lease(id)?;
         let machine = self.get(id).map_err(|e| e.to_string())?;
         let virtual_network = (machine.config.network == crate::Network::Named)
