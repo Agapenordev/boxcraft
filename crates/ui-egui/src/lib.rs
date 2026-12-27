@@ -60,7 +60,6 @@ use craft_ui::runtime::access::Politeness;
 use craft_ui::runtime::egui::style::EguiStyle;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::FrameInput;
-use craft_ui::sections::Section;
 use craft_ui::shell::{SuiteFollow, app::ShellApp};
 use craft_ui::style::SurfaceKind;
 use craft_ui::text::{SelectableText, TextField};
@@ -869,13 +868,23 @@ impl Desktop {
 
     fn save(&mut self) -> Result<(), editor::Refused> {
         let Some(editor) = &self.editor else { return Ok(()) };
+        if let Some(reason) = editor.raw_save_blocker() {
+            return Err(reason.to_owned().into());
+        }
         let mut config = editor.checked()?;
         let mut grow = None;
         let id = if let Some(id) = editor.id {
             // An attached disk fixes the saved capacity. Save the rest, then grow it off the frame loop.
             let saved = &self.manager.get(id)?.config;
             // A running guest keeps everything but what the engine lets it change, as its page showed it.
+            // Refuse instead of dropping non-live edits if the guest started while Settings stayed open.
             if editor.running {
+                if editor.has_non_live_edits(&config) {
+                    return Err(editor::Refused {
+                        message: "This machine started while Settings was open, and there are unsaved changes that cannot apply while it runs. Power it off before saving, or undo those changes.".into(),
+                        field: None,
+                    });
+                }
                 config = boxcraft_engine::running_changes(saved, &config);
             }
             let (current, secure) = (saved.disk_gib, saved.secure_boot);
@@ -1121,7 +1130,13 @@ impl Desktop {
                 self.preview = None;
             }
         } else if let Some(editor) = &mut self.editor {
-            if let Some(event) = ui.push_id(editor.id, |ui| editor.show(ui)).inner
+            if let Some(id) = editor.id {
+                // Reuse the desktop's session and background probe; don't probe the guest each frame.
+                editor.running = self.background.contains(&id)
+                    || self.session.iter().chain(&self.parked).any(|guest| guest.id == id);
+            }
+            let raw_context = editor.id.map(|id| (&self.manager, self.media.get(&id)));
+            if let Some(event) = ui.push_id(editor.id, |ui| editor.show(ui, raw_context)).inner
                 && !ui.is_sizing_pass()
             {
                 self.handle_editor_event(event);
@@ -1173,6 +1188,20 @@ impl Desktop {
                     None => {}
                 },
             },
+            Event::SaveRaw(json) => {
+                if let Some(editor) = &mut self.editor
+                    && let Some(id) = editor.id
+                    && let Some(Ok(raw)) = &mut editor.raw
+                {
+                    match raw.save(&mut self.manager, id, &json) {
+                        Ok(()) => {
+                            self.select(Some(id));
+                            self.message = "Configuration saved.".into();
+                        }
+                        Err(error) => raw.error = error,
+                    }
+                }
+            }
             Event::Cancel => self.select(self.selection),
         }
     }

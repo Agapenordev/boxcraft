@@ -1,8 +1,8 @@
 use super::{action, caption, heading};
 use boxcraft_engine::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, CpuPriority, DataDisk, Definition, DiskController,
-    DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, MachineType, Network, NetworkCard, Place,
-    Processor, Runner, SecureBoot, Serial, Setting, SetupPlan, SoundModel, Status, agent_by_default,
+    DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, MachineType, Manager, Network, NetworkCard,
+    Place, Processor, Runner, SecureBoot, Serial, Setting, SetupPlan, SoundModel, Status, agent_by_default,
     describe_for_with_cpu_report, format_cpu_affinity, live_compatibility, parse_cpu_affinity,
 };
 use craft_behavior::{IconId, Selection, keyed};
@@ -64,6 +64,7 @@ pub(super) enum Category {
     Devices,
     Shares,
     Security,
+    Raw,
 }
 
 impl Category {
@@ -92,6 +93,7 @@ impl Category {
             Self::Devices => "Devices",
             Self::Shares => "Shared folders",
             Self::Security => "Security",
+            Self::Raw => "Raw",
         }
     }
 
@@ -263,10 +265,10 @@ const CATEGORY_LIST_WIDTH: f32 = 148.;
 
 /// Ends the line about a setting this computer does not read.
 /// What a Hyper-V disk does with the saved TPM and Secure Boot.
-const HYPERV_SECURITY: &str = "On this computer a Hyper-V disk on a UEFI machine starts with the saved TPM and Secure Boot. Enforcing uses Microsoft's Windows template for a Windows guest and the Microsoft UEFI Certificate Authority template for others, and Supported, not enforcing is refused. The TPM is new at every start, so turn off BitLocker device encryption in the guest or keep its recovery key. Disk encryption is offered for QEMU disk guests on Linux x86-64. The Configuration page and boxcraft-cli edit can change these settings.";
+const HYPERV_SECURITY: &str = "On this computer a Hyper-V disk on a UEFI machine starts with the saved TPM and Secure Boot. Enforcing uses Microsoft's Windows template for a Windows guest and the Microsoft UEFI Certificate Authority template for others, and Supported, not enforcing is refused. The TPM is new at every start, so turn off BitLocker device encryption in the guest or keep its recovery key. Disk encryption is offered for QEMU disk guests on Linux x86-64. Use the optional Raw tab in Machine settings or boxcraft-cli edit to change these settings.";
 /// Said at the top of Settings while the machine's guest runs.
 const RUNNING: &str = "This machine is running. Group, notes, favorite and the starting and closing choices can be changed now. The rest shows what is saved: power off the machine first to change it.";
-const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. The Configuration page and boxcraft-cli edit can change it.";
+const ELSEWHERE: &str = "This computer keeps what is saved and does not use it. Use the optional Raw tab in Machine settings or boxcraft-cli edit to change it.";
 
 pub struct Editor {
     pub id: Option<MachineId>,
@@ -276,6 +278,7 @@ pub struct Editor {
     macos_job: Option<std::sync::mpsc::Receiver<Result<crate::macos::MacosPlan, String>>>,
     /// The image in drive A: and whether the guest may write to it. Linux disk guests only.
     pub floppy: Option<(PathBuf, bool)>,
+    pub(super) saved_floppy: Option<(PathBuf, bool)>,
     iso_boot_modes: Option<(bool, bool)>,
     pub fixed_disk: bool,
     /// The machine's guest runs. Only what the engine lets a running guest change is editable; the rest shows
@@ -308,6 +311,10 @@ pub struct Editor {
     hint: String,
     expanded: bool,
     category: Category,
+    pub(super) raw: Option<Result<Box<crate::raw::Raw>, String>>,
+    raw_visible: bool,
+    /// Normalized definition captured when Settings opened, for dirty and non-live edit detection.
+    opening: Option<Definition>,
     problem: Problem,
     links: Links,
     suggested: Definition,
@@ -407,6 +414,7 @@ pub enum Event {
     /// Show a page of its own over Settings. Settings comes back, with its unsaved edits, when the page closes.
     Open(Linked),
     Save(Option<AfterSave>),
+    SaveRaw(String),
     Cancel,
 }
 
@@ -427,12 +435,13 @@ enum BootOffer {
 
 impl Editor {
     pub fn new(id: Option<MachineId>, config: Definition) -> Self {
-        Self {
+        let mut editor = Self {
             id,
             iso: None,
             macos: None,
             macos_job: None,
             floppy: None,
+            saved_floppy: None,
             iso_boot_modes: None,
             fixed_disk: false,
             running: false,
@@ -461,6 +470,9 @@ impl Editor {
             hint: String::new(),
             expanded: true,
             category: Category::default(),
+            raw: None,
+            raw_visible: false,
+            opening: None,
             problem: Problem::default(),
             links: Links::default(),
             suggested: config.clone(),
@@ -539,12 +551,53 @@ impl Editor {
             watchdog: config.watchdog,
             boot_menu: config.boot_menu,
             boot_order: config.boot_order,
-        }
+        };
+        editor.opening = editor.checked().ok();
+        editor
     }
 
     /// Show the category that owns a setting.
     pub(super) fn open_on(&mut self, place: Place) {
         self.category = Category::of(place).unwrap_or_default();
+    }
+
+    /// A hidden tab keeps any draft so it can be recovered by showing Raw again.
+    pub(super) fn sync_raw_preference(&mut self, manager: &Manager, show: bool) {
+        let Some(id) = self.id else { return };
+        self.raw_visible = show;
+        if show {
+            self.raw.get_or_insert_with(|| crate::raw::Raw::for_settings(manager, id).map(Box::new));
+        } else {
+            if !self.raw_edited() {
+                self.raw = None;
+            }
+            if self.category == Category::Raw {
+                self.category = Category::General;
+            }
+        }
+    }
+
+    fn raw_edited(&self) -> bool {
+        matches!(&self.raw, Some(Ok(raw)) if raw.edited())
+    }
+
+    pub(super) fn raw_save_blocker(&self) -> Option<&'static str> {
+        self.raw_edited().then_some(if self.raw_visible {
+            "Discard the unsaved JSON in the Raw tab before saving the other settings. Copy it first if you want to keep it."
+        } else {
+            "There is unsaved JSON in the hidden Raw tab. Show Raw in Preferences and discard the draft before saving these settings. Copy it first if you want to keep it."
+        })
+    }
+
+    /// Whether `config` differs from this editor's opening baseline in any setting that cannot change while running.
+    pub(super) fn has_non_live_edits(&self, config: &Definition) -> bool {
+        self.opening.as_ref().is_some_and(|opening| boxcraft_engine::running_changes(opening, config) != *config)
+    }
+
+    fn form_clean(&self, saved_iso: Option<&PathBuf>) -> bool {
+        self.iso.as_ref() == saved_iso
+            && self.floppy == self.saved_floppy
+            && self.opening.as_ref().is_some_and(|opening| self.checked().is_ok_and(|config| config == *opening))
     }
 
     /// Show why Save changes was refused: beside its field, in the category that holds it, with the focus moved
@@ -580,11 +633,21 @@ impl Editor {
         self.remote_display = machine.config.remote_display;
         self.auto_snapshots = machine.config.auto_snapshots;
         // A disk created from the Disk encryption page fixes what a planned disk left open.
-        if machine.disk.is_some() && !self.fixed_disk {
+        let fixed_now = machine.disk.is_some() && !self.fixed_disk;
+        if fixed_now {
             self.fixed_disk = true;
             self.architecture = machine.config.architecture;
             self.firmware = machine.config.firmware;
             self.disk = machine.config.disk_gib.to_string();
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.remote_display = machine.config.remote_display;
+            opening.auto_snapshots = machine.config.auto_snapshots;
+            if fixed_now {
+                opening.architecture = machine.config.architecture;
+                opening.firmware = machine.config.firmware;
+                opening.disk_gib = machine.config.disk_gib;
+            }
         }
     }
 
@@ -593,6 +656,12 @@ impl Editor {
         if self.virtual_network.eq_ignore_ascii_case(previous) {
             self.virtual_network.clear();
             self.virtual_network.push_str(renamed);
+        }
+        if let Some(opening) = &mut self.opening
+            && opening.virtual_network.eq_ignore_ascii_case(previous)
+        {
+            opening.virtual_network.clear();
+            opening.virtual_network.push_str(renamed);
         }
     }
 
@@ -630,6 +699,36 @@ impl Editor {
         self.suggested.disk_serial.clone_from(&config.disk_serial);
         self.guest_agent = config.guest_agent;
         self.rng = config.rng;
+        if let Some(opening) = &mut self.opening
+            && let Ok(restored) = Self::new(self.id, config.clone()).checked()
+        {
+            opening.guest = restored.guest;
+            opening.cpus = restored.cpus;
+            opening.memory_mib = restored.memory_mib;
+            opening.network = restored.network;
+            opening.virtual_network = restored.virtual_network;
+            opening.display = restored.display;
+            opening.vram_mib = restored.vram_mib;
+            opening.monitors = restored.monitors;
+            opening.processor = restored.processor;
+            opening.serial = restored.serial;
+            opening.sound = restored.sound;
+            opening.sound_model = restored.sound_model;
+            opening.microphone = restored.microphone;
+            opening.balloon = restored.balloon;
+            opening.network_delay_ms = restored.network_delay_ms;
+            opening.clock = restored.clock;
+            opening.guest_reset = restored.guest_reset;
+            opening.watchdog = restored.watchdog;
+            opening.boot_menu = restored.boot_menu;
+            opening.boot_order = restored.boot_order;
+            opening.network_card = restored.network_card;
+            opening.disk_controller = restored.disk_controller;
+            opening.machine_type = restored.machine_type;
+            opening.disk_serial = restored.disk_serial;
+            opening.guest_agent = restored.guest_agent;
+            opening.rng = restored.rng;
+        }
         if self.problem.refused.as_ref().is_some_and(|r| {
             matches!(
                 r.field,
@@ -904,7 +1003,7 @@ impl Editor {
     }
 
     /// The page's fields. Its buttons are in [`Self::actions`], which the window keeps in view.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<Event> {
+    pub fn show(&mut self, ui: &mut Ui, raw_context: Option<(&Manager, Option<&PathBuf>)>) -> Option<Event> {
         let mut event = None;
         let new = self.id.is_none();
         self.normalize_network();
@@ -913,7 +1012,7 @@ impl Editor {
         if new {
             self.setup(ui, &mut event, focus);
         } else {
-            self.settings(ui, &mut event, focus);
+            self.settings(ui, &mut event, focus, raw_context);
         }
         event
     }
@@ -921,6 +1020,9 @@ impl Editor {
     /// What can be done with the page: create, start or save, and cancel, with why starting is off.
     /// Drawn in a footer that does not scroll, so the buttons stay in view in a short window.
     pub fn actions(&mut self, ui: &mut Ui, status: &Status, session_open: bool) -> Option<Event> {
+        if self.category == Category::Raw {
+            return super::cancel(ui).then_some(Event::Cancel);
+        }
         let mut event = None;
         let new = self.id.is_none();
         let boot = self.boot_offer(status, session_open);
@@ -950,6 +1052,10 @@ impl Editor {
             refusal(ui, &refused.message);
             ui.add_space(super::gaps(ui).stack);
         }
+        let raw_blocker = self.raw_save_blocker();
+        if let Some(reason) = raw_blocker {
+            refusal(ui, reason);
+        }
         ui.horizontal_wrapped(|ui| {
             let start = matches!(boot, Ok(BootOffer::Live | BootOffer::LiveAndInstall));
             let install = matches!(boot, Ok(BootOffer::LiveAndInstall | BootOffer::Install));
@@ -966,18 +1072,20 @@ impl Editor {
             {
                 event = Some(Event::Save(Some(AfterSave::Start)));
             }
-            if action(
-                ui,
-                if start {
-                    "Create only"
-                } else if new {
-                    "Create machine"
-                } else {
-                    "Save changes"
-                },
-                "save",
-                if start { Variant::SECONDARY } else { Variant::PRIMARY },
-            ) {
+            let label = if start {
+                "Create only"
+            } else if new {
+                "Create machine"
+            } else {
+                "Save changes"
+            };
+            if Button::new(label)
+                .icon(IconId::new("save"))
+                .variant(if start { Variant::SECONDARY } else { Variant::PRIMARY })
+                .enabled(raw_blocker.is_none())
+                .show(ui)
+                .clicked()
+            {
                 event = Some(Event::Save(None));
             }
             if super::cancel(ui) {
@@ -1085,7 +1193,13 @@ impl Editor {
         }
     }
 
-    fn settings(&mut self, ui: &mut Ui, event: &mut Option<Event>, focus: bool) {
+    fn settings(
+        &mut self,
+        ui: &mut Ui,
+        event: &mut Option<Event>,
+        focus: bool,
+        raw_context: Option<(&Manager, Option<&PathBuf>)>,
+    ) {
         heading(ui, "Machine settings");
         caption(ui, &self.suggested.name);
         if self.running {
@@ -1102,7 +1216,20 @@ impl Editor {
             ui.vertical(|ui| {
                 Text::new(self.category.label()).role(TypeRole::Title).show(ui);
                 ui.add_space(super::gaps(ui).inline);
-                self.category_page(ui, event);
+                if self.category == Category::Raw {
+                    if let (Some(id), Some((manager, saved_iso))) = (self.id, raw_context) {
+                        let form_clean = self.form_clean(saved_iso);
+                        match &mut self.raw {
+                            Some(Ok(raw)) => {
+                                *event = raw.show_json(ui, manager, id, form_clean, self.running).map(Event::SaveRaw);
+                            }
+                            Some(Err(error)) => refusal(ui, error),
+                            None => {}
+                        }
+                    }
+                } else {
+                    self.category_page(ui, event);
+                }
             });
         });
     }
@@ -1110,7 +1237,11 @@ impl Editor {
     /// The categories as one list: a single Tab stop before the fields, with arrow keys between its rows. With
     /// `focus` it takes the focus, as the first control of the page.
     fn category_list(&mut self, ui: &mut Ui, focus: bool) {
-        let rows = keyed(&Category::ALL, |category| *category).with_text(|category| category.label().into());
+        let mut categories = Category::ALL.to_vec();
+        if self.raw_visible {
+            categories.push(Category::Raw);
+        }
+        let rows = keyed(&categories, |category| *category).with_text(|category| category.label().into());
         let mut selection = Selection::single(self.category);
         let refused = self.problem.refused.as_ref().and_then(|refused| refused.field).map(Field::category);
         let list = List::<Category>::new("Settings category");
@@ -1167,6 +1298,7 @@ impl Editor {
                 self.link(ui, event, Linked::Shares, "Shared folders…", why);
             }
             Category::Security => self.security_page(ui, event),
+            Category::Raw => {}
         }
     }
 
@@ -2725,7 +2857,7 @@ fn sound_view(macos: bool, apple_host: bool, qemu_sound: bool, macos_guest: bool
         })
     } else if apple_host && macos_guest {
         SoundView::ReadOnly(
-            "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on under Configuration or with boxcraft-cli edit --sound true (not yet checked in a guest)."
+            "A macOS guest on Apple's Virtualization framework attaches a playback-only VirtIO sound device when Sound is turned on in the optional Raw tab in Machine settings or with boxcraft-cli edit --sound true (not yet checked in a guest)."
                 .into(),
         )
     } else if apple_host && fixed_disk {
@@ -3085,7 +3217,7 @@ mod tests {
         shown.open_on(Place::Sound);
         assert_eq!(shown.category, Category::Sound);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = shown.show(ui);
+            let _ = shown.show(ui, None);
         });
         fixture.room(egui::vec2(960., 720.)).settle();
         let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
@@ -3108,7 +3240,7 @@ mod tests {
         let state = Rc::new(RefCell::new(editor));
         let shown = Rc::clone(&state);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = shown.borrow_mut().show(ui);
+            let _ = shown.borrow_mut().show(ui, None);
         });
         fixture.room(egui::vec2(960., 720.)).settle();
         let sound_cb = fixture.by_label("Play guest sound on this computer").expect("Sound checkbox");
@@ -3155,7 +3287,7 @@ mod tests {
             let editor = Rc::new(RefCell::new(editor));
             let shown = Rc::clone(&editor);
             let mut fixture = Fixture::new(move |ui| {
-                let _ = shown.borrow_mut().show(ui);
+                let _ = shown.borrow_mut().show(ui, None);
             });
             fixture.room(egui::vec2(960., 720.)).settle();
             let tree = fixture.tree();
@@ -3308,7 +3440,7 @@ mod tests {
             editor.open_on(Place::Network);
             assert_eq!(editor.category, Category::Network);
             let mut fixture = Fixture::new(move |ui| {
-                let _ = editor.show(ui);
+                let _ = editor.show(ui, None);
             });
             fixture.room(egui::vec2(960., 720.)).settle();
             let tree = fixture.tree();
@@ -3341,7 +3473,7 @@ mod tests {
             let seen = std::rc::Rc::new(std::cell::Cell::new(Network::HostOnly));
             let recorded = std::rc::Rc::clone(&seen);
             let mut fixture = Fixture::new(move |ui| {
-                let _ = draft.show(ui);
+                let _ = draft.show(ui, None);
                 recorded.set(draft.network);
             });
             fixture.room(egui::vec2(960., 720.)).settle();
@@ -3630,7 +3762,7 @@ mod tests {
         assert_eq!(editor.definition().unwrap().vram_mib, Some(256));
         editor.open_on(Place::Display);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = editor.show(ui);
+            let _ = editor.show(ui, None);
         });
         fixture.room(egui::vec2(960., 720.)).settle();
         if super::super::PERSISTENT_HOST {
@@ -3662,7 +3794,7 @@ mod tests {
 
         editor.open_on(Place::System);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = editor.show(ui);
+            let _ = editor.show(ui, None);
         });
         fixture.room(egui::vec2(960., 720.)).settle();
         assert!(
@@ -3688,7 +3820,7 @@ mod tests {
         assert_eq!(editor.definition().unwrap().idle_pause_minutes, Some(45));
         editor.open_on(Place::General);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = editor.show(ui);
+            let _ = editor.show(ui, None);
         });
         fixture.room(egui::vec2(960., 900.)).settle();
         if super::super::PERSISTENT_HOST || super::super::APPLE_MANAGED_HOST {
@@ -3745,7 +3877,7 @@ mod tests {
         assert_eq!(editor.iso.as_deref(), Some(iso.as_path()));
 
         let mut fixture = Fixture::new(move |ui| {
-            let _ = editor.show(ui);
+            let _ = editor.show(ui, None);
         });
         fixture.room(egui::vec2(960., 760.)).settle();
         let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
@@ -3763,7 +3895,7 @@ mod tests {
         editor.qemu_disk = true;
         editor.open_on(Place::Storage);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = editor.show(ui);
+            let _ = editor.show(ui, None);
         });
         fixture.room(egui::vec2(960., 760.)).settle();
         assert!(fixture.by_label("Disk capacity (GiB)").is_some(), "QEMU disk capacity must be editable");
@@ -3852,7 +3984,7 @@ mod tests {
 
         let state = editor.clone();
         let mut fixture = Fixture::new(move |ui| {
-            let _ = state.borrow_mut().show(ui);
+            let _ = state.borrow_mut().show(ui, None);
         });
         fixture.room(egui::vec2(960., 1400.)).settle();
         let click_by_name = |fixture: &mut Fixture, name: &str| {
@@ -3898,7 +4030,7 @@ mod tests {
         let mut blank = Editor::new(None, Definition::default());
         blank.expanded = true;
         let mut blank_fixture = Fixture::new(move |ui| {
-            let _ = blank.show(ui);
+            let _ = blank.show(ui, None);
         });
         blank_fixture.room(egui::vec2(960., 1200.)).settle();
         let tree = blank_fixture.tree();
