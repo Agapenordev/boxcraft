@@ -100,13 +100,14 @@ use thiserror::Error;
 pub use boxcraft_host::bridge::{Bridging, Uplink, UplinkKind, bridging};
 pub use boxcraft_host::gpu_partition;
 pub use boxcraft_host::{
-    Activity, Console, Control, Device, DirectoryTransfer, DirtyRect, DisplayMetrics, Frame, FramePatch, GpuReadiness,
-    GuestAgentCapabilities, GuestAgentStatus, GuestExec, GuestInfo, GuestKey, Host, LiveSession, NO_GUEST_AGENT,
-    NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Paste, Readiness3d, RenderNode, SetupStep, Status, SurfaceUpdate,
-    boot_desktop, boot_emulated, boot_with_devices, check_vm_creation, clipboard_text_limit, clipboard_text_too_large,
-    compatibility, devices, emulates, find_qemu, gpu_readiness, hypervisor_qemu, live_compatibility,
-    nested_virtualization, open_hypervisor_setup, pci_devices, readiness_3d, renderer, secure_boot_available,
-    secure_boot_microsoft, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
+    Activity, AttachedUsb, Console, Control, Device, DirectoryTransfer, DirtyRect, DisplayMetrics, Frame, FramePatch,
+    GpuReadiness, GuestAgentCapabilities, GuestAgentStatus, GuestExec, GuestInfo, GuestKey, Host, LiveSession,
+    NO_GUEST_AGENT, NOT_CHECKED_ON_HARDWARE, Notice, Passthrough, Paste, PciFunction, Readiness3d, RenderNode,
+    SetupStep, Status, SurfaceUpdate, boot_desktop, boot_emulated, boot_with_devices, check_vm_creation,
+    clipboard_text_limit, clipboard_text_too_large, compatibility, devices, emulates, find_qemu, gpu_readiness,
+    hypervisor_qemu, live_compatibility, match_host_usb, match_host_usb_excluding, nested_virtualization,
+    open_hypervisor_setup, parse_usb_device_id, pci_devices, readiness_3d, renderer, resolve_saved_usb,
+    secure_boot_available, secure_boot_microsoft, swtpm, tpm_available, tpm_for, tpm_offered, typed_keys,
 };
 pub use boxcraft_host::{CAPTURE_LIMIT, TrafficCapture};
 pub use boxcraft_host::{Memory as HostMemory, cpu_count as host_cpu_count, memory as host_memory};
@@ -120,7 +121,7 @@ use boxcraft_model::Library;
 pub use boxcraft_model::{
     Architecture, BootMenu, BootOrder, Clipboard, Clock, CpuModel, CpuPriority, Definition, DiskController,
     DisplayAdapter, Firmware, GuestReset, HostSleep, Machine, MachineId, Network, NetworkCard, Processor, SecureBoot,
-    Serial, SnapshotHardware, Sort, SoundModel, agent_by_default, balloon_floor_mib, format_cpu_affinity,
+    Serial, SnapshotHardware, Sort, SoundModel, UsbDevice, agent_by_default, balloon_floor_mib, format_cpu_affinity,
     parse_cpu_affinity, time_label, utc_label,
 };
 pub use network::SummarizedCapture;

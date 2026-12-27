@@ -24,8 +24,9 @@ pub use console::{
     clipboard_text_too_large,
 };
 pub use devices::{
-    Device, Gpu, GpuReadiness, GroupMember, HostSetup, NOT_CHECKED_ON_HARDWARE, Passthrough, PciFunction, SetupStep,
-    devices, gpu_readiness, pci_devices,
+    AttachedUsb, Device, Gpu, GpuReadiness, GroupMember, HostSetup, NOT_CHECKED_ON_HARDWARE, Passthrough, PciFunction,
+    SetupStep, devices, gpu_readiness, match_host_usb, match_host_usb_excluding, parse_usb_device_id, pci_devices,
+    resolve_saved_usb,
 };
 #[cfg(any(test, qemu_host))]
 pub use emulation::arm_display;

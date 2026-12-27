@@ -45,6 +45,12 @@ pub(super) struct Launch {
     pub(super) pxe: bool,
     /// Why this session cannot be suspended, as the end of "because …".
     blocker: Option<String>,
+    /// True when the guest booted with passthrough PCI/USB devices in its launch command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    boot_devices: bool,
+    /// True while one or more hot-plugged host USB devices are currently attached.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hotplug_usb: bool,
 }
 
 /// Size and modification time of a file the guest writes.
@@ -118,6 +124,8 @@ pub fn seal(dir: &Path, files: &[&Path]) -> Result<(), String> {
     write(dir, META, &saved)
 }
 
+pub(super) const DEVICES_BLOCKER: &str = "it uses devices of this computer";
+
 /// The running session can no longer be reproduced by a start, for example after its floppy was
 /// swapped. `reason` ends the sentence "… cannot be suspended to disk because".
 pub fn block(dir: &Path, reason: &str) {
@@ -127,13 +135,25 @@ pub fn block(dir: &Path, reason: &str) {
     }
 }
 
+/// Track whether hot-plugged host USB devices are currently attached, independently of boot-time
+/// passthrough or persistent media-change blockers (such as floppy swaps).
+pub fn set_hotplug_usb(dir: &Path, attached: bool) -> Result<(), String> {
+    if let Some(mut launch) = read::<Launch>(dir, LAUNCH)? {
+        launch.hotplug_usb = attached;
+        write(dir, LAUNCH, &launch)?;
+    }
+    Ok(())
+}
+
 impl Launch {
     pub(super) fn new(plan: &Boot<'_>, run: &Instance, cmd: &Command, pxe: bool) -> Self {
         let name = run.name();
+        let has_usb_host = cmd.get_args().any(|arg| arg.to_str().is_some_and(|s| s.starts_with("usb-host,")));
+        let boot_devices = !plan.devices.is_empty() || has_usb_host;
         let blocker = [
             (plan.setup.is_some(), "guided setup is running in it"),
             (plan.key.is_some(), "its disk is encrypted and the saved memory would not be"),
-            (!plan.devices.is_empty(), "it uses devices of this computer"),
+            (boot_devices, DEVICES_BLOCKER),
             (wants_tpm(plan), "its TPM keeps its state outside QEMU"),
         ]
         .iter()
@@ -149,6 +169,8 @@ impl Launch {
             disc_prompt: plan.disc_prompt,
             pxe,
             blocker,
+            boot_devices,
+            hotplug_usb: false,
         }
     }
 
@@ -298,13 +320,18 @@ impl Instance {
                 "A disposable session discards its changes when it stops, so it cannot be suspended to disk.".into()
             );
         }
+        let _lock = lock(&self.dir, "command.lock")?;
         let launch = read::<Launch>(&self.dir, LAUNCH)?.filter(|launch| launch.token == self.token).ok_or(
             "This guest was started by a BoxCraft without suspend to disk. Shut it down and start it again to be able to suspend it.",
         )?;
         if let Some(why) = &launch.blocker {
             return Err(format!("This guest cannot be suspended to disk because {why}. Shut it down instead."));
         }
-        let _lock = lock(&self.dir, "command.lock")?;
+        if launch.hotplug_usb {
+            return Err(format!(
+                "This guest cannot be suspended to disk because {DEVICES_BLOCKER}. Shut it down instead."
+            ));
+        }
         let mut stream = self.monitor("commands").map_err(text)?;
         let before = request(&mut stream, "query-status").map_err(text)?;
         let paused = match before["status"].as_str() {
@@ -385,7 +412,49 @@ fn launch(args: &[&str]) -> Launch {
         disc_prompt: false,
         pxe: false,
         blocker: None,
+        boot_devices: false,
+        hotplug_usb: false,
     }
+}
+
+#[test]
+fn hotplug_usb_unblock_restores_suspend_only_when_no_boot_devices_or_other_blocker() {
+    let dir = tempfile::tempdir().unwrap();
+    // Without launch.json, updating the hot-plug guard is a no-op.
+    set_hotplug_usb(dir.path(), true).unwrap();
+    let base = launch(&["qemu-system-x86_64"]);
+    write(dir.path(), LAUNCH, &base).unwrap();
+    set_hotplug_usb(dir.path(), true).unwrap();
+    let after_attach = read::<Launch>(dir.path(), LAUNCH).unwrap().unwrap();
+    assert!(after_attach.hotplug_usb && after_attach.blocker.is_none());
+    set_hotplug_usb(dir.path(), false).unwrap();
+    let after_detach = read::<Launch>(dir.path(), LAUNCH).unwrap().unwrap();
+    assert!(!after_detach.hotplug_usb && after_detach.blocker.is_none());
+
+    // A media-change blocker recorded while USB is attached stays intact after USB detaches.
+    set_hotplug_usb(dir.path(), true).unwrap();
+    block(dir.path(), "its floppy image was changed while it ran");
+    set_hotplug_usb(dir.path(), false).unwrap();
+    let after_floppy = read::<Launch>(dir.path(), LAUNCH).unwrap().unwrap();
+    assert!(!after_floppy.hotplug_usb);
+    assert_eq!(after_floppy.blocker.as_deref(), Some("its floppy image was changed while it ran"));
+
+    // Boot-time devices keep suspend blocked even after detaching hot-plugged USB.
+    let with_boot = Launch { boot_devices: true, blocker: Some(DEVICES_BLOCKER.into()), ..base.clone() };
+    write(dir.path(), LAUNCH, &with_boot).unwrap();
+    set_hotplug_usb(dir.path(), false).unwrap();
+    assert_eq!(read::<Launch>(dir.path(), LAUNCH).unwrap().unwrap().blocker.as_deref(), Some(DEVICES_BLOCKER));
+
+    // Independent blockers (such as encryption) stay untouched.
+    let encrypted = Launch { blocker: Some("its disk is encrypted".into()), ..base };
+    write(dir.path(), LAUNCH, &encrypted).unwrap();
+    set_hotplug_usb(dir.path(), true).unwrap();
+    set_hotplug_usb(dir.path(), false).unwrap();
+    assert_eq!(read::<Launch>(dir.path(), LAUNCH).unwrap().unwrap().blocker.as_deref(), Some("its disk is encrypted"));
+
+    // Corrupted launch metadata propagates an error so attach_usb does not silently succeed unguarded.
+    fs::write(dir.path().join(LAUNCH), "{not json").unwrap();
+    assert!(set_hotplug_usb(dir.path(), true).is_err());
 }
 
 #[cfg(test)]
