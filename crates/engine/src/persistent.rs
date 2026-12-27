@@ -610,6 +610,11 @@ mod qemu {
             if self.native_disk(id) {
                 return Err(NATIVE_SUSPEND.into());
             }
+            if self.boot_kernel(id)?.is_some() {
+                return Err(
+                    "Shut down this guest instead: suspend to disk is not available with a saved boot kernel.".into()
+                );
+            }
             let machine = self.get(id).map_err(|e| e.to_string())?;
             let run = self.instance(id)?;
             if !run.running() {
@@ -1022,6 +1027,7 @@ mod qemu {
             }
             let saved = self.optical(id)?;
             let floppy = self.floppy(id)?;
+            let kernel = self.checked_boot_kernel(id)?;
             if let Some(floppy) =
                 floppy.as_ref().filter(|floppy| boxcraft_io::media::check_floppy(&floppy.image).is_err())
             {
@@ -1056,6 +1062,7 @@ mod qemu {
                     installer: false,
                     disc_prompt: false,
                     floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), false)),
+                    kernel: kernel.as_deref(),
                     setup: None,
                     virtual_network,
                 },
@@ -1141,6 +1148,8 @@ mod qemu {
                 return Err("This machine is suspended. Start it from its disk with nothing added to resume it, or discard its saved state first.".into());
             }
             let mut lease = self.lease(id)?;
+            let mut kernel =
+                if optical.is_none() && setup.is_none() && !resume { self.checked_boot_kernel(id)? } else { None };
             if lease.encrypted != passphrase.is_some() {
                 return Err(if lease.encrypted {
                     "This disk is encrypted. Enter its passphrase to start the machine."
@@ -1177,6 +1186,42 @@ mod qemu {
             let virtual_network =
                 (config.network == crate::Network::Named).then(|| self.network(&config.virtual_network)).flatten();
             let with_held = self.apply_held_usb(id, config, devices)?;
+            // Check PXE and take an automatic snapshot before consuming `setup`.
+            let should_snapshot = {
+                let checked = Boot {
+                    id,
+                    config,
+                    dir: &dir,
+                    image: &image,
+                    key: passphrase,
+                    data: &data,
+                    forwards: &machine.forwards,
+                    shares: &machine.shares,
+                    efi: efi.as_ref(),
+                    devices: &with_held,
+                    optical: optical.or(saved.as_deref()),
+                    installer,
+                    disc_prompt: mode == LaunchMode::DiscPrompt,
+                    floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
+                    kernel: kernel.as_deref(),
+                    setup: None,
+                    virtual_network,
+                };
+                if pxe && setup.is_none() {
+                    managed::check_pxe(&checked)?;
+                }
+                setup.is_none() && !resume && config.auto_snapshots > 0 && managed::check(&checked).is_ok()
+            };
+            // Each automatic snapshot replaces the oldest one, so a start that is refused takes none. After a
+            // suspend it would change the disk under the saved memory.
+            if should_snapshot {
+                drop(lease);
+                self.auto_snapshot(id);
+                lease = self.lease(id)?;
+                if optical.is_none() {
+                    kernel = self.checked_boot_kernel(id)?;
+                }
+            }
             let plan = Boot {
                 id,
                 config,
@@ -1192,18 +1237,12 @@ mod qemu {
                 installer,
                 disc_prompt: mode == LaunchMode::DiscPrompt,
                 floppy: floppy.as_ref().map(|floppy| (floppy.image.as_path(), floppy.writable)),
+                kernel: kernel.as_deref(),
                 setup,
                 virtual_network,
             };
             if pxe {
                 managed::check_pxe(&plan)?;
-            }
-            // Each automatic snapshot replaces the oldest one, so a start that is refused takes none. After a
-            // suspend it would change the disk under the saved memory.
-            if plan.setup.is_none() && !resume && config.auto_snapshots > 0 && managed::check(&plan).is_ok() {
-                drop(lease);
-                self.auto_snapshot(id);
-                lease = self.lease(id)?;
             }
             let result = if pxe {
                 managed::start_pxe(plan)

@@ -155,6 +155,10 @@ impl Launch {
             (plan.key.is_some(), "its disk is encrypted and the saved memory would not be"),
             (boot_devices, DEVICES_BLOCKER),
             (wants_tpm(plan), "its TPM keeps its state outside QEMU"),
+            (
+                plan.kernel.is_some() && !plan.installer && plan.setup.is_none() && !pxe,
+                "it started with a direct boot kernel",
+            ),
         ]
         .iter()
         .find_map(|(blocked, why)| blocked.then(|| (*why).to_owned()));

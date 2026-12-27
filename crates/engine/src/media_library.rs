@@ -424,6 +424,13 @@ impl Manager {
         for (id, saved) in floppy {
             add(id, saved.image, "saved floppy", state(id));
         }
+        let saved_kernels = media::all_kernels(&self.path).unwrap_or_else(|error| {
+            notes.push(format!("The saved boot kernels could not be read. {error}"));
+            Default::default()
+        });
+        for (id, path) in saved_kernels {
+            add(id, path, "saved kernel", state(id));
+        }
         for (id, path) in session {
             add(*id, path.clone(), "chosen disc", state(*id));
         }
@@ -1317,5 +1324,28 @@ mod tests {
         lock.unlock().unwrap();
         drop(lock);
         assert!(manager.empty_trash(Some(busy)).unwrap()[0].deleted);
+    }
+
+    #[test]
+    fn saved_boot_kernel_in_media_folder_is_tracked_and_refused_for_deletion() {
+        let (_tmp, mut manager) = library();
+        let id = manager.create(Definition { name: "KernelLab".into(), ..Default::default() }).unwrap();
+        let media = manager.media_folder();
+        fs::create_dir_all(&media).unwrap();
+        let kernel = media.join("vmlinuz");
+        fs::write(&kernel, b"fake-kernel").unwrap();
+        media::set_kernel(manager.path(), id, Some(&kernel)).unwrap();
+
+        let inv = manager.media_inventory(&[]);
+        let listed = item(&inv, &kernel);
+        assert_eq!(listed.used_by.len(), 1);
+        assert_eq!(listed.used_by[0].role, "saved kernel");
+        let refused = manager.remove_media_file("vmlinuz", &[]).unwrap_err();
+        assert!(refused.contains("saved kernel") && refused.contains("Nothing was deleted"), "{refused}");
+        assert!(kernel.is_file());
+
+        media::set_kernel(manager.path(), id, None).unwrap();
+        manager.remove_media_file("vmlinuz", &[]).unwrap();
+        assert!(!kernel.exists());
     }
 }
